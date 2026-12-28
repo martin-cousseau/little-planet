@@ -3,6 +3,7 @@ import { RouterContext } from 'next/dist/shared/lib/router-context.shared-runtim
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildWalkGrid } from '@/engine/pathfinding';
+import { STATION_ACTIONS } from '@/features/stations';
 import { usePlanetRewardsStore } from '@/features/rewards/checkinRewards';
 import { byLabel, click, mount } from '@/features/shared/__tests__/dom';
 import { useFeatureUi } from '@/features/shared/featureUi';
@@ -264,5 +265,40 @@ describe('Travel Planet Hub Switcher navigation and return lifecycle', () => {
     }
 
     expect(document.querySelector('[data-testid="travel-globe-canvas"]')).toBeNull();
+  });
+
+  it('keeps the existing Life Hub Trips planner intact and avoids duplicate canvas simulations across mount/unmount', async () => {
+    // Existing world_portal station still opens the shared Life Hub Trips planner (spec Section 1.4).
+    expect(STATION_ACTIONS.world_portal).toBeDefined();
+    expect(STATION_ACTIONS.world_portal.panel).toBe('life');
+    expect(STATION_ACTIONS.world_portal.tab).toBe('trips');
+
+    // Opening Life Hub Trips remains functional independently of Travel Planet.
+    useFeatureUi.getState().open('life', 'trips');
+    expect(useFeatureUi.getState().panel).toBe('life');
+    expect(useFeatureUi.getState().lifeTab).toBe('trips');
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          type: 'Topology',
+          objects: { countries: { type: 'GeometryCollection', geometries: [] } },
+          arcs: [],
+        }),
+      }),
+    );
+
+    // Sequential mount/unmount leaves zero orphaned globe canvases.
+    const first = await mount(createElement(TravelPlanetScreen, { disableRealtime: true }));
+    expect(document.querySelectorAll('[data-testid="travel-globe-canvas"]')).toHaveLength(1);
+    await first.unmount();
+    expect(document.querySelectorAll('[data-testid="travel-globe-canvas"]')).toHaveLength(0);
+
+    const second = await mount(createElement(TravelPlanetScreen, { disableRealtime: true }));
+    expect(document.querySelectorAll('[data-testid="travel-globe-canvas"]')).toHaveLength(1);
+    await second.unmount();
+    expect(document.querySelectorAll('[data-testid="travel-globe-canvas"]')).toHaveLength(0);
   });
 });

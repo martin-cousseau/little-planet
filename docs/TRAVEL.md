@@ -1,6 +1,6 @@
-# Travel Planet — Phase 1 Persistence & Security Architecture
+# Travel Planet — Persistence, Globe, Stats & Trip Management Architecture
 
-Travel Planet (`LIT-111`, Phase 1: `LIT-123`) stores personal residence and travel history separately from the existing collaborative Life Hub planner (`public.trips`).
+Travel Planet (`LIT-111`, Phases 1–3: `LIT-123` / `LIT-124` / `LIT-125`) is a dedicated fullscreen `/travel` destination accessible from the Hub Switcher. It stores personal residence and travel history separately from the existing collaborative Life Hub planner (`public.trips`).
 
 ## 1. Database Schema (`supabase/migrations/016_travel_trips.sql`)
 
@@ -70,3 +70,18 @@ Historical Residence Calendar exports, normalization scripts, reconciliation rep
 3. Run dry-run validation and verify target profile/space membership before writing.
 4. Upsert with `onConflict: 'space_id,source,external_ref'` and `ignoreDuplicates: true` so re-runs never duplicate rows or overwrite user edits.
 5. Reconcile 100% of source records, per-country inclusive day totals, and yearly breakdowns privately before freezing the import.
+
+## 5. Responsive Viewport-Aware HUD, Stats & Synchronization (Phase 3)
+
+- **Pure Metrics & Schengen Engine (`travelStats.ts`, `schengen.ts`, `travelSelectors.ts`):**
+  - Computes header totals (countries visited, % of world visited, cities visited, trips grouped by `journey_ref ?? id`, recorded days via merged half-open day intervals, and great-circle distance in km across sequential stays with coordinates).
+  - Supports `All time`, `Last 365d`, per-year, and multi-year period filtering plus an opt-in informational 183-day calendar-year reference indicator (hidden by default; never makes tax residency claims).
+  - Provides an informational Schengen 90/180-day rolling estimate with exact 180-day boundaries, effective-dated historical accession transitions, explicit `include`/`exclude` overrides, special-territory ambiguity flags, and uncapped day totals.
+  - Archived completed trips remain visible on the globe and included in lifetime/historical statistics.
+- **Store & Realtime (`travelStore.ts`, `travelRealtime.ts`, `useTravelRealtime.ts`, `useTravelSession.ts`):**
+  - Scoped vanilla Zustand store with paginated hydration, session-generation isolation, surgical optimistic rollback, duplicate-write prevention, compare-and-swap conflict reconciliation, and atomic bulk archive / individual restore.
+  - Route-owned authenticated Realtime channel (`space:${spaceId}:travel:${userId}`) listening exclusively to `public.travel_sync_versions` with ~250 ms coalescing, version reconciliation on subscribe/reconnect, token renewal ~50 s before expiry, and foreground-only 60 s version checks.
+  - Presentation-only UI preferences (`lp.travel.ui.v1`) store hide/show statistics, rotation toggle, selected period, active/archived list mode, and residency reference visibility — never trip records, notes, dates, coordinates, or identifiers.
+- **Responsive HUD & Trip Management (`TravelPlanetScreen.tsx`, `TravelHeader.tsx`, `TravelStatsHud.tsx`, `CountryFocusCard.tsx`, `TravelStatsSheet.tsx`, `TravelTimeline.tsx`, `TravelMenu.tsx`, `TripList.tsx`, `TripDetails.tsx`, `TripEditor.tsx`, `ArchiveConfirmation.tsx`):**
+  - Desktop keeps the centered spinning Earth dominant flanked by quiet dark-glass summary and focused-country cards; compact/mobile layouts use a collapsible bottom summary handle with safe-area insets and >=44 px tap targets.
+  - Single native `<dialog>` hosts the Travel menu (with exact `"Archive completed trips"` action), Active/Archived trip list, on-demand trip details (fetching private notes only when inspected), and keyboard-aware trip editor without auto-focusing mobile text inputs.

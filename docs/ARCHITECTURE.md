@@ -54,3 +54,10 @@ Analytics opens from the Life Hub drawer header as a fullscreen native `<dialog>
   - The Weekly Room Digest uses an isolated loader querying only shared space sources (`gym_sessions`, positive `space_currency_ledger` credits, `space_gifts`), keeping manual shared sessions separate from rewarded tracker workouts and excluding all private journal, cycle, note, or member-identity fields.
 - **Deterministic Horizons & Calendar Semantics:** Windows use half-open `[start, endExclusive)` ranges in the device's IANA timezone (Monday-first weeks, UTC date-only math, future dates excluded): `7D` (7 days), `30D` (30 days), `90D` (90 days, weekly), `1Y` (trailing 365 days, monthly), and `ALL` (from earliest eligible historical day, adaptive day/week/month buckets).
 - **Not-Tracked Sources:** Bodyweight weigh-ins, focus blocks, and daily Top-3 check-ins are not present in the current schema. Their pure aggregators and chart views are implemented and tested behind explicit `not-tracked` adapters without probing unmigrated tables.
+
+## 6. Travel Planet Dedicated Destination (`/travel`, `src/engine/globe/`, `src/features/travel/`)
+
+Travel Planet is a standalone fullscreen route accessible via a Next.js `<Link href="/travel">` inside the Hub Switcher (preserving Sunlit Conservatory's active isometric hub ID and restoring a one-use in-memory return position on return without persisting coordinates to browser storage).
+
+- **Dedicated Orthographic Globe Engine (`src/engine/globe/`):** Pure TypeScript Canvas2D orthographic Earth renderer with vendored Natural Earth / `world-atlas@2.0.2` geography (`110m` progressive upgrade to `50m`), hysteresis-guarded country focus detection, clustered trip pins, horizon-clipped great-circle arcs, and zero React/Supabase dependencies.
+- **Tier 3 Owner-Private Persistence & Realtime:** All reads and writes go through `POST /api/travel` with strict owner + space RLS, compare-and-swap revisions, atomic bulk archiving (`archive_completed_travel_trips`), on-demand note fetching, and a route-owned Realtime subscription exclusively on `public.travel_sync_versions`. See [docs/TRAVEL.md](./TRAVEL.md) for the complete contract.

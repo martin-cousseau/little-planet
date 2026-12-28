@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   buildGeography,
+  getCountryFocusPoint,
   GlobeRenderer,
   type GeoPoint,
   type GlobeCamera,
@@ -51,6 +52,9 @@ export function clearTravelGeographyCache(): void {
 export interface UseTravelGlobeOptions {
   scene: GlobeScene;
   initialCamera?: Partial<GlobeCamera>;
+  initialAutoRotate?: boolean;
+  desktopStatsVisible?: boolean;
+  interactionEnabled?: boolean;
   onCountryFocus?: (code: string | null) => void;
   onMarkerSelect?: (ids: readonly string[]) => void;
   onInteractionChange?: (active: boolean) => void;
@@ -71,6 +75,8 @@ export interface UseTravelGlobeResult {
   setAutoRotate: (enabled: boolean) => void;
   toggleAutoRotate: () => void;
   focusOn: (point: GeoPoint, options?: { animate?: boolean; zoom?: number }) => void;
+  focusCountry: (countryCode: string, options?: { animate?: boolean; zoom?: number }) => boolean;
+  getCameraCenter: () => GeoPoint | null;
   retryGeography: () => void;
 }
 
@@ -84,6 +90,9 @@ function readReducedMotion(): boolean {
 export function useTravelGlobe({
   scene,
   initialCamera,
+  initialAutoRotate = true,
+  desktopStatsVisible = false,
+  interactionEnabled = true,
   onCountryFocus,
   onMarkerSelect,
   onInteractionChange,
@@ -92,6 +101,10 @@ export function useTravelGlobe({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<GlobeRenderer | null>(null);
+  const geographyRef = useRef<GlobeGeography | null>(
+    geographyCache['50m'] ?? geographyCache['110m'] ?? null,
+  );
+  const desktopStatsVisibleRef = useRef(desktopStatsVisible);
 
   const callbacksRef = useRef({
     onCountryFocus,
@@ -109,7 +122,9 @@ export function useTravelGlobe({
   const initialCameraRef = useRef(initialCamera);
 
   const [reducedMotion, setReducedMotion] = useState<boolean>(() => readReducedMotion());
-  const [autoRotate, setAutoRotateState] = useState<boolean>(() => !readReducedMotion());
+  const [autoRotate, setAutoRotateState] = useState<boolean>(
+    () => !readReducedMotion() && initialAutoRotate,
+  );
   const [interacting, setInteracting] = useState(false);
   const [geoStatus, setGeoStatus] = useState<TravelGeoStatus>(() =>
     geographyCache['110m'] ? 'ready' : 'loading',
@@ -137,6 +152,18 @@ export function useTravelGlobe({
     };
   }, []);
 
+  const syncLayoutReserves = useCallback((width: number, statsVisible: boolean) => {
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+    if (statsVisible && width >= 1024) {
+      renderer.setLayoutReserves({
+        sideReservePx: Math.min(244, width * 0.22) + 20,
+      });
+    } else {
+      renderer.setLayoutReserves({});
+    }
+  }, []);
+
   // Mount and cleanly destroy the Canvas2D GlobeRenderer (Strict Mode safe).
   useEffect(() => {
     const container = containerRef.current;
@@ -158,12 +185,24 @@ export function useTravelGlobe({
     });
     rendererRef.current = renderer;
 
+    if (!initialReduced) {
+      renderer.setAutoRotate(autoRotate);
+    }
+    renderer.setInteractionEnabled(interactionEnabled);
+
     const syncSize = () => {
       const rect = container.getBoundingClientRect();
       const width = rect.width || window.innerWidth || 0;
       const height = rect.height || window.innerHeight || 0;
       const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+      syncLayoutReserves(width, desktopStatsVisibleRef.current);
       renderer.resize(width, height, dpr);
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncSize();
+      }
     };
 
     syncSize();
@@ -171,6 +210,7 @@ export function useTravelGlobe({
 
     const cached = geographyCache['50m'] ?? geographyCache['110m'];
     if (cached) {
+      geographyRef.current = cached;
       renderer.setGeography(cached);
     }
 
@@ -184,16 +224,18 @@ export function useTravelGlobe({
       observer.observe(container);
     }
     window.addEventListener('resize', syncSize);
+    document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
       observer?.disconnect();
       window.removeEventListener('resize', syncSize);
+      document.removeEventListener('visibilitychange', handleVisibility);
       renderer.destroy();
       if (rendererRef.current === renderer) {
         rendererRef.current = null;
       }
     };
-    // Scene is synchronized in a dedicated effect below so updates never recreate the renderer.
+    // Scene, reserves, and interactionEnabled synchronize in dedicated effects below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -202,10 +244,24 @@ export function useTravelGlobe({
     rendererRef.current?.setScene(scene);
   }, [scene]);
 
+  // Synchronize symmetrical desktop side reserves when HUD visibility changes.
+  useEffect(() => {
+    desktopStatsVisibleRef.current = desktopStatsVisible;
+    const container = containerRef.current;
+    const width = container?.getBoundingClientRect().width || window.innerWidth || 0;
+    syncLayoutReserves(width, desktopStatsVisible);
+  }, [desktopStatsVisible, syncLayoutReserves]);
+
+  // Disable globe input gestures whenever a modal management surface is open.
+  useEffect(() => {
+    rendererRef.current?.setInteractionEnabled(interactionEnabled);
+  }, [interactionEnabled]);
+
   // Load vendored 110m geography immediately (with retry support).
   useEffect(() => {
     const existing = geographyCache['50m'] ?? geographyCache['110m'];
     if (existing) {
+      geographyRef.current = existing;
       rendererRef.current?.setGeography(existing);
       return;
     }
@@ -216,6 +272,7 @@ export function useTravelGlobe({
     loadTravelGeography('110m', controller.signal)
       .then((geo) => {
         if (!active) return;
+        geographyRef.current = geo;
         rendererRef.current?.setGeography(geo);
         setGeoStatus('ready');
         setResolution('110m');
@@ -245,6 +302,7 @@ export function useTravelGlobe({
       loadTravelGeography('50m', controller.signal)
         .then((geo50m) => {
           if (!active) return;
+          geographyRef.current = geo50m;
           rendererRef.current?.setGeography(geo50m);
           setResolution('50m');
         })
@@ -300,9 +358,28 @@ export function useTravelGlobe({
     [],
   );
 
+  const focusCountry = useCallback(
+    (countryCode: string, options?: { animate?: boolean; zoom?: number }): boolean => {
+      const geo = geographyRef.current ?? geographyCache['50m'] ?? geographyCache['110m'];
+      if (!geo) return false;
+      const point = getCountryFocusPoint(countryCode, geo);
+      if (!point) return false;
+      rendererRef.current?.focusOn(point, options);
+      return true;
+    },
+    [],
+  );
+
+  const getCameraCenter = useCallback((): GeoPoint | null => {
+    const cam = rendererRef.current?.getCamera();
+    if (!cam) return null;
+    return { lat: cam.centerLat, lng: cam.centerLng };
+  }, []);
+
   const retryGeography = useCallback(() => {
     const existing = geographyCache['50m'] ?? geographyCache['110m'];
     if (existing) {
+      geographyRef.current = existing;
       rendererRef.current?.setGeography(existing);
       setGeoStatus('ready');
       setResolution(existing.resolution);
@@ -326,6 +403,8 @@ export function useTravelGlobe({
     setAutoRotate,
     toggleAutoRotate,
     focusOn,
+    focusCountry,
+    getCameraCenter,
     retryGeography,
   };
 }

@@ -1,4 +1,4 @@
-/* Travel Planet — Scoped deep-space styling & responsive Phase 2 shell */
+/* Travel Planet — Scoped deep-space styling & responsive Phase 3 HUD */
 
 .travel-planet {
   --travel-space: #050711;
@@ -8,6 +8,7 @@
   --travel-sage: #8fd0b8;
   --travel-honey: #e6bb84;
   --travel-glass-bg: rgb(10 15 29 / 64%);
+  --travel-glass-bg-dense: rgb(11 16 32 / 88%);
   --travel-glass-bg-hover: rgb(18 27 48 / 78%);
   --travel-glass-border: rgb(214 232 248 / 16%);
 
@@ -138,7 +139,7 @@
 .travel-geo-status {
   position: absolute;
   left: 50%;
-  bottom: calc(max(16px, var(--safe-bottom)) + 68px);
+  bottom: calc(max(16px, var(--safe-bottom)) + 84px);
   transform: translateX(-50%);
   display: inline-flex;
   align-items: center;
@@ -168,7 +169,7 @@
   padding: 18px 20px;
   border-radius: 22px;
   text-align: center;
-  background-color: var(--travel-glass-bg);
+  background-color: var(--travel-glass-bg-dense);
   border-color: var(--travel-glass-border);
 }
 
@@ -205,18 +206,43 @@
   transform: scale(0.96);
 }
 
+.travel-side-card {
+  background-color: rgb(10 15 29 / 56%);
+  border: 1px solid var(--travel-glass-border);
+  color: var(--travel-ink);
+  box-shadow: 0 10px 32px rgb(0 0 0 / 32%);
+  -webkit-backdrop-filter: blur(16px) saturate(1.12);
+  backdrop-filter: blur(16px) saturate(1.12);
+}
+
 .travel-header {
   position: fixed;
   inset-x: 0;
   top: 0;
-  z-index: 10;
+  z-index: 12;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   padding-top: calc(var(--safe-top) + 12px);
-  padding-left: calc(var(--safe-left) + clamp(14px, 3vw, 32px));
-  padding-right: calc(var(--safe-right) + clamp(14px, 3vw, 32px));
+  padding-left: calc(var(--safe-left) + clamp(16px, 3vw, 48px));
+  padding-right: calc(var(--safe-right) + clamp(16px, 3vw, 48px));
+}
+
+.travel-desktop-left {
+  position: fixed;
+  top: 50%;
+  left: calc(var(--safe-left) + clamp(16px, 3vw, 48px));
+  transform: translateY(-50%);
+  z-index: 10;
+}
+
+.travel-desktop-right {
+  position: fixed;
+  top: 50%;
+  right: calc(var(--safe-right) + clamp(16px, 3vw, 48px));
+  transform: translateY(-50%);
+  z-index: 10;
 }
 
 .travel-footer {
@@ -230,15 +256,154 @@
   justify-content: space-between;
   gap: 12px;
   padding-bottom: calc(max(14px, var(--safe-bottom)) + 4px);
-  padding-left: calc(var(--safe-left) + clamp(14px, 3vw, 32px));
-  padding-right: calc(var(--safe-right) + clamp(14px, 3vw, 32px));
+  padding-left: calc(var(--safe-left) + clamp(16px, 3vw, 48px));
+  padding-right: calc(var(--safe-right) + clamp(16px, 3vw, 48px));
+}
+
+.travel-compact-footer {
+  position: fixed;
+  inset-x: 0;
+  bottom: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: max(12px, var(--safe-bottom));
+  padding-left: calc(var(--safe-left) + 14px);
+  padding-right: calc(var(--safe-right) + 14px);
+}
+
+.travel-mobile-handle {
+  min-height: 52px;
+  background-color: var(--travel-glass-bg-dense);
+  border: 1px solid var(--travel-glass-border);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 42%);
+  -webkit-backdrop-filter: blur(18px) saturate(1.15);
+  backdrop-filter: blur(18px) saturate(1.15);
+}
+
+.travel-status-banner {
+  position: fixed;
+  left: 50%;
+  top: calc(var(--safe-top) + 66px);
+  transform: translateX(-50%);
+  z-index: 15;
+  display: inline-flex;
+  align-items: center;
+  max-width: min(460px, calc(100vw - 32px));
+  padding: 8px 14px;
+  border-radius: 9999px;
+  font-size: 12px;
+  color: var(--travel-ink);
+}
+
+.travel-center-card {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 15;
+  width: min(360px, calc(100vw - 32px));
+  padding: 22px;
+  border-radius: 24px;
+  text-align: center;
+  background-color: var(--travel-glass-bg-dense);
+  border: 1px solid var(--travel-glass-border);
+}
+
+/* --- Native management modal dialog & responsive sheets ------------------ */
+
+.travel-dialog {
+  margin: 0;
+  padding: 0;
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  border: 0;
+  background: rgb(4 6 14 / 58%);
+  color: var(--travel-ink);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+
+.travel-dialog::backdrop {
+  background: rgb(4 6 14 / 62%);
+}
+
+.travel-dialog-panel {
+  width: 100%;
+  max-height: min(86dvh, 760px);
+  height: auto;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  border-radius: 26px 26px 0 0;
+  background: var(--travel-glass-bg-dense);
+  border: 1px solid var(--travel-glass-border);
+  border-bottom: 0;
+  box-shadow: 0 -10px 44px rgb(0 0 0 / 55%);
+  padding-left: var(--safe-left);
+  padding-right: var(--safe-right);
+  user-select: text;
+}
+
+.travel-stats-sheet {
+  max-height: min(72dvh, 680px);
+  padding-bottom: max(16px, var(--safe-bottom));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+@media (min-width: 768px) {
+  .travel-dialog {
+    align-items: center;
+    padding: 24px;
+  }
+
+  .travel-dialog-panel {
+    width: min(520px, calc(100vw - 48px));
+    max-height: min(84dvh, 760px);
+    border-radius: 26px;
+    border-bottom: 1px solid var(--travel-glass-border);
+    box-shadow: 0 24px 64px rgb(0 0 0 / 60%);
+    padding-left: 0;
+    padding-right: 0;
+  }
+
+  .travel-stats-sheet {
+    max-height: min(84dvh, 760px);
+    padding-bottom: 0;
+  }
+}
+
+/* Compact landscape mode: narrow side sheet when height is constrained (spec Section 7.3). */
+@media (max-height: 500px) and (orientation: landscape) {
+  .travel-dialog {
+    justify-content: flex-end;
+    align-items: stretch;
+    padding: 0;
+  }
+
+  .travel-dialog-panel {
+    width: min(420px, 68vw);
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 24px 0 0 24px;
+    border-bottom: 1px solid var(--travel-glass-border);
+    padding-top: var(--safe-top);
+    padding-bottom: var(--safe-bottom);
+  }
+
+  .travel-stats-sheet {
+    max-height: 100dvh;
+  }
 }
 
 @media (max-width: 639px) {
-  .travel-footer {
-    justify-content: center;
-  }
-
   .travel-galaxy-spiral {
     width: clamp(140px, 42vw, 220px);
     opacity: 0.6;

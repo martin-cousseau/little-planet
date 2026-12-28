@@ -80,6 +80,7 @@ export interface TravelMutationTarget {
 
 export type TravelPeriod =
   | { kind: 'all' }
+  | { kind: 'last365d' }
   | { kind: 'year'; year: number }
   | { kind: 'years'; fromYear: number; toYear: number };
 
@@ -372,6 +373,7 @@ const travelYearSchema = z.number().int().min(1900).max(2200);
 
 export const travelPeriodSchema: z.ZodType<TravelPeriod> = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('all') }),
+  z.strictObject({ kind: z.literal('last365d') }),
   z.strictObject({ kind: z.literal('year'), year: travelYearSchema }),
   z
     .strictObject({
