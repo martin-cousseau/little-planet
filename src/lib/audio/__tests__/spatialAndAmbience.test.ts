@@ -37,7 +37,6 @@ import {
   PetSoundController,
   petSoundIdForSpecies,
   REAPER_AMBIENCE_DUCK_LEVEL,
-  resolveFootstepSurface,
   savePrefs,
   SPATIAL_DEFAULTS,
   type PetSoundSpecies,
@@ -118,61 +117,118 @@ afterEach(async () => {
 });
 
 // ---------------------------------------------------------------------------
-// 1. Phase 2 — Footstep surface classification & stride-synced spatialization
+// 1. Phase 2 — Unified wooden footsteps & stride-synced spatialization
 // ---------------------------------------------------------------------------
 
-describe('Phase 2: footstep surface selection', () => {
-  it('classifies wood, mezzanine_wood, stairs, stone, and built-in rug on createAtriumWorld().grid', () => {
-    // Verify real tile elevations before asserting surfaces.
-    expect(grid.tiles[22]![17]!.walkable).toBe(true);
-    expect(grid.tiles[22]![17]!.elevation).toBe(0);
-    expect(resolveFootstepSurface(grid, [], { x: 17.5, y: 22.5, z: 0 })).toBe('wood');
-    // Omitting z still resolves from grid elevation.
-    expect(resolveFootstepSurface(grid, [], { x: 17.5, y: 22.5 })).toBe('wood');
+describe('Phase 2: unified wooden footsteps across all surfaces', () => {
+  const placedRugs: Placed[] = [
+    // Round rug (4x4, layer: 'floor') on ground honey-oak wood at (16, 20) -> covers x:16..19, y:20..23
+    { id: 'rug-round', catalog_item_id: 'lp2_round_rug', tile_x: 16, tile_y: 20, elevation: 0, rotation: 0 },
+    // Striped rug (5x3 rotated 90 deg -> 3x5) on stone at (20, 24) -> covers x:20..22, y:24..28
+    { id: 'rug-striped', catalog_item_id: 'lp2_striped_rug', tile_x: 20, tile_y: 24, elevation: 0.05, rotation: 1 },
+  ];
 
-    // Raised lounge wood deck (0.686) -> wood.
-    expect(grid.tiles[24]![4]!.elevation).toBeCloseTo(0.686, 3);
-    expect(resolveFootstepSurface(grid, [], { x: 4.5, y: 24.5, z: 0.686 })).toBe('wood');
+  const surfaceCases: ReadonlyArray<{
+    label: string;
+    position: { x: number; y: number; z: number };
+    placements?: readonly Placed[];
+  }> = [
+    { label: 'main floor', position: { x: 17.5, y: 22.5, z: 0 } },
+    { label: 'raised lounge deck', position: { x: 4.5, y: 24.5, z: 0.686 } },
+    { label: 'mezzanine', position: { x: 8.5, y: 5.5, z: 4.899 } },
+    { label: 'stairs', position: { x: 12.5, y: 19.5, z: 2.7 } },
+    { label: 'stone inlay (south)', position: { x: 20.5, y: 22.5, z: 0.049 } },
+    { label: 'stone inlay (north)', position: { x: 23.5, y: 3.5, z: 0.059 } },
+    { label: 'built-in lounge rug', position: { x: 8.5, y: 26.5, z: 0.772 } },
+    { label: 'placed round floor rug', position: { x: 17.5, y: 22.5, z: 0 }, placements: placedRugs },
+    { label: 'placed rotated striped floor rug', position: { x: 21.5, y: 27.5, z: 0.049 }, placements: placedRugs },
+  ];
 
-    // Mezzanine loft deck (4.899) -> mezzanine_wood.
-    expect(grid.tiles[5]![8]!.walkable).toBe(true);
-    expect(grid.tiles[5]![8]!.elevation).toBeCloseTo(4.899, 3);
-    expect(resolveFootstepSurface(grid, [], { x: 8.5, y: 5.5, z: 4.899 })).toBe('mezzanine_wood');
+  it('plays step.wood with alternating L/R feet on every surface and placed rug for local actors', async () => {
+    const { engine: eng } = setupAudio();
+    await eng.unlock();
+    const playSpy = vi.spyOn(eng, 'play');
+    const spatialSpy = vi.spyOn(eng, 'playSpatial');
+    const driver = new FootstepDriver(eng);
 
-    // SUNLIT_STAIRS tile (12, 19) -> stairs.
-    expect(grid.tiles[19]![12]!.stairSlope).toBeDefined();
-    expect(resolveFootstepSurface(grid, [], { x: 12.5, y: 19.5, z: 2.7 })).toBe('stairs');
+    let nowMs = 0;
+    surfaceCases.forEach(({ position, placements = [] }, index) => {
+      const expectedFoot = index % 2 === 0 ? 'left' : 'right';
+      const startPos = { x: position.x - 1.5, y: position.y, z: position.z };
 
-    // Conservatory stone inlay (0.049 / 0.059) -> stone.
-    expect(grid.tiles[22]![20]!.elevation).toBeCloseTo(0.049, 3);
-    expect(resolveFootstepSurface(grid, [], { x: 20.5, y: 22.5, z: 0.049 })).toBe('stone');
-    expect(grid.tiles[3]![23]!.elevation).toBeCloseTo(0.059, 3);
-    expect(resolveFootstepSurface(grid, [], { x: 23.5, y: 3.5, z: 0.059 })).toBe('stone');
+      // Reposition idle (resets stride distance while preserving L/R alternation counter).
+      driver.update({
+        grid,
+        placements,
+        actors: [{ id: 'local', isLocal: true, position: startPos, action: 'idle' }],
+        nowMs,
+      });
+      nowMs += 250;
 
-    // Built-in lounge rug (0.772) -> rug.
-    expect(grid.tiles[26]![8]!.elevation).toBeCloseTo(0.772, 3);
-    expect(resolveFootstepSurface(grid, [], { x: 8.5, y: 26.5, z: 0.772 })).toBe('rug');
+      const emitted = driver.update({
+        grid,
+        placements,
+        actors: [{ id: 'local', isLocal: true, position, action: 'walk' }],
+        nowMs,
+      });
+      nowMs += 250;
+
+      expect(emitted).toHaveLength(1);
+      expect(emitted[0]!.soundId).toBe('step.wood');
+      expect(emitted[0]!.foot).toBe(expectedFoot);
+      expect(playSpy).toHaveBeenLastCalledWith('step.wood', { foot: expectedFoot });
+    });
+
+    expect(playSpy).toHaveBeenCalledTimes(surfaceCases.length);
+    expect(spatialSpy).not.toHaveBeenCalled();
   });
 
-  it('classifies placed floor-layer rugs (with rotation and elevation match) as rug, ignoring non-floor furniture', () => {
-    const placements: Placed[] = [
-      // Round rug (4x4, layer: 'floor') on ground honey-oak wood at (16, 20) -> covers x:16..19, y:20..23
-      { id: 'rug-round', catalog_item_id: 'lp2_round_rug', tile_x: 16, tile_y: 20, elevation: 0, rotation: 0 },
-      // Striped rug (5x3 rotated 90 deg -> 3x5) on stone at (20, 24) -> covers x:20..22, y:24..28
-      { id: 'rug-striped', catalog_item_id: 'lp2_striped_rug', tile_x: 20, tile_y: 24, elevation: 0.05, rotation: 1 },
-      // World-layer sofa (layer: 'world') must NOT classify as rug
-      { id: 'sofa', catalog_item_id: 'lp2_linen_sofa', tile_x: 28, tile_y: 22, elevation: 0, rotation: 0 },
-    ];
+  it('plays spatialized step.wood with alternating L/R feet on every surface and placed rug for partner actors', async () => {
+    const { engine: eng } = setupAudio();
+    await eng.unlock();
+    const playSpy = vi.spyOn(eng, 'play');
+    const spatialSpy = vi.spyOn(eng, 'playSpatial');
+    const driver = new FootstepDriver(eng);
+    const listener = { x: 17.5, y: 22.5, z: 0 };
 
-    expect(resolveFootstepSurface(grid, placements, { x: 17.5, y: 22.5, z: 0 })).toBe('rug');
-    // Different floor height above a ground rug does NOT trigger ground rug.
-    expect(resolveFootstepSurface(grid, placements, { x: 17.5, y: 22.5, z: 4.899 })).toBe('mezzanine_wood');
-    // Inside rotated striped rug (3 wide x 5 deep).
-    expect(resolveFootstepSurface(grid, placements, { x: 21.5, y: 27.5, z: 0.049 })).toBe('rug');
-    // Outside rotated width (x = 23) stays stone.
-    expect(resolveFootstepSurface(grid, placements, { x: 23.5, y: 25.5, z: 0.049 })).toBe('stone');
-    // Non-floor furniture leaves floor as wood.
-    expect(resolveFootstepSurface(grid, placements, { x: 29.5, y: 22.5, z: 0 })).toBe('wood');
+    let nowMs = 0;
+    surfaceCases.forEach(({ position, placements = [] }, index) => {
+      const expectedFoot = index % 2 === 0 ? 'left' : 'right';
+      const startPos = { x: position.x - 1.5, y: position.y, z: position.z };
+
+      driver.update({
+        grid,
+        placements,
+        actors: [
+          { id: 'local', isLocal: true, position: listener, action: 'idle' },
+          { id: 'partner', isLocal: false, position: startPos, action: 'idle' },
+        ],
+        nowMs,
+      });
+      nowMs += 250;
+
+      const emitted = driver.update({
+        grid,
+        placements,
+        actors: [
+          { id: 'local', isLocal: true, position: listener, action: 'idle' },
+          { id: 'partner', isLocal: false, position, action: 'walk' },
+        ],
+        nowMs,
+      });
+      nowMs += 250;
+
+      expect(emitted).toHaveLength(1);
+      expect(emitted[0]!.soundId).toBe('step.wood');
+      expect(emitted[0]!.foot).toBe(expectedFoot);
+      expect(spatialSpy).toHaveBeenLastCalledWith('step.wood', position, listener, {
+        foot: expectedFoot,
+        zoom: 1,
+      });
+    });
+
+    expect(spatialSpy).toHaveBeenCalledTimes(surfaceCases.length);
+    expect(playSpy).not.toHaveBeenCalled();
   });
 });
 
@@ -304,7 +360,8 @@ describe('Phase 2: FootstepDriver stride tracking, alternation & cross-floor spa
       nowMs: 250,
     });
     expect(upstairsEvents).toHaveLength(1);
-    expect(upstairsEvents[0]!.surface).toBe('mezzanine_wood');
+    expect(upstairsEvents[0]!.soundId).toBe('step.wood');
+    expect(upstairsEvents[0]!.foot).toBe('left');
 
     const expectedUpstairs = computeSpatialGainPan({ x: 8.5, y: 5.5, z: 4.899 }, listener);
     // First gain & first filter allocated by startVoice for spatial playback are level + lowpass.
@@ -336,6 +393,8 @@ describe('Phase 2: FootstepDriver stride tracking, alternation & cross-floor spa
       nowMs: 1250,
     });
     expect(sameFloorEvents).toHaveLength(1);
+    expect(sameFloorEvents[0]!.soundId).toBe('step.wood');
+    expect(sameFloorEvents[0]!.foot).toBe('left');
 
     const sameFloorGain = ctx.gains[gainsBeforeSame]!;
     const sameFloorLp = ctx.filters[filtersBeforeSame]!;
@@ -346,7 +405,7 @@ describe('Phase 2: FootstepDriver stride tracking, alternation & cross-floor spa
     expect(upstairsSpatialLp.frequency.value).toBeLessThan(sameFloorLp.frequency.value);
   });
 
-  it('tracks stair ascent and descent directions', async () => {
+  it('plays unified step.wood with alternating feet when descending and ascending stairs', async () => {
     const { engine: eng } = setupAudio();
     await eng.unlock();
     const playSpy = vi.spyOn(eng, 'play');
@@ -364,9 +423,9 @@ describe('Phase 2: FootstepDriver stride tracking, alternation & cross-floor spa
       nowMs: 250,
     });
     expect(down).toHaveLength(1);
-    expect(down[0]!.surface).toBe('stairs');
-    expect(down[0]!.stairDirection).toBe('down');
-    expect(playSpy).toHaveBeenLastCalledWith('step.stairs', { foot: 'left', stairDirection: 'down' });
+    expect(down[0]!.soundId).toBe('step.wood');
+    expect(down[0]!.foot).toBe('left');
+    expect(playSpy).toHaveBeenLastCalledWith('step.wood', { foot: 'left' });
 
     // Ascending stairs (y decreases 19.5 -> 18.0, z rises 2.7 -> 3.6).
     const up = driver.update({
@@ -375,9 +434,9 @@ describe('Phase 2: FootstepDriver stride tracking, alternation & cross-floor spa
       nowMs: 500,
     });
     expect(up).toHaveLength(1);
-    expect(up[0]!.surface).toBe('stairs');
-    expect(up[0]!.stairDirection).toBe('up');
-    expect(playSpy).toHaveBeenLastCalledWith('step.stairs', { foot: 'right', stairDirection: 'up' });
+    expect(up[0]!.soundId).toBe('step.wood');
+    expect(up[0]!.foot).toBe('right');
+    expect(playSpy).toHaveBeenLastCalledWith('step.wood', { foot: 'right' });
   });
 });
 

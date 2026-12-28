@@ -8,8 +8,8 @@ export {
   perceptualGain, resolveAudioContextCtor, UNLOCK_EVENTS, type AudioEngineOptions, type BusTargets,
 } from './audioEngine';
 export {
-  FOOTSTEP_MIN_INTERVAL_MS, FOOTSTEP_RECIPES, FOOTSTEP_SOUND_BY_SURFACE, FOOTSTEP_STRIDE_TILES,
-  FootstepDriver, resolveFootstepSurface, type FootstepActorInput, type FootstepEvent,
+  FOOTSTEP_MIN_INTERVAL_MS, FOOTSTEP_RECIPES, FOOTSTEP_STRIDE_TILES,
+  FootstepDriver, type FootstepActorInput, type FootstepEvent,
   type FootstepFrameInput, type FootstepPlayer,
 } from './footsteps';
 export {
@@ -33,7 +33,7 @@ export {
 export { SOUND_IDS } from './synthSfx';
 export type {
   AmbiencePreset, AudioBus, AudioEngineMode, AudioPrefs, AudioPrefsPatch, BuildFoleyCategory,
-  ExtendedAudioContextState, FootSide, FootstepSoundId, FootstepSurface, PetExcitement,
+  ExtendedAudioContextState, FootSide, FootstepSoundId, PetExcitement,
   PetSoundSpecies, PetSpeciesSoundId, PlayingSound, SoundId, SoundOptions, SourceBus,
-  StairDirection, WeatherLayer, WorldPosition,
+  WeatherLayer, WorldPosition,
 } from './types';
