@@ -1,14 +1,16 @@
 // @vitest-environment happy-dom
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { usePlanetRewardsStore } from '@/features/rewards/checkinRewards';
 import { useWorldStore } from '@/store/worldStore';
+import { useTasksStore } from '@/stores/useTasksStore';
 import { mockProxy, SCOPE, type Call } from '../../shared/__tests__/server';
 import { mount } from '../../shared/__tests__/dom';
 import { GoalsPanel, splitGoals } from '../GoalsPanel';
 import { useLifeStore } from '../lifeStore';
 import type { GoalInput, ProjectGoal } from '../types';
 
-const store = useLifeStore.getState;
+const store = useTasksStore.getState;
 
 const input = (change: Partial<GoalInput> = {}): GoalInput => ({
   title: 'Run a half marathon', category: 'health', status: 'active', progress_pct: 10,
@@ -17,11 +19,14 @@ const input = (change: Partial<GoalInput> = {}): GoalInput => ({
 
 const row = (change: Partial<ProjectGoal>): ProjectGoal => ({
   ...input(), id: 'g1', user_id: 'me', space_id: 'space',
+  emoji: '🎯', color_token: 'amber', completed_at: null, completed_by: null,
   created_at: '2026-03-10T08:00:00Z', updated_at: '2026-03-10T08:00:00Z', ...change,
 });
 
 beforeEach(() => {
   store().reset();
+  useLifeStore.getState().reset();
+  usePlanetRewardsStore.getState().reset();
 });
 
 afterEach(() => {
@@ -57,7 +62,7 @@ describe('shared goals list', () => {
   it('shows a goal the creator shared in the shared list, without the empty-state tag', async () => {
     mockProxy();
     await store().hydrate(SCOPE);
-    expect(await store().createGoal(input({ shared_with_partner: true }))).toBe(true);
+    expect(await store().createGoal(input({ shared_with_partner: true }))).not.toBeNull();
 
     const text = await panelText();
     expect(text).toContain(`Shared with ${partner()}`);
@@ -84,7 +89,7 @@ describe('shared goals list', () => {
 
     store().reset();
     await store().hydrate(SCOPE);
-    expect(store().goals.map((goal) => goal.title)).toEqual(['Saved shared goal']);
+    expect(Object.values(store().goalsById).map((goal) => goal.title)).toEqual(['Saved shared goal']);
     const text = await panelText();
     expect(text).toContain('Saved shared goal');
     expect(text).toContain(`Shared with ${partner()}`);
@@ -117,8 +122,9 @@ describe('shared goals list', () => {
   it('moves a goal into the shared list when it is shared later, and back when unshared', async () => {
     mockProxy();
     await store().hydrate(SCOPE);
-    await store().createGoal(input({ title: 'Later shared', shared_with_partner: false }));
-    const { id } = store().goals[0]!;
+    const created = await store().createGoal(input({ title: 'Later shared', shared_with_partner: false }));
+    expect(created).not.toBeNull();
+    const { id } = created!;
 
     await store().updateGoal(id, { shared_with_partner: true });
     let text = await panelText();

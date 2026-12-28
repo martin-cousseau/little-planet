@@ -611,6 +611,8 @@ body {
   .lp-tasks-badge-pulse,
   .lp-tasks-allclear-ring,
   .lp-tasks-coin-float,
+  .lp-tasks-progress-ring,
+  .lp-tasks-progress-bar,
   .lp-quick-tasks-sheet {
     animation: none !important;
     transition: none !important;

@@ -176,6 +176,7 @@ export function Phase23Layer({ rendererRef, grid }: Phase23LayerProps) {
       setGymOpen(false);
       usePinStore.getState().exitPlacementMode();
       useWorldStore.getState().setActiveSheet('none');
+      useTasksStore.getState().setQuickAddOpen(false);
     }
   }, [panel]);
   useEffect(() => {

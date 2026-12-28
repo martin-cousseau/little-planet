@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState, type ComponentType } from 'react';
 import { resolveNb3Presentation } from '@/engine/paperDoll';
 import { useWorldStore } from '@/store/worldStore';
+import { useTasksStore } from '@/stores/useTasksStore';
 import { AnalyticsDashboard } from '../analytics/AnalyticsDashboard';
 import { AnalyticsIcon } from '../analytics/AnalyticsPrimitives';
 import { useFeatureUi, type LifeTab } from '../shared/featureUi';
@@ -19,7 +20,7 @@ import { TripsPanel } from './TripsPanel';
 const TABS: readonly (TabItem<LifeTab> & { title: string; Panel: ComponentType })[] = [
   { id: 'checkin', label: 'Check-in', title: 'Daily check-in', icon: SunIcon, Panel: CheckInPanel },
   { id: 'health', label: 'Health', title: 'Health', icon: HeartIcon, Panel: HealthPanel },
-  { id: 'goals', label: 'Goals', title: 'Project goals', icon: TargetIcon, Panel: GoalsPanel },
+  { id: 'goals', label: 'Goals & Tasks', title: 'Goals & Tasks', icon: TargetIcon, Panel: GoalsPanel },
   { id: 'trips', label: 'Trips', title: 'Trips', icon: PlaneIcon, Panel: TripsPanel },
   { id: 'journal', label: 'Journal', title: 'Journal', icon: BookIcon, Panel: JournalPanel },
   { id: 'cycle', label: 'Cycle', title: 'Cycle tracker', icon: MoonIcon, Panel: CyclePanel },
@@ -36,12 +37,18 @@ export function LifeModulesDrawer({ onClose }: { onClose: () => void }) {
     [hideCycle],
   );
   const activeTab: LifeTab = hideCycle && tab === 'cycle' ? 'checkin' : tab;
-  const notice = useLifeStore((state) => state.notice);
-  const loading = useLifeStore((state) => state.status === 'loading');
+  const lifeNotice = useLifeStore((state) => state.notice);
+  const lifeLoading = useLifeStore((state) => state.status === 'loading');
+  const tasksNotice = useTasksStore((state) => state.notice);
+  const tasksLoading = useTasksStore((state) => state.status === 'loading');
+  const isGoalsTab = activeTab === 'goals';
+  const notice = isGoalsTab ? (tasksNotice ?? lifeNotice) : lifeNotice;
+  const loading = isGoalsTab ? tasksLoading : lifeLoading;
   const { title, Panel } = visibleTabs.find((item) => item.id === activeTab) ?? visibleTabs[0]!;
 
   useEffect(() => {
     void useLifeStore.getState().refresh();
+    void useTasksStore.getState().refresh();
   }, []);
 
   useEffect(() => {
@@ -54,6 +61,7 @@ export function LifeModulesDrawer({ onClose }: { onClose: () => void }) {
     <GlassDrawer
       title={title}
       placement="side"
+      width={isGoalsTab ? 'wide' : 'default'}
       onClose={onClose}
       onEscape={() => {
         if (!analyticsOpen) return false;
@@ -74,7 +82,13 @@ export function LifeModulesDrawer({ onClose }: { onClose: () => void }) {
       }
     >
       <Tabs label="Life modules" idPrefix="lp-life" items={visibleTabs} value={activeTab} onChange={setTab} />
-      <Notice text={notice} onDismiss={() => useLifeStore.getState().setNotice(null)} />
+      <Notice
+        text={notice}
+        onDismiss={() => {
+          useLifeStore.getState().setNotice(null);
+          useTasksStore.getState().setNotice(null);
+        }}
+      />
       <DrawerBody key={activeTab} labelledBy={`lp-life-${activeTab}`}>
         {loading && activeTab !== 'health'
           ? <p role="status" className="py-6 text-center text-[13px] text-[var(--lp-glass-muted)]">Loading…</p>

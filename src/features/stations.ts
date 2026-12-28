@@ -13,7 +13,7 @@ export interface StationAction {
 export const STATION_ACTIONS: Record<StationId, StationAction> = {
   espresso_bar: { label: 'Daily check-in', panel: 'life', tab: 'checkin' },
   living_nook: { label: 'Journal & feelings', panel: 'life', tab: 'journal' },
-  goals_desk: { label: 'Project goals', panel: 'life', tab: 'goals' },
+  goals_desk: { label: 'Goals & Tasks', panel: 'life', tab: 'goals' },
   botanical_pet_corner: { label: 'Pets', panel: 'pets' },
   reading_bookshelf: { label: 'Journal', panel: 'life', tab: 'journal' },
   world_portal: { label: 'Trips planner', panel: 'life', tab: 'trips' },

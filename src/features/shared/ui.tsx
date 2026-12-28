@@ -26,6 +26,8 @@ interface DrawerProps {
   actions?: ReactNode;
   /** side: a sheet on phones, a panel on the right on desktop. bottom: a low tray everywhere. */
   placement: 'side' | 'bottom';
+  /** Desktop width preset for side drawers ('wide' expands cleanly up to 920px on >=640px). */
+  width?: 'default' | 'wide';
   closeButton?: boolean;
   /** What Escape does first. True means that it has been dealt with. */
   onEscape?: () => boolean;
@@ -37,7 +39,7 @@ interface DrawerProps {
  * on the body, because the stage takes every wheel and pinch for the camera.
  */
 export function GlassDrawer({
-  title, onClose, actions, placement, closeButton = true, onEscape, children,
+  title, onClose, actions, placement, width = 'default', closeButton = true, onEscape, children,
 }: DrawerProps) {
   const ref = useRef<HTMLElement>(null);
   const titleId = useId();
@@ -65,9 +67,12 @@ export function GlassDrawer({
       role="dialog"
       aria-labelledby={titleId}
       tabIndex={-1}
+      data-drawer-width={placement === 'side' ? width : undefined}
       className={`lp-glass-panel lp-arrive fixed z-40 flex flex-col overflow-hidden outline-none ${
         placement === 'side'
-          ? 'inset-x-0 bottom-0 h-[min(78dvh,680px,max(240px,calc(100dvh-var(--safe-top)-116px)))] rounded-t-[26px] md:inset-x-auto md:right-[calc(var(--safe-right)+14px)] md:top-[calc(var(--safe-top)+64px)] md:bottom-[calc(var(--safe-bottom)+14px)] md:h-auto md:w-[400px] md:rounded-[26px]'
+          ? width === 'wide'
+            ? 'inset-x-0 bottom-0 h-[min(82dvh,720px,max(240px,calc(100dvh-var(--safe-top)-108px)))] rounded-t-[26px] sm:inset-x-auto sm:right-[calc(var(--safe-right)+14px)] sm:top-[calc(var(--safe-top)+64px)] sm:bottom-[calc(var(--safe-bottom)+14px)] sm:h-auto sm:w-[min(920px,calc(100vw-var(--safe-left)-var(--safe-right)-88px))] sm:rounded-[26px]'
+            : 'inset-x-0 bottom-0 h-[min(78dvh,680px,max(240px,calc(100dvh-var(--safe-top)-116px)))] rounded-t-[26px] md:inset-x-auto md:right-[calc(var(--safe-right)+14px)] md:top-[calc(var(--safe-top)+64px)] md:bottom-[calc(var(--safe-bottom)+14px)] md:h-auto md:w-[400px] md:rounded-[26px]'
           : 'inset-x-0 bottom-0 mx-auto max-w-[720px] rounded-t-[26px] md:bottom-[calc(var(--safe-bottom)+14px)] md:rounded-[26px]'
       }`}
     >
@@ -151,7 +156,7 @@ export function Tabs<T extends string>({
             aria-selected={selected}
             onClick={() => onChange(id)}
             className={`flex shrink-0 items-center justify-center rounded-2xl font-semibold tracking-[-0.01em] transition-colors ${
-              Icon ? 'min-w-[52px] flex-1 flex-col gap-1 whitespace-nowrap px-0.5 py-2 text-[11px]' : 'h-9 px-3.5 text-[13px]'
+              Icon ? 'min-w-[52px] flex-1 flex-col gap-1 whitespace-nowrap px-1.5 py-2 text-[11px]' : 'h-9 px-3.5 text-[13px]'
             } ${
               selected
                 ? 'bg-[var(--lp-glass-ink)]/14 text-[var(--lp-glass-ink)]'

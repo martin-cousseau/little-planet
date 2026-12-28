@@ -4,6 +4,7 @@ import {
   applyGoalCompletedReward,
   applyTaskCompletedReward,
   getSpaceBalance,
+  GOAL_CREATED_COIN_REWARD,
   usePlanetRewardsStore,
 } from '@/features/rewards/checkinRewards';
 import { LOCAL_OWNER, newId, syncMessage } from '@/features/shared/sync';
@@ -101,6 +102,13 @@ export interface TaskRewardEvent {
 
 export type RealtimeEventType = 'INSERT' | 'UPDATE' | 'DELETE';
 
+export interface CoinsBreakdownToday {
+  taskCoins: number;
+  goalCoins: number;
+  allClearCoins: number;
+  goalCreatedCoins: number;
+}
+
 export interface TasksStoreState {
   spaceId: string | null;
   userId: string | null;
@@ -119,6 +127,7 @@ export interface TasksStoreState {
   lastCheckAtMs: number;
   coinsEarnedToday: number;
   coinsEarnedDate: string | null;
+  coinsBreakdownToday: CoinsBreakdownToday;
   dailyTaskCapReached: boolean;
   lastRewardEvent: TaskRewardEvent | null;
 }
@@ -183,6 +192,13 @@ export type TasksStore = TasksStoreState & TasksStoreActions;
 
 const NO_SCOPE: FeatureScope = { spaceId: null, userId: null, worldId: null };
 
+const EMPTY_COINS_BREAKDOWN: CoinsBreakdownToday = {
+  taskCoins: 0,
+  goalCoins: 0,
+  allClearCoins: 0,
+  goalCreatedCoins: 0,
+};
+
 function initialState(): TasksStoreState {
   return {
     spaceId: null,
@@ -199,6 +215,7 @@ function initialState(): TasksStoreState {
     lastCheckAtMs: 0,
     coinsEarnedToday: 0,
     coinsEarnedDate: null,
+    coinsBreakdownToday: { ...EMPTY_COINS_BREAKDOWN },
     dailyTaskCapReached: false,
     lastRewardEvent: null,
   };
@@ -342,6 +359,35 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
     });
   }
 
+  function recordTodayCoins(
+    localDate: string,
+    delta: Partial<CoinsBreakdownToday>,
+  ) {
+    const addTask = delta.taskCoins ?? 0;
+    const addGoal = delta.goalCoins ?? 0;
+    const addClear = delta.allClearCoins ?? 0;
+    const addCreated = delta.goalCreatedCoins ?? 0;
+    const totalAdd = addTask + addGoal + addClear + addCreated;
+    if (totalAdd <= 0) return;
+
+    set((curr) => {
+      const sameDay = curr.coinsEarnedDate === localDate;
+      const prevEarned = sameDay ? curr.coinsEarnedToday : 0;
+      const prevBreakdown = sameDay ? curr.coinsBreakdownToday : EMPTY_COINS_BREAKDOWN;
+      return {
+        coinsEarnedDate: localDate,
+        coinsEarnedToday: prevEarned + totalAdd,
+        coinsBreakdownToday: {
+          taskCoins: prevBreakdown.taskCoins + addTask,
+          goalCoins: prevBreakdown.goalCoins + addGoal,
+          allClearCoins: prevBreakdown.allClearCoins + addClear,
+          goalCreatedCoins: prevBreakdown.goalCreatedCoins + addCreated,
+        },
+        dailyTaskCapReached: sameDay && curr.dailyTaskCapReached,
+      };
+    });
+  }
+
   function applyLocalToggleRewards(params: {
     task: DailyTask;
     goal: ProjectGoal | null;
@@ -439,7 +485,9 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
     });
 
     const state = get();
-    const prevEarned = state.coinsEarnedDate === localDate ? state.coinsEarnedToday : 0;
+    const sameDay = state.coinsEarnedDate === localDate;
+    const prevEarned = sameDay ? state.coinsEarnedToday : 0;
+    const prevBreakdown = sameDay ? state.coinsBreakdownToday : EMPTY_COINS_BREAKDOWN;
     const nextRewardEvent: TaskRewardEvent | null =
       totalDelta > 0
         ? {
@@ -459,7 +507,13 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
     set({
       coinsEarnedDate: localDate,
       coinsEarnedToday: prevEarned + totalDelta,
-      dailyTaskCapReached: capReached || (state.coinsEarnedDate === localDate && state.dailyTaskCapReached),
+      coinsBreakdownToday: {
+        taskCoins: prevBreakdown.taskCoins + taskCoins,
+        goalCoins: prevBreakdown.goalCoins + goalCoins,
+        allClearCoins: prevBreakdown.allClearCoins + allClearCoins,
+        goalCreatedCoins: prevBreakdown.goalCreatedCoins,
+      },
+      dailyTaskCapReached: capReached || (sameDay && state.dailyTaskCapReached),
       lastRewardEvent: nextRewardEvent,
     });
 
@@ -968,8 +1022,9 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
             };
           }
 
-          const prevEarned =
-            curr.coinsEarnedDate === resolvedLocalDate ? curr.coinsEarnedToday : 0;
+          const sameDay = curr.coinsEarnedDate === resolvedLocalDate;
+          const prevEarned = sameDay ? curr.coinsEarnedToday : 0;
+          const prevBreakdown = sameDay ? curr.coinsBreakdownToday : EMPTY_COINS_BREAKDOWN;
           const totalDelta = result.rewards.total_delta;
           const nextRewardEvent: TaskRewardEvent | null =
             totalDelta > 0
@@ -995,9 +1050,14 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
             goalsById: reconciledGoals,
             coinsEarnedDate: resolvedLocalDate,
             coinsEarnedToday: prevEarned + totalDelta,
+            coinsBreakdownToday: {
+              taskCoins: prevBreakdown.taskCoins + result.rewards.task_coins,
+              goalCoins: prevBreakdown.goalCoins + result.rewards.goal_coins,
+              allClearCoins: prevBreakdown.allClearCoins + result.rewards.all_clear_coins,
+              goalCreatedCoins: prevBreakdown.goalCreatedCoins,
+            },
             dailyTaskCapReached:
-              result.rewards.cap_reached ||
-              (curr.coinsEarnedDate === resolvedLocalDate && curr.dailyTaskCapReached),
+              result.rewards.cap_reached || (sameDay && curr.dailyTaskCapReached),
             lastRewardEvent: nextRewardEvent,
           };
         });
@@ -1308,7 +1368,25 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
     },
 
     async attachTaskToGoal(taskId, goalId) {
-      return get().updateTask(taskId, { goal_id: goalId });
+      const prevGoal = goalId ? get().goalsById[goalId] ?? null : null;
+      const ok = await get().updateTask(taskId, { goal_id: goalId });
+      if (ok && goalId) {
+        const nextGoal = get().goalsById[goalId] ?? null;
+        if (nextGoal) {
+          const justCompleted = nextGoal.status === 'done' && prevGoal?.status !== 'done';
+          playTaskSounds(
+            justCompleted
+              ? [{ id: 'tasks.goalCompleteFanfare' }]
+              : [
+                  {
+                    id: 'tasks.goalProgressTick',
+                    options: { progressPct: nextGoal.progress_pct },
+                  },
+                ],
+          );
+        }
+      }
+      return ok;
     },
 
     async detachTaskFromGoal(taskId) {
@@ -1355,7 +1433,10 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
       });
 
       if (!isLiveScope(target)) {
-        await usePlanetRewardsStore.getState().awardGoalCreated(goal.id);
+        const reward = await usePlanetRewardsStore.getState().awardGoalCreated(goal.id);
+        if (reward.awarded && mine === session) {
+          recordTodayCoins(formatLocalDate(), { goalCreatedCoins: GOAL_CREATED_COIN_REWARD });
+        }
         return goal;
       }
 
@@ -1367,7 +1448,10 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
         set((curr) => ({
           goalsById: { ...curr.goalsById, [normalized.id]: normalized },
         }));
-        await usePlanetRewardsStore.getState().awardGoalCreated(normalized.id);
+        const reward = await usePlanetRewardsStore.getState().awardGoalCreated(normalized.id);
+        if (reward.awarded && mine === session) {
+          recordTodayCoins(formatLocalDate(), { goalCreatedCoins: GOAL_CREATED_COIN_REWARD });
+        }
         return normalized;
       } catch (error) {
         if (mine === session) {
@@ -1503,16 +1587,18 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
             createdAt: nowIso,
           });
           if (goalAward.awarded) {
+            const today = formatLocalDate();
             usePlanetRewardsStore.getState().syncTaskToggleRewards({
               totalDelta: goalAward.delta,
               taskCoins: 0,
               goalCoins: goalAward.delta,
               allClearCoins: 0,
               newBalance: goalAward.balance,
-              localDate: formatLocalDate(),
+              localDate: today,
               localLedger: goalAward.ledger,
               mode: 'local',
             });
+            recordTodayCoins(today, { goalCoins: goalAward.delta });
           }
         }
         return true;
@@ -1542,15 +1628,17 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
         if (mine === session && manualJustCompleted) {
           const award = await tasksApi.awardGoalCompleted(target, goalId).catch(() => null);
           if (award && award.awarded && mine === session) {
+            const today = formatLocalDate();
             usePlanetRewardsStore.getState().syncTaskToggleRewards({
               totalDelta: award.delta,
               taskCoins: 0,
               goalCoins: award.delta,
               allClearCoins: 0,
               newBalance: award.new_balance,
-              localDate: formatLocalDate(),
+              localDate: today,
               mode: 'remote',
             });
+            recordTodayCoins(today, { goalCoins: award.delta });
           }
         }
         return mine === session;
