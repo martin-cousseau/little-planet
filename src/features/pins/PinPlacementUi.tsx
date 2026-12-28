@@ -12,7 +12,7 @@ import {
 } from 'react';
 import { worldToScreen } from '@/engine/isoMath';
 import { getElevationAt, type WalkGrid } from '@/engine/pathfinding';
-import { CloseIcon } from '@/hud/icons';
+import { CloseIcon, PinIcon } from '@/hud/icons';
 import { useVisualViewportInset } from '@/hud/useVisualViewportInset';
 import { deriveCamera, type WorldView } from '../shared/worldView';
 import { PIN_MAX_LENGTH, sanitizePinText } from './pinHelpers';
@@ -170,9 +170,7 @@ export function PinPlacementUi({ view, grid }: PinPlacementUiProps) {
           className="lp-glass-panel lp-arrive pointer-events-auto fixed left-1/2 z-30 flex w-max max-w-[calc(100vw-var(--safe-left)-var(--safe-right)-28px)] -translate-x-1/2 items-center gap-2.5 rounded-full py-1.5 pl-3.5 pr-1.5 text-[13px] font-medium text-[var(--lp-glass-ink)]"
           style={{ top: 'var(--lp-hud-overlay-top)' }}
         >
-          <span aria-hidden="true" className="text-[15px] leading-none">
-            📌
-          </span>
+          <PinIcon size={15} />
           <span className="truncate">Tap anywhere on the map to pin a 24h note</span>
           <button
             type="button"
@@ -219,9 +217,7 @@ export function PinPlacementUi({ view, grid }: PinPlacementUiProps) {
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-1.5">
-                <span aria-hidden="true" className="text-[15px] leading-none">
-                  📌
-                </span>
+                <PinIcon size={15} />
                 <h2 className="truncate text-[13px] font-semibold tracking-[-0.01em]">
                   Pin a 24h note
                 </h2>

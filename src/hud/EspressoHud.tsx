@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { EphemeralMoodPicker } from '@/features/mood/EphemeralMoodPicker';
+import { PinHudButton } from '@/features/pins/PinHudButton';
 import { LOCAL_PREVIEW_USER_ID, useMoodStore } from '@/features/mood/moodStore';
 import { CoinHudPill } from '@/features/rewards/CoinHudPill';
 import { RewardsPopover } from '@/features/rewards/RewardsPopover';
@@ -699,7 +700,8 @@ export function EspressoHud({
             </form>
           </div>
         ) : (
-          <div className="flex flex-col gap-2.5">
+          <div className="flex flex-col gap-2.5" data-testid="corner-action-stack">
+            <PinHudButton />
             <button
               type="button"
               data-testid="quick-mood-button"

@@ -80,6 +80,8 @@ function useFeatureData(grid: WalkGrid) {
             if (document.visibilityState !== 'visible') return;
             if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
             requestScopedBalanceRefresh(spaceId);
+            // Recover pins from every space member if a Realtime packet was missed.
+            void usePinStore.getState().refresh();
           }, REWARDS_FOREGROUND_REFRESH_MS)
         : undefined;
     return () => {
@@ -200,18 +202,6 @@ export function Phase23Layer({ rendererRef, grid }: Phase23LayerProps) {
     setGymOpen((wasOpen) => !wasOpen);
   }, []);
 
-  const togglePinPlacement = useCallback(() => {
-    const store = usePinStore.getState();
-    if (store.placementMode) {
-      store.exitPlacementMode();
-      return;
-    }
-    close();
-    setGymOpen(false);
-    useWorldStore.getState().setActiveSheet('none');
-    store.enterPlacementMode();
-  }, [close]);
-
   return (
     <>
       <div className="pointer-events-none absolute inset-0 isolate z-[1] overflow-hidden">
@@ -247,19 +237,6 @@ export function Phase23Layer({ rendererRef, grid }: Phase23LayerProps) {
             className="flex h-10 w-10 items-center justify-center rounded-full text-[var(--lp-glass-muted)] transition-colors hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)] aria-expanded:bg-[var(--lp-cream)] aria-expanded:text-[var(--lp-espresso)]"
           >
             <DumbbellIcon />
-          </button>
-          <button
-            type="button"
-            data-testid="pin-note-button"
-            onClick={togglePinPlacement}
-            aria-pressed={pinPlacementMode}
-            aria-label="Pin a 24h note"
-            title="Pin a 24h note"
-            className="flex h-10 w-10 items-center justify-center rounded-full text-[var(--lp-glass-muted)] transition-colors hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)] aria-pressed:bg-[var(--lp-cream)] aria-pressed:text-[var(--lp-espresso)]"
-          >
-            <span aria-hidden="true" className="text-[18px] leading-none">
-              📌
-            </span>
           </button>
         </nav>
       )}

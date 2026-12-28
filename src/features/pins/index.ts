@@ -36,3 +36,4 @@ export {
 } from './pinStore';
 export { MapPinsOverlay, type MapPinsOverlayProps } from './MapPinsOverlay';
 export { PinPlacementUi, type PinPlacementUiProps } from './PinPlacementUi';
+export { PinHudButton } from './PinHudButton';

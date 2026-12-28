@@ -2,7 +2,6 @@
 
 import {
   useEffect,
-  useMemo,
   useRef,
   useState,
   type FormEvent,
@@ -12,12 +11,14 @@ import {
 } from 'react';
 import { worldToScreen } from '@/engine/isoMath';
 import { getElevationAt, type WalkGrid } from '@/engine/pathfinding';
+import { PencilIcon, PinIcon } from '@/hud/icons';
 import { useNowTick } from '@/hud/useNowTick';
 import { audioEngine } from '@/lib/audio';
 import type { MapPinnedNote } from '@/lib/supabase/client';
 import { useWorldStore } from '@/store/worldStore';
 import { useBuildStore } from '../build/buildStore';
 import { WORLD_PIXELS } from '../build/furnitureArt';
+import { TrashIcon } from '../shared/icons';
 import { useCameraTransform, type WorldView } from '../shared/worldView';
 import {
   createInitialExpansionSnapshot,
@@ -46,11 +47,9 @@ interface PinCardProps {
   expanded: boolean;
   isOwn: boolean;
   isEditing: boolean;
-  isManuallyExpanded: boolean;
   interactive: boolean;
   nowMs: number;
   elevation: number;
-  onToggleExpand: (pinId: string) => void;
   onStartEdit: (pinId: string) => void;
   onCancelEdit: () => void;
   onSaveEdit: (pinId: string, text: string) => Promise<boolean>;
@@ -62,11 +61,9 @@ function MapPinItem({
   expanded,
   isOwn,
   isEditing,
-  isManuallyExpanded,
   interactive,
   nowMs,
   elevation,
-  onToggleExpand,
   onStartEdit,
   onCancelEdit,
   onSaveEdit,
@@ -149,21 +146,13 @@ function MapPinItem({
           >
             <div className="flex items-center justify-between gap-1.5">
               <div className="flex min-w-0 items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (isManuallyExpanded) onToggleExpand(pin.id);
-                  }}
-                  aria-label={isManuallyExpanded ? 'Collapse pinned note' : 'Pinned note'}
-                  title={isManuallyExpanded ? 'Collapse note' : 'Pinned 24h note'}
-                  className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[13px] leading-none transition-colors ${
-                    isManuallyExpanded
-                      ? 'cursor-pointer hover:bg-[#2a1d18]/10'
-                      : 'cursor-default'
-                  }`}
+                <span
+                  aria-hidden="true"
+                  data-testid="map-pin-card-icon"
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#8a5a32]"
                 >
-                  <span aria-hidden="true">📌</span>
-                </button>
+                  <PinIcon size={14} />
+                </span>
                 {remaining && (
                   <span
                     data-testid="map-pin-remaining"
@@ -182,9 +171,9 @@ function MapPinItem({
                     onClick={() => onStartEdit(pin.id)}
                     aria-label="Edit pinned note"
                     title="Edit note"
-                    className="flex h-7 w-7 items-center justify-center rounded-full text-[13px] leading-none text-[#5d4639] transition-colors hover:bg-[#2a1d18]/10 active:scale-95"
+                    className="flex h-7 w-7 items-center justify-center rounded-full text-[#5d4639] transition-colors hover:bg-[#2a1d18]/10 active:scale-95"
                   >
-                    <span aria-hidden="true">✏️</span>
+                    <PencilIcon size={14} />
                   </button>
                   <button
                     type="button"
@@ -192,9 +181,9 @@ function MapPinItem({
                     onClick={() => void onDelete(pin.id)}
                     aria-label="Delete pinned note"
                     title="Delete note"
-                    className="flex h-7 w-7 items-center justify-center rounded-full text-[13px] leading-none text-[#8d3c32] transition-colors hover:bg-[#c84f40]/15 active:scale-95"
+                    className="flex h-7 w-7 items-center justify-center rounded-full text-[#8d3c32] transition-colors hover:bg-[#c84f40]/15 active:scale-95"
                   >
-                    <span aria-hidden="true">🗑️</span>
+                    <TrashIcon size={14} />
                   </button>
                 </div>
               )}
@@ -252,28 +241,19 @@ function MapPinItem({
             />
           </article>
         ) : (
-          <button
-            type="button"
+          // Collapsed pins are display-only and never capture taps, so tapping on or
+          // near a pin walks the avatar there; it unwraps only on walk proximity.
+          <div
+            role="img"
             data-testid="map-pin-collapsed"
             data-pin-id={pin.id}
-            onPointerDown={stopWorldEvent}
-            onPointerUp={stopWorldEvent}
-            onTouchStart={stopWorldEvent}
-            onTouchEnd={stopWorldEvent}
-            onClick={(event) => {
-              stopWorldEvent(event);
-              onToggleExpand(pin.id);
-            }}
-            aria-label="Open pinned note"
-            title="Tap to read pinned note"
-            className={`lp-pin-badge group absolute bottom-1 left-0 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full transition-transform hover:scale-110 active:scale-95 after:absolute after:-inset-1.5 after:rounded-full ${
-              interactive ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none opacity-65'
+            aria-label="Pinned note. Walk closer to read it"
+            className={`lp-pin-badge pointer-events-none absolute bottom-1 left-0 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full text-[#8a5a32] ${
+              interactive ? '' : 'opacity-65'
             }`}
           >
-            <span aria-hidden="true" className="text-[16px] leading-none drop-shadow-[0_1px_2px_rgba(0,0,0,0.35)]">
-              📌
-            </span>
-          </button>
+            <PinIcon size={16} />
+          </div>
         )}
         <span
           aria-hidden="true"
@@ -301,7 +281,6 @@ export function MapPinsOverlay({ view, grid }: MapPinsOverlayProps) {
   const pendingPoint = usePinStore((state) => state.pendingPoint);
   const placementMode = usePinStore((state) => state.placementMode);
   const editingPinId = usePinStore((state) => state.editingPinId);
-  const manuallyExpandedIds = usePinStore((state) => state.manuallyExpandedIds);
   const hydratedEpoch = usePinStore((state) => state.hydratedEpoch);
   const buildModeActive = useBuildStore((state) => state.buildModeActive);
 
@@ -311,7 +290,6 @@ export function MapPinsOverlay({ view, grid }: MapPinsOverlayProps) {
 
   const actorId = userId ?? LOCAL_PIN_AUTHOR_ID;
   const nowMs = useNowTick(pins.length > 0);
-  const manualSet = useMemo(() => new Set(manuallyExpandedIds), [manuallyExpandedIds]);
 
   const expansionRef = useRef<PinExpansionSnapshot>(createInitialExpansionSnapshot());
   const lastHydratedEpochRef = useRef<number>(-1);
@@ -327,8 +305,6 @@ export function MapPinsOverlay({ view, grid }: MapPinsOverlayProps) {
     const { snapshot, newlyExpandedIds } = stepPinExpansionState(expansionRef.current, {
       pins,
       playerPos: { x: localPlayerX, y: localPlayerY },
-      manuallyExpandedIds: manualSet,
-      editingPinId,
       silent: isFreshHydration,
     });
 
@@ -347,10 +323,15 @@ export function MapPinsOverlay({ view, grid }: MapPinsOverlayProps) {
     if (newlyExpandedIds.length > 0) {
       audioEngine.play('pin.unwrap');
     }
-  }, [pins, localPlayerX, localPlayerY, manualSet, editingPinId, hydratedEpoch]);
 
-  const { toggleManualExpand, startEditing, cancelEditing, updatePin, deletePin } =
-    usePinStore.getState();
+    // Walking away folds the note back, so an in-progress edit ends with it.
+    const editing = usePinStore.getState().editingPinId;
+    if (editing && !snapshot.expandedIds.has(editing)) {
+      usePinStore.getState().cancelEditing();
+    }
+  }, [pins, localPlayerX, localPlayerY, hydratedEpoch]);
+
+  const { startEditing, cancelEditing, updatePin, deletePin } = usePinStore.getState();
 
   const interactive = !buildModeActive && !placementMode;
 
@@ -374,11 +355,9 @@ export function MapPinsOverlay({ view, grid }: MapPinsOverlayProps) {
           expanded={expandedIds.has(pin.id)}
           isOwn={isPinAuthor(pin, actorId)}
           isEditing={editingPinId === pin.id}
-          isManuallyExpanded={manualSet.has(pin.id)}
           interactive={interactive}
           nowMs={nowMs}
           elevation={getElevationAt(grid, pin.world_x, pin.world_y)}
-          onToggleExpand={toggleManualExpand}
           onStartEdit={startEditing}
           onCancelEdit={cancelEditing}
           onSaveEdit={updatePin}
@@ -393,10 +372,8 @@ export function MapPinsOverlay({ view, grid }: MapPinsOverlayProps) {
           style={{ left: pendingScreen.x, top: pendingScreen.y, zIndex: PIN_PREVIEW_Z }}
         >
           <div className="lp-unzoom">
-            <div className="lp-pin-badge lp-placing absolute bottom-1 left-0 flex h-9 w-9 -translate-x-1/2 items-center justify-center rounded-full ring-2 ring-[var(--lp-accent-honey)]">
-              <span aria-hidden="true" className="text-[18px] leading-none">
-                📌
-              </span>
+            <div className="lp-pin-badge lp-placing absolute bottom-1 left-0 flex h-9 w-9 -translate-x-1/2 items-center justify-center rounded-full text-[#8a5a32] ring-2 ring-[var(--lp-accent-honey)]">
+              <PinIcon size={18} />
             </div>
             <span
               aria-hidden="true"

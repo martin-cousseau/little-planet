@@ -7,10 +7,10 @@ export const PIN_TTL_MS = 24 * 60 * 60 * 1000;
 export const PIN_MAX_LENGTH = 240;
 
 /** Distance (in world tiles) below which a collapsed pin unwraps. */
-export const PIN_EXPAND_RADIUS = 2.8;
+export const PIN_EXPAND_RADIUS = 1.4;
 
 /** Distance (in world tiles) beyond which a proximity-expanded pin re-collapses (hysteresis). */
-export const PIN_COLLAPSE_RADIUS = 3.4;
+export const PIN_COLLAPSE_RADIUS = 1.7;
 
 /** Client-side expiry pruning interval (30 seconds). */
 export const PIN_PRUNE_INTERVAL_MS = 30_000;
@@ -83,8 +83,6 @@ export function createInitialExpansionSnapshot(): PinExpansionSnapshot {
 export interface StepPinExpansionInput {
   pins: readonly Pick<MapPinnedNote, 'id' | 'world_x' | 'world_y'>[];
   playerPos: { x: number; y: number };
-  manuallyExpandedIds: ReadonlySet<string>;
-  editingPinId: string | null;
   expandRadius?: number;
   collapseRadius?: number;
   /** Suppress unwrap transition reporting (used when silently seeding initial load state). */
@@ -98,10 +96,11 @@ export interface StepPinExpansionResult {
 }
 
 /**
- * Pure per-tick proximity + tap expansion state machine with hysteresis.
+ * Pure per-tick proximity-only expansion state machine with hysteresis.
  *
- * - Expands when `dist < expandRadius` (default 2.8 tiles) and only re-collapses
- *   when `dist > collapseRadius` (default 3.4 tiles), preventing boundary flicker.
+ * Pins unwrap only when the avatar walks close: there is no click/tap expansion.
+ * - Expands when `dist < expandRadius` (default 1.4 tiles) and only re-collapses
+ *   when `dist > collapseRadius` (default 1.7 tiles), preventing boundary flicker.
  * - Reports each pin in `newlyExpandedIds` strictly once per collapsed -> expanded
  *   transition so `pin.unwrap` never spams across frames.
  * - Initial evaluation (`!prev.seeded`) or `silent: true` seeds expanded state without
@@ -125,8 +124,7 @@ export function stepPinExpansionState(
     const isProximity = wasProximity ? dist <= collapseRadius : dist < expandRadius;
     if (isProximity) nextProximityIds.add(pin.id);
 
-    const isExpanded =
-      isProximity || input.manuallyExpandedIds.has(pin.id) || input.editingPinId === pin.id;
+    const isExpanded = isProximity;
     if (isExpanded) {
       nextExpandedIds.add(pin.id);
       if (!silent && !prev.expandedIds.has(pin.id)) {

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 // @vitest-environment happy-dom
 import { act, createElement, createRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,6 +9,7 @@ import { MockAudioContext } from '@/lib/audio/__tests__/mockAudioContext';
 import type { MapPinnedNote } from '@/lib/supabase/client';
 import { useWorldStore } from '@/store/worldStore';
 import { Phase23Layer } from '@/features/Phase23Layer';
+import { EspressoHud } from '@/hud/EspressoHud';
 import {
   applyMapPinCreatedReward,
   MAP_PIN_CREATED_COIN_REWARD,
@@ -24,6 +26,7 @@ import {
   buildPinsChannelName,
   createInitialExpansionSnapshot,
   createPinStore,
+  type PinStoreApi,
   formatPinRemainingTime,
   isPinActive,
   LOCAL_PIN_AUTHOR_ID,
@@ -167,83 +170,81 @@ describe('proximity unwrap with hysteresis & pin.unwrap SFX', () => {
     const nearPin = makePin({ id: 'near', world_x: 10, world_y: 10 });
     const farPin = makePin({ id: 'far', world_x: 20, world_y: 10 });
     const pins = [nearPin, farPin];
-    const noManual = new Set<string>();
 
     // Initial seed: player is already next to `nearPin` — expands silently, zero sound triggers.
     let state = createInitialExpansionSnapshot();
     let res = stepPinExpansionState(state, {
       pins,
       playerPos: { x: 10.5, y: 10 },
-      manuallyExpandedIds: noManual,
-      editingPinId: null,
     });
     state = res.snapshot;
     expect(state.expandedIds.has('near')).toBe(true);
     expect(state.expandedIds.has('far')).toBe(false);
     expect(res.newlyExpandedIds).toEqual([]);
 
-    // Player walks towards `farPin` but stays outside 2.8 tiles (dist = 3.0).
+    // Player walks towards `farPin` but stays outside 1.4 tiles (dist = 3.0).
     res = stepPinExpansionState(state, {
       pins,
       playerPos: { x: 17.0, y: 10 },
-      manuallyExpandedIds: noManual,
-      editingPinId: null,
     });
     state = res.snapshot;
     expect(state.expandedIds.has('far')).toBe(false);
     expect(res.newlyExpandedIds).toEqual([]);
 
-    // Crosses inside expand radius (dist = 2.6 < 2.8): unwraps ONCE.
+    // Still outside the halved expand radius (dist = 2.6 > 1.4): stays collapsed.
     res = stepPinExpansionState(state, {
       pins,
       playerPos: { x: 17.4, y: 10 },
-      manuallyExpandedIds: noManual,
-      editingPinId: null,
+    });
+    state = res.snapshot;
+    expect(state.expandedIds.has('far')).toBe(false);
+    expect(res.newlyExpandedIds).toEqual([]);
+
+    // Crosses inside expand radius (dist = 1.2 < 1.4): unwraps ONCE.
+    res = stepPinExpansionState(state, {
+      pins,
+      playerPos: { x: 18.8, y: 10 },
     });
     state = res.snapshot;
     expect(state.expandedIds.has('far')).toBe(true);
     expect(res.newlyExpandedIds).toEqual(['far']);
 
-    // Multiple frames inside radius or within hysteresis band (2.8..3.4): stays open, never replays.
-    for (const x of [17.5, 17.1, 16.7, 17.3, 16.65]) {
+    // Multiple frames inside radius or within hysteresis band (1.4..1.7): stays open, never replays.
+    for (const x of [18.9, 18.55, 18.35, 18.7, 18.3]) {
       const dist = Math.abs(20 - x);
       expect(dist).toBeLessThanOrEqual(PIN_COLLAPSE_RADIUS);
       res = stepPinExpansionState(state, {
         pins,
         playerPos: { x, y: 10 },
-        manuallyExpandedIds: noManual,
-        editingPinId: null,
       });
       state = res.snapshot;
       expect(state.expandedIds.has('far')).toBe(true);
       expect(res.newlyExpandedIds).toEqual([]);
     }
 
-    // Walks past hysteresis collapse radius (dist = 3.5 > 3.4): collapses cleanly.
+    // Walks past hysteresis collapse radius (dist = 1.8 > 1.7): collapses cleanly.
     res = stepPinExpansionState(state, {
       pins,
-      playerPos: { x: 16.5, y: 10 },
-      manuallyExpandedIds: noManual,
-      editingPinId: null,
+      playerPos: { x: 18.2, y: 10 },
     });
     state = res.snapshot;
     expect(state.expandedIds.has('far')).toBe(false);
     expect(res.newlyExpandedIds).toEqual([]);
 
-    // Re-entering (< 2.8) triggers unwrap again ONCE.
+    // Re-entering (< 1.4) triggers unwrap again ONCE.
     res = stepPinExpansionState(state, {
       pins,
-      playerPos: { x: 17.3, y: 10 },
-      manuallyExpandedIds: noManual,
-      editingPinId: null,
+      playerPos: { x: 18.8, y: 10 },
     });
     state = res.snapshot;
     expect(state.expandedIds.has('far')).toBe(true);
     expect(res.newlyExpandedIds).toEqual(['far']);
+    expect(PIN_EXPAND_RADIUS).toBe(1.4);
+    expect(PIN_COLLAPSE_RADIUS).toBe(1.7);
     expect(PIN_EXPAND_RADIUS).toBeLessThan(PIN_COLLAPSE_RADIUS);
   });
 
-  it('plays pin.unwrap in MapPinsOverlay once per proximity enter or tap, and never on initial load', async () => {
+  it('plays pin.unwrap in MapPinsOverlay once per proximity enter, never on tap, and never on initial load', async () => {
     const playSpy = vi.spyOn(audioEngine, 'play').mockReturnValue(null);
     const viewRef = createRef<WorldView | null>();
     viewRef.current = makeStubView();
@@ -274,34 +275,57 @@ describe('proximity unwrap with hysteresis & pin.unwrap SFX', () => {
       expect(document.querySelector('[data-testid="map-pin-expanded"][data-pin-id="pin-near"]')).not.toBeNull();
       expect(document.querySelector('[data-testid="map-pin-collapsed"][data-pin-id="pin-far"]')).not.toBeNull();
 
-      // Walk closer to pinFar (dist = 2.0 < 2.8) -> expands and fires pin.unwrap ONCE.
+      // Old radius would have opened here (dist = 2.0), halved radius keeps it collapsed.
       await act(async () => {
         useWorldStore.getState().setLocalPosition({ x: 13.0, y: 5, z: 0 });
+      });
+      expect(playSpy).not.toHaveBeenCalledWith('pin.unwrap');
+      expect(document.querySelector('[data-testid="map-pin-collapsed"][data-pin-id="pin-far"]')).not.toBeNull();
+
+      // Clicking / tapping a collapsed pin does NOT open it and does not capture the tap.
+      const collapsed = document.querySelector<HTMLElement>(
+        '[data-testid="map-pin-collapsed"][data-pin-id="pin-far"]',
+      );
+      expect(collapsed).not.toBeNull();
+      expect(collapsed!.tagName).not.toBe('BUTTON');
+      expect(collapsed!.className).toContain('pointer-events-none');
+      await click(collapsed);
+      await act(async () => {
+        collapsed!.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+        collapsed!.dispatchEvent(new Event('pointerup', { bubbles: true }));
+      });
+      expect(playSpy).not.toHaveBeenCalledWith('pin.unwrap');
+      expect(document.querySelector('[data-testid="map-pin-expanded"][data-pin-id="pin-far"]')).toBeNull();
+      expect(document.querySelector('[data-testid="map-pin-collapsed"][data-pin-id="pin-far"]')).not.toBeNull();
+
+      // Walk within 1.4 tiles (dist = 1.2) -> expands and fires pin.unwrap ONCE.
+      await act(async () => {
+        useWorldStore.getState().setLocalPosition({ x: 13.8, y: 5, z: 0 });
       });
       expect(playSpy).toHaveBeenCalledTimes(1);
       expect(playSpy).toHaveBeenCalledWith('pin.unwrap');
       expect(document.querySelector('[data-testid="map-pin-expanded"][data-pin-id="pin-far"]')).not.toBeNull();
 
-      // Hover in hysteresis zone (dist = 3.1) -> stays expanded, still only 1 call.
+      // Hover in hysteresis zone (dist = 1.55) -> stays expanded, still only 1 call.
       await act(async () => {
-        useWorldStore.getState().setLocalPosition({ x: 11.9, y: 5, z: 0 });
+        useWorldStore.getState().setLocalPosition({ x: 13.45, y: 5, z: 0 });
       });
       expect(playSpy).toHaveBeenCalledTimes(1);
       expect(document.querySelector('[data-testid="map-pin-expanded"][data-pin-id="pin-far"]')).not.toBeNull();
 
-      // Leave past 3.4 (dist = 4.0) -> collapses.
+      // Walk past 1.7 (dist = 1.8) -> closes cleanly.
       await act(async () => {
-        useWorldStore.getState().setLocalPosition({ x: 11.0, y: 5, z: 0 });
+        useWorldStore.getState().setLocalPosition({ x: 13.2, y: 5, z: 0 });
       });
       expect(document.querySelector('[data-testid="map-pin-collapsed"][data-pin-id="pin-far"]')).not.toBeNull();
+      expect(document.querySelector('[data-testid="map-pin-expanded"][data-pin-id="pin-far"]')).toBeNull();
 
-      // Tap collapsed pinFar -> expands and plays pin.unwrap a second time.
-      const collapsedBtn = document.querySelector<HTMLElement>(
-        '[data-testid="map-pin-collapsed"][data-pin-id="pin-far"]',
+      // Tapping the collapsed pin again still does not reopen it.
+      await click(
+        document.querySelector<HTMLElement>('[data-testid="map-pin-collapsed"][data-pin-id="pin-far"]'),
       );
-      await click(collapsedBtn);
-      expect(playSpy).toHaveBeenCalledTimes(2);
-      expect(document.querySelector('[data-testid="map-pin-expanded"][data-pin-id="pin-far"]')).not.toBeNull();
+      expect(document.querySelector('[data-testid="map-pin-expanded"][data-pin-id="pin-far"]')).toBeNull();
+      expect(playSpy).toHaveBeenCalledTimes(1);
     } finally {
       await mounted.unmount();
     }
@@ -528,16 +552,35 @@ describe('+1 Sunlit Coin reward idempotency, edit/delete, and local preview', ()
 // ---------------------------------------------------------------------------
 
 describe('HUD pin button, composer, and realtime sync', () => {
-  it('renders the pin button in World tools, toggles placement banner, and cancels on Escape', async () => {
+  it('renders the SVG pin button directly above Mood, toggles placement banner, and cancels on Escape', async () => {
     const viewRef = createRef<WorldView | null>();
     viewRef.current = makeStubView();
     const grid = makeStubGrid();
 
-    const mounted = await mount(createElement(Phase23Layer, { rendererRef: viewRef, grid }));
+    const layer = await mount(createElement(Phase23Layer, { rendererRef: viewRef, grid }));
+    const mounted = await mount(createElement(EspressoHud));
     try {
+      // Removed from the left World tools rail.
+      const rail = document.querySelector('nav[aria-label="World tools"]');
+      expect(rail).not.toBeNull();
+      expect(rail!.querySelector('[data-testid="pin-note-button"]')).toBeNull();
+
       const pinBtn = byLabel('Pin a 24h note');
       expect(pinBtn).not.toBeNull();
-      expect(pinBtn!.textContent).toContain('📌');
+      const moodBtn = document.querySelector<HTMLElement>('[data-testid="quick-mood-button"]');
+      expect(moodBtn).not.toBeNull();
+      // Same corner stack, directly above the Mood button, same glass pill style and size.
+      const stack = document.querySelector('[data-testid="corner-action-stack"]');
+      expect(stack).not.toBeNull();
+      expect(stack!.contains(pinBtn)).toBe(true);
+      expect(pinBtn!.nextElementSibling).toBe(moodBtn);
+      for (const cls of ['lp-glass-pill', 'h-12', 'w-12', 'rounded-full']) {
+        expect(pinBtn!.className).toContain(cls);
+        expect(moodBtn!.className).toContain(cls);
+      }
+      // Icon family SVG, no emoji.
+      expect(pinBtn!.querySelector('svg')).not.toBeNull();
+      expect(pinBtn!.textContent).not.toContain('📌');
 
       await click(pinBtn);
       expect(usePinStore.getState().placementMode).toBe(true);
@@ -548,6 +591,7 @@ describe('HUD pin button, composer, and realtime sync', () => {
       expect(document.querySelector('[data-testid="pin-placement-banner"]')).toBeNull();
     } finally {
       await mounted.unmount();
+      await layer.unmount();
     }
   });
 
@@ -637,5 +681,259 @@ describe('HUD pin button, composer, and realtime sync', () => {
 
     channel.disconnect();
     expect(fakeClient.removeChannel).toHaveBeenCalledWith(fakeChannel);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 5. Proximity-only polish: SVG icons instead of emojis (LIT-120)
+// ---------------------------------------------------------------------------
+
+describe('pin icons use the app SVG icon family', () => {
+  it('renders SVG pin, pencil and trash icons on map markers and cards with zero emojis', async () => {
+    const viewRef = createRef<WorldView | null>();
+    viewRef.current = makeStubView();
+    const grid = makeStubGrid();
+    const expires_at = new Date(Date.now() + PIN_TTL_MS).toISOString();
+
+    useWorldStore.setState({ userId: 'user-me' });
+    useWorldStore.getState().setLocalPosition({ x: 10, y: 10, z: 0 });
+    usePinStore.setState({
+      mode: 'local',
+      userId: 'user-me',
+      pins: [
+        makePin({ id: 'own-pin', user_id: 'user-me', world_x: 10, world_y: 10, expires_at }),
+        makePin({ id: 'far-pin', user_id: 'user-me', world_x: 20, world_y: 20, expires_at }),
+      ],
+      hydratedEpoch: 1,
+      pendingPoint: { x: 12, y: 12 },
+    });
+
+    const mounted = await mount(createElement(MapPinsOverlay, { view: viewRef, grid }));
+    try {
+      const collapsed = document.querySelector('[data-testid="map-pin-collapsed"][data-pin-id="far-pin"]');
+      expect(collapsed).not.toBeNull();
+      expect(collapsed!.querySelector('svg')).not.toBeNull();
+
+      const preview = document.querySelector('[data-testid="map-pin-preview"]');
+      expect(preview).not.toBeNull();
+      expect(preview!.querySelector('svg')).not.toBeNull();
+
+      const card = document.querySelector('[data-testid="map-pin-expanded"][data-pin-id="own-pin"]');
+      expect(card).not.toBeNull();
+      expect(card!.querySelector('[data-testid="map-pin-card-icon"] svg')).not.toBeNull();
+      expect(card!.querySelector('[data-testid="map-pin-edit-button"] svg')).not.toBeNull();
+      expect(card!.querySelector('[data-testid="map-pin-delete-button"] svg')).not.toBeNull();
+
+      const world = document.querySelector('[data-testid="map-pins-world"]')!;
+      for (const emoji of ['📌', '✏', '🗑']) {
+        expect(world.textContent ?? '').not.toContain(emoji);
+      }
+    } finally {
+      await mounted.unmount();
+    }
+  });
+
+  it('uses the SVG pin icon in the placement banner and composer', async () => {
+    const viewRef = createRef<WorldView | null>();
+    viewRef.current = makeStubView();
+    const grid = makeStubGrid();
+
+    usePinStore.getState().enterPlacementMode();
+    const bannerMount = await mount(createElement(PinPlacementUi, { view: viewRef, grid }));
+    try {
+      const banner = document.querySelector('[data-testid="pin-placement-banner"]');
+      expect(banner).not.toBeNull();
+      expect(banner!.querySelector('svg')).not.toBeNull();
+      expect(banner!.textContent ?? '').not.toContain('📌');
+    } finally {
+      await bannerMount.unmount();
+    }
+
+    usePinStore.getState().enterPlacementMode();
+    usePinStore.getState().setPendingPoint({ x: 11, y: 9 });
+    const composerMount = await mount(createElement(PinPlacementUi, { view: viewRef, grid }));
+    try {
+      const composer = document.querySelector('[data-testid="pin-composer"]');
+      expect(composer).not.toBeNull();
+      expect(composer!.querySelector('svg')).not.toBeNull();
+      expect(composer!.textContent ?? '').not.toContain('📌');
+    } finally {
+      await composerMount.unmount();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 6. Cross-user visibility & live sync for every space member (LIT-121)
+// ---------------------------------------------------------------------------
+
+function makeFakeApi(rows: MapPinnedNote[]) {
+  const listCalls: Array<{ spaceId: string; nowIso: string }> = [];
+  const api: PinStoreApi = {
+    async list(spaceId, nowIso) {
+      listCalls.push({ spaceId, nowIso });
+      return rows.filter((row) => row.space_id === spaceId);
+    },
+    async insert() {
+      return null;
+    },
+    async updateText() {
+      return null;
+    },
+    async remove() {},
+  };
+  return { api, listCalls };
+}
+
+describe('pinned notes are visible to all space members and sync live', () => {
+  it('loads pins authored by other members on hydrate (space-scoped, never author-scoped)', async () => {
+    const expires_at = new Date(Date.now() + PIN_TTL_MS).toISOString();
+    const pinByA = makePin({
+      id: 'pin-by-a',
+      space_id: 'space-shared',
+      user_id: 'user-a',
+      world_x: 10,
+      world_y: 10,
+      text: 'From A',
+      expires_at,
+    });
+    const { api, listCalls } = makeFakeApi([pinByA]);
+    const storeB = createPinStore({ api, awardPinCreated: async () => ({ awarded: true, balance: 1 }) });
+    try {
+      await storeB.getState().hydrate({ spaceId: 'space-shared', userId: 'user-b' });
+      expect(storeB.getState().mode).toBe('remote');
+      expect(listCalls).toHaveLength(1);
+      expect(listCalls[0]!.spaceId).toBe('space-shared');
+      expect(storeB.getState().pins.map((pin) => pin.id)).toEqual(['pin-by-a']);
+      expect(storeB.getState().pins[0]!.user_id).toBe('user-a');
+    } finally {
+      storeB.getState().reset();
+    }
+
+    // The default Supabase list query filters by space_id + expiry only, never by user_id.
+    const storeSource = readFileSync('src/features/pins/pinStore.ts', 'utf8');
+    const listBody = storeSource.slice(
+      storeSource.indexOf('async list(spaceId, nowIso)'),
+      storeSource.indexOf('async insert(pin)'),
+    );
+    expect(listBody).toContain("column: 'space_id'");
+    expect(listBody).toContain("column: 'expires_at'");
+    expect(listBody).not.toContain('user_id');
+  });
+
+  it('syncs a pin created by user A live via Realtime to user B and renders it without edit/delete', async () => {
+    const expires_at = new Date(Date.now() + PIN_TTL_MS).toISOString();
+    // User B starts with an empty space.
+    const { api } = makeFakeApi([]);
+    const storeB = createPinStore({ api, awardPinCreated: async () => ({ awarded: true, balance: 1 }) });
+    await storeB.getState().hydrate({ spaceId: 'space-shared', userId: 'user-b' });
+    expect(storeB.getState().pins).toHaveLength(0);
+
+    // Realtime channel for B receives A's INSERT (space_id filter, any author).
+    const handlers: Array<(payload: Record<string, unknown>) => void> = [];
+    let subscriptionFilter: Record<string, unknown> | undefined;
+    const fakeChannel = {
+      on: vi.fn((_type: string, filter: Record<string, unknown>, cb: (payload: Record<string, unknown>) => void) => {
+        subscriptionFilter = filter;
+        handlers.push(cb);
+        return fakeChannel;
+      }),
+      subscribe: vi.fn((cb: (status: string) => void) => {
+        cb('SUBSCRIBED');
+        return fakeChannel;
+      }),
+    };
+    const channel = new MapPinsRealtimeChannel({
+      client: { channel: vi.fn(() => fakeChannel), removeChannel: vi.fn() } as unknown as PinsRealtimeClient,
+      spaceId: 'space-shared',
+      onPinEvent: (eventType, row) => storeB.getState().applyRealtimeEvent(eventType, row),
+    });
+    channel.connect();
+    expect(subscriptionFilter).toMatchObject({
+      event: '*',
+      schema: 'public',
+      table: 'map_pinned_notes',
+      filter: 'space_id=eq.space-shared',
+    });
+
+    const pinByA = makePin({
+      id: 'pin-live-a',
+      space_id: 'space-shared',
+      user_id: 'user-a',
+      world_x: 10,
+      world_y: 10,
+      text: 'Live from A',
+      expires_at,
+    });
+
+    const viewRef = createRef<WorldView | null>();
+    viewRef.current = makeStubView();
+    const grid = makeStubGrid();
+    useWorldStore.setState({ userId: 'user-b' });
+    useWorldStore.getState().setLocalPosition({ x: 10.3, y: 10, z: 0 });
+    usePinStore.setState({ mode: 'remote', spaceId: 'space-shared', userId: 'user-b', pins: [], hydratedEpoch: 1 });
+
+    const mounted = await mount(createElement(MapPinsOverlay, { view: viewRef, grid }));
+    try {
+      expect(document.querySelector('[data-pin-id="pin-live-a"]')).toBeNull();
+
+      await act(async () => {
+        handlers[0]!({ eventType: 'INSERT', new: pinByA });
+      });
+      expect(storeB.getState().pins.map((pin) => pin.id)).toEqual(['pin-live-a']);
+
+      // Mirror B's store into the rendered overlay store (the app uses the singleton).
+      await act(async () => {
+        usePinStore.setState({ pins: storeB.getState().pins });
+      });
+      // B stands within 1.4 tiles, so A's pin unwraps on proximity like an own pin.
+      const card = document.querySelector('[data-testid="map-pin-expanded"][data-pin-id="pin-live-a"]');
+      expect(card).not.toBeNull();
+      expect(card!.textContent).toContain('Live from A');
+      expect(card!.querySelector('[data-testid="map-pin-edit-button"]')).toBeNull();
+      expect(card!.querySelector('[data-testid="map-pin-delete-button"]')).toBeNull();
+
+      // Walking away folds A's pin back to the small marker for B.
+      await act(async () => {
+        useWorldStore.getState().setLocalPosition({ x: 12.5, y: 10, z: 0 });
+      });
+      expect(document.querySelector('[data-testid="map-pin-collapsed"][data-pin-id="pin-live-a"]')).not.toBeNull();
+
+      // A's edit and delete propagate to B as well.
+      await act(async () => {
+        handlers[0]!({ eventType: 'UPDATE', new: { ...pinByA, text: 'Edited by A' } });
+      });
+      expect(storeB.getState().pins[0]!.text).toBe('Edited by A');
+      await act(async () => {
+        handlers[0]!({ eventType: 'DELETE', old: { id: 'pin-live-a', space_id: 'space-shared' } });
+      });
+      expect(storeB.getState().pins).toHaveLength(0);
+      await act(async () => {
+        usePinStore.setState({ pins: storeB.getState().pins });
+      });
+      expect(document.querySelector('[data-pin-id="pin-live-a"]')).toBeNull();
+    } finally {
+      await mounted.unmount();
+      channel.disconnect();
+      storeB.getState().reset();
+    }
+  });
+
+  it('recovers partner pins missed by Realtime through the refresh fallback', async () => {
+    const expires_at = new Date(Date.now() + PIN_TTL_MS).toISOString();
+    const rows: MapPinnedNote[] = [];
+    const { api } = makeFakeApi(rows);
+    const storeB = createPinStore({ api, awardPinCreated: async () => ({ awarded: true, balance: 1 }) });
+    try {
+      await storeB.getState().hydrate({ spaceId: 'space-shared', userId: 'user-b' });
+      expect(storeB.getState().pins).toHaveLength(0);
+      rows.push(
+        makePin({ id: 'pin-missed-a', space_id: 'space-shared', user_id: 'user-a', expires_at }),
+      );
+      await storeB.getState().refresh();
+      expect(storeB.getState().pins.map((pin) => pin.id)).toEqual(['pin-missed-a']);
+    } finally {
+      storeB.getState().reset();
+    }
   });
 });

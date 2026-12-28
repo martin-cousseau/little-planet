@@ -149,7 +149,6 @@ export interface PinStoreState {
   placementMode: boolean;
   pendingPoint: PendingPinPoint | null;
   editingPinId: string | null;
-  manuallyExpandedIds: string[];
   notice: string | null;
   /** Incremented after hydration so the world overlay seeds proximity state silently. */
   hydratedEpoch: number;
@@ -168,8 +167,6 @@ export interface PinStoreActions {
   cancelEditing(): void;
   updatePin(pinId: string, text: string): Promise<boolean>;
   deletePin(pinId: string): Promise<boolean>;
-  toggleManualExpand(pinId: string): void;
-  setManualExpanded(pinId: string, expanded: boolean): void;
   applyRealtimeEvent(
     eventType: PinsRealtimeEventType,
     row: MapPinnedNote | Pick<MapPinnedNote, 'id'>,
@@ -199,7 +196,6 @@ function initialPinState(): PinStoreState {
     placementMode: false,
     pendingPoint: null,
     editingPinId: null,
-    manuallyExpandedIds: [],
     notice: null,
     hydratedEpoch: 0,
   };
@@ -272,7 +268,6 @@ export function createPinStore(deps?: CreatePinStoreDeps) {
             placementMode: false,
             pendingPoint: null,
             editingPinId: null,
-            manuallyExpandedIds: [],
             notice: null,
             hydratedEpoch: prev.hydratedEpoch + 1,
           });
@@ -289,7 +284,6 @@ export function createPinStore(deps?: CreatePinStoreDeps) {
           placementMode: false,
           pendingPoint: null,
           editingPinId: null,
-          manuallyExpandedIds: [],
           notice: null,
         });
 
@@ -335,7 +329,6 @@ export function createPinStore(deps?: CreatePinStoreDeps) {
           const activeIds = new Set(active.map((pin) => pin.id));
           set((state) => ({
             pins: active,
-            manuallyExpandedIds: state.manuallyExpandedIds.filter((id) => activeIds.has(id)),
             editingPinId:
               state.editingPinId && activeIds.has(state.editingPinId) ? state.editingPinId : null,
           }));
@@ -546,7 +539,6 @@ export function createPinStore(deps?: CreatePinStoreDeps) {
           set((state) => ({
             pins: filtered,
             editingPinId: state.editingPinId === pinId ? null : state.editingPinId,
-            manuallyExpandedIds: state.manuallyExpandedIds.filter((id) => id !== pinId),
             notice: null,
           }));
           return true;
@@ -556,7 +548,6 @@ export function createPinStore(deps?: CreatePinStoreDeps) {
         set((state) => ({
           pins: filtered,
           editingPinId: state.editingPinId === pinId ? null : state.editingPinId,
-          manuallyExpandedIds: state.manuallyExpandedIds.filter((id) => id !== pinId),
           notice: null,
         }));
         try {
@@ -572,28 +563,6 @@ export function createPinStore(deps?: CreatePinStoreDeps) {
         }
       },
 
-      toggleManualExpand(pinId) {
-        set((state) => {
-          const exists = state.manuallyExpandedIds.includes(pinId);
-          return {
-            manuallyExpandedIds: exists
-              ? state.manuallyExpandedIds.filter((id) => id !== pinId)
-              : [...state.manuallyExpandedIds, pinId],
-          };
-        });
-      },
-
-      setManualExpanded(pinId, expanded) {
-        set((state) => {
-          const exists = state.manuallyExpandedIds.includes(pinId);
-          if (expanded === exists) return state;
-          return {
-            manuallyExpandedIds: expanded
-              ? [...state.manuallyExpandedIds, pinId]
-              : state.manuallyExpandedIds.filter((id) => id !== pinId),
-          };
-        });
-      },
 
       applyRealtimeEvent(eventType, row) {
         const { mode, spaceId } = get();
@@ -601,7 +570,6 @@ export function createPinStore(deps?: CreatePinStoreDeps) {
           set((state) => ({
             pins: state.pins.filter((item) => item.id !== row.id),
             editingPinId: state.editingPinId === row.id ? null : state.editingPinId,
-            manuallyExpandedIds: state.manuallyExpandedIds.filter((id) => id !== row.id),
           }));
           return;
         }
@@ -616,7 +584,6 @@ export function createPinStore(deps?: CreatePinStoreDeps) {
           set((state) => ({
             pins: state.pins.filter((item) => item.id !== fullRow.id),
             editingPinId: state.editingPinId === fullRow.id ? null : state.editingPinId,
-            manuallyExpandedIds: state.manuallyExpandedIds.filter((id) => id !== fullRow.id),
           }));
           return;
         }
@@ -628,7 +595,7 @@ export function createPinStore(deps?: CreatePinStoreDeps) {
 
       pruneExpired(nowMs) {
         const currentNow = nowMs ?? now();
-        const { pins, mode, spaceId, manuallyExpandedIds, editingPinId } = get();
+        const { pins, mode, spaceId, editingPinId } = get();
         const active = pruneExpiredPins(pins, currentNow);
         if (active.length === pins.length) return;
         const activeIds = new Set(active.map((pin) => pin.id));
@@ -637,7 +604,6 @@ export function createPinStore(deps?: CreatePinStoreDeps) {
         }
         set({
           pins: active,
-          manuallyExpandedIds: manuallyExpandedIds.filter((id) => activeIds.has(id)),
           editingPinId: editingPinId && activeIds.has(editingPinId) ? editingPinId : null,
         });
       },
