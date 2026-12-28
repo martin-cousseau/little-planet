@@ -4,9 +4,9 @@ import { useEffect, useState } from 'react';
 import { CheckIcon, PencilIcon } from '@/hud/icons';
 import type { Pet, PetSpecies } from '@/lib/supabase/client';
 import { useWorldStore } from '@/store/worldStore';
-import { HeartIcon, TrashIcon } from '../shared/icons';
+import { HeartIcon } from '../shared/icons';
 import {
-  DeleteButton, DrawerBody, Empty, Field, GlassDrawer, Group, ICON_BUTTON, Notice, PRIMARY_BUTTON,
+  DrawerBody, Empty, Field, GlassDrawer, Group, ICON_BUTTON, Notice, PRIMARY_BUTTON,
   QUIET, QUIET_BUTTON, Tabs, TextInput,
 } from '../shared/ui';
 import { computePetLifePct } from './petLife';
@@ -44,14 +44,22 @@ function Coats({
   );
 }
 
-function PetCard({ pet, nowMs }: { pet: Pet; nowMs: number }) {
+const KILL_BUTTON =
+  'flex min-h-10 shrink-0 items-center justify-center rounded-full border border-red-500/55 bg-red-950/55 px-4 text-[13px] font-semibold text-red-200 transition-colors hover:border-red-400/80 hover:bg-red-900/75 active:scale-[0.98]';
+
+const CONFIRM_KILL_BUTTON =
+  'flex min-h-10 flex-1 items-center justify-center rounded-full border border-red-400/65 bg-red-700 px-4 text-[13px] font-semibold text-red-50 shadow-[0_0_16px_rgba(220,38,38,0.35)] transition-colors hover:bg-red-600 active:scale-[0.98]';
+
+function PetCard({ pet, nowMs, onClose }: { pet: Pet; nowMs: number; onClose: () => void }) {
   const [editing, setEditing] = useState(false);
+  const [confirmingKill, setConfirmingKill] = useState(false);
   const [name, setName] = useState(pet.name);
-  const { petInteraction, callPet, customizePet, renamePet, removePet } = usePetStore.getState();
+  const { petInteraction, callPet, customizePet, renamePet, killPet } = usePetStore.getState();
   const lifePct = computePetLifePct(pet, nowMs);
 
   function finish() {
     renamePet(pet.id, name);
+    setConfirmingKill(false);
     setEditing(false);
   }
 
@@ -86,6 +94,7 @@ function PetCard({ pet, nowMs }: { pet: Pet; nowMs: number }) {
           type="button"
           onClick={() => {
             setName(pet.name);
+            setConfirmingKill(false);
             setEditing(!editing);
           }}
           aria-expanded={editing}
@@ -110,13 +119,44 @@ function PetCard({ pet, nowMs }: { pet: Pet; nowMs: number }) {
           <Group label="Coat">
             <Coats species={pet.species} value={pet.variant} onChange={(coat) => customizePet(pet.id, coat)} />
           </Group>
-          <div className="flex items-center gap-2">
-            <button type="submit" disabled={!name.trim()} className={`${QUIET_BUTTON} flex-1`}>
-              <CheckIcon size={15} />
-              Save
-            </button>
-            <DeleteButton label={`Say goodbye to ${pet.name}`} icon={<TrashIcon size={16} />} onDelete={() => removePet(pet.id)} />
-          </div>
+          {confirmingKill ? (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmingKill(false);
+                  killPet(pet.id);
+                  onClose();
+                }}
+                aria-label={`Confirm kill ${pet.name}`}
+                className={CONFIRM_KILL_BUTTON}
+              >
+                Confirm Kill
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmingKill(false)}
+                className={`${QUIET_BUTTON} shrink-0`}
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2">
+              <button type="submit" disabled={!name.trim()} className={`${QUIET_BUTTON} flex-1`}>
+                <CheckIcon size={15} />
+                Save
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmingKill(true)}
+                aria-label={`Kill ${pet.name}`}
+                className={KILL_BUTTON}
+              >
+                Kill
+              </button>
+            </div>
+          )}
         </form>
       ) : (
         <div className="mt-3 flex gap-2">
@@ -239,7 +279,7 @@ export function PetsDrawer({ onClose }: { onClose: () => void }) {
           <Empty>Nobody lives here yet. Adopt a pet and it will roam the conservatory.</Empty>
         ) : (
           <ul className="space-y-2.5">
-            {pets.map((pet) => <PetCard key={pet.id} pet={pet} nowMs={nowMs} />)}
+            {pets.map((pet) => <PetCard key={pet.id} pet={pet} nowMs={nowMs} onClose={onClose} />)}
           </ul>
         )}
       </DrawerBody>

@@ -3,7 +3,7 @@ import { act, createElement, createRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAtriumWorld } from '@/engine/atriumWorld';
 import { PetSimulationController } from '@/engine/petSimController';
-import { mount } from '../../shared/__tests__/dom';
+import { button, byLabel, click, mount } from '../../shared/__tests__/dom';
 import { mockProxy, SCOPE } from '../../shared/__tests__/server';
 import {
   createPetDeathMachine,
@@ -259,6 +259,133 @@ describe('where a pet shows its life', () => {
     expect(stages).toEqual(['lightning', 'reaper', 'portal_descent', undefined]);
     expect(store().pets).toEqual([]);
     expect(store().notice).toBeNull();
+    sim.destroy();
+    await map.unmount();
+  });
+});
+
+describe('PetsDrawer Kill action', () => {
+  const { grid } = createAtriumWorld();
+  const FRAME_MS = 100;
+
+  it('requires 2-step confirmation, closes the drawer on confirm, and deletes the pet only after the full Reaper sequence completes', async () => {
+    const serverPets: Record<string, unknown>[] = [];
+    const calls = mockProxy((call) => {
+      if (call.table !== 'pets') return undefined;
+      if (call.method === 'select') return [...serverPets];
+      if (call.method === 'insert' && call.values) {
+        serverPets.push(call.values);
+        return [call.values];
+      }
+      if (call.method === 'delete') {
+        const idFilter = call.filters?.find((filter) => filter.column === 'id')?.value;
+        const index = serverPets.findIndex((row) => row.id === idFilter);
+        if (index !== -1) serverPets.splice(index, 1);
+        return [];
+      }
+      return undefined;
+    });
+
+    await store().hydrate(SCOPE);
+    const pet = (await store().adoptPet({ species: 'cat', name: 'Mochi' }))!;
+    expect(store().pets).toHaveLength(1);
+
+    const onClose = vi.fn();
+    const menu = await mount(createElement(PetsDrawer, { onClose }));
+
+    // Open the edit panel and confirm there is no silent Delete / Say goodbye button
+    await click(byLabel('Edit Mochi'));
+    expect(byLabel('Say goodbye to Mochi')).toBeNull();
+    expect(button('Delete?')).toBeNull();
+    expect(button('Remove')).toBeNull();
+    expect(button('Kill')).not.toBeNull();
+    expect(button('Confirm Kill')).toBeNull();
+    expect(button('Cancel')).toBeNull();
+
+    // First click on Kill opens the inline confirmation step without deleting or triggering the Reaper
+    await click(button('Kill'));
+    expect(button('Confirm Kill')).not.toBeNull();
+    expect(button('Cancel')).not.toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(store().reaperTrigger).toBeNull();
+    expect(store().pets.map((p) => p.id)).toEqual([pet.id]);
+    expect(calls.filter((call) => call.method === 'delete')).toHaveLength(0);
+
+    // Cancel backs out safely without side effects
+    await click(button('Cancel'));
+    expect(button('Confirm Kill')).toBeNull();
+    expect(button('Kill')).not.toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(store().reaperTrigger).toBeNull();
+    expect(store().pets.map((p) => p.id)).toEqual([pet.id]);
+    expect(calls.filter((call) => call.method === 'delete')).toHaveLength(0);
+
+    // Confirm Kill invokes onClose and triggers reaperTrigger while keeping the pet alive until the sequence finishes
+    await click(button('Kill'));
+    await click(button('Confirm Kill'));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(store().reaperTrigger).toMatchObject({ petId: pet.id });
+    expect(store().pets.map((p) => p.id)).toEqual([pet.id]);
+    expect(calls.filter((call) => call.method === 'delete')).toHaveLength(0);
+
+    await menu.unmount();
+
+    // Step PetSimulationController through lightning -> reaper -> portal_descent -> gone
+    const overlayRef = createRef<PetDeathOverlayHandle>();
+    const map = await mount(createElement(PetDeathOverlay, { ref: overlayRef }));
+    const onRemovePet = vi.fn((id: string) => store().removePet(id));
+    const sim = new PetSimulationController({
+      baseGrid: grid,
+      onRemovePet,
+      onSyncVitals: (id, vitals) => store().setVitals(id, vitals),
+      onDeathStagesChange: (stages) => {
+        act(() => overlayRef.current?.setDeathStages(stages));
+      },
+    });
+
+    const entityStages: string[] = [];
+    const overlayStages: (string | undefined)[] = [];
+    const baseWall = Date.now();
+
+    for (let elapsed = 0; elapsed <= PET_DEATH_TIMINGS.totalDurationMs + 600; elapsed += FRAME_MS) {
+      const entities = sim.step({
+        dtSeconds: FRAME_MS / 1000,
+        nowMs: elapsed,
+        wallNowMs: baseWall + elapsed,
+        players: [],
+        placements: [],
+        pets: store().pets,
+        call: null,
+        reaperTrigger: store().reaperTrigger,
+      });
+
+      const entityStage = entities[0]?.deathStage ?? 'gone';
+      if (entityStages.at(-1) !== entityStage) entityStages.push(entityStage);
+
+      if (entityStage !== 'gone') {
+        expect(store().pets.map((p) => p.id)).toEqual([pet.id]);
+        expect(onRemovePet).not.toHaveBeenCalled();
+        expect(calls.filter((call) => call.method === 'delete')).toHaveLength(0);
+      }
+
+      const node = map.container.querySelector<HTMLElement>(`[data-pet-id="${pet.id}"]`);
+      const overlayStage = node?.dataset.deathStage;
+      if (overlayStages.at(-1) !== overlayStage) overlayStages.push(overlayStage);
+    }
+
+    expect(entityStages).toEqual(['lightning', 'reaper', 'portal_descent', 'gone']);
+    expect(overlayStages).toEqual(['lightning', 'reaper', 'portal_descent', undefined]);
+    expect(onRemovePet).toHaveBeenCalledTimes(1);
+    expect(onRemovePet).toHaveBeenCalledWith(pet.id);
+    expect(store().pets).toEqual([]);
+
+    await store().refresh();
+    const deleteCalls = calls.filter((call) => call.method === 'delete');
+    expect(deleteCalls).toHaveLength(1);
+    expect(deleteCalls[0]!.table).toBe('pets');
+    expect(deleteCalls[0]!.filters).toContainEqual({ column: 'id', op: 'eq', value: pet.id });
+    expect(store().notice).toBeNull();
+
     sim.destroy();
     await map.unmount();
   });
