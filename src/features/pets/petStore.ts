@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { resolvePetCoat, resolvePetCoatStrict } from '@/engine/petPalettes';
 import {
   normalizePetRow,
   RequestError,
@@ -18,7 +19,7 @@ import {
   type PetPattedBroadcastPayload,
   type PetRealtimeSender,
 } from './petRealtime';
-import { findCoat, speciesInfo } from './species';
+import { speciesInfo } from './species';
 
 export const PET_NAME_MAX = 24;
 /** Next to the Botanical Planter Bench. Same as the column defaults. */
@@ -298,6 +299,21 @@ export function createPetStore(deps: PetStoreDeps = {}) {
     function reconcileLivingRow(existing: Pet | undefined, incoming: Pet, fetchStartSeq?: number): Pet {
       if (!existing) return incoming;
       const merged: Pet = { ...incoming };
+
+      // Stale-update guard (RC-3): when both rows carry finite `updated_at` timestamps and
+      // the incoming row is strictly older (e.g. a delayed WAL echo after rapid swatch clicks),
+      // keep the newer local variant, name, and updated_at. Absent timestamps fall through unchanged.
+      const existingUpdatedMs = existing.updated_at ? Date.parse(existing.updated_at) : -Infinity;
+      const incomingUpdatedMs = incoming.updated_at ? Date.parse(incoming.updated_at) : -Infinity;
+      if (
+        Number.isFinite(existingUpdatedMs) &&
+        Number.isFinite(incomingUpdatedMs) &&
+        incomingUpdatedMs < existingUpdatedMs
+      ) {
+        merged.variant = existing.variant;
+        merged.name = existing.name;
+        merged.updated_at = existing.updated_at;
+      }
 
       // Preserve local roaming vitals drift unless a strictly newer pat arrived.
       const incomingPatMs = incoming.last_petted_at ? Date.parse(incoming.last_petted_at) : -Infinity;
@@ -635,8 +651,30 @@ export function createPetStore(deps: PetStoreDeps = {}) {
       set((state) => ({ pets: patchRow(state.pets, before.id, patch), notice: null }));
       void queue
         .run(() => request(target))
-        .then(() => {
-          if (mine === session) clearPendingFields(before.id, patch);
+        .then((result) => {
+          if (mine !== session) return;
+          clearPendingFields(before.id, patch);
+          if (
+            result &&
+            typeof result === 'object' &&
+            typeof (result as Partial<Pet>).id === 'string' &&
+            (result as Partial<Pet>).id === before.id &&
+            !isTombstoned(before.id) &&
+            !isDyingId(before.id)
+          ) {
+            const returned = normalizePetRow(result as Record<string, unknown>);
+            if (returned.dying_at === null) {
+              set((state) => {
+                const current = state.pets.find((row) => row.id === before.id);
+                if (!current) return state;
+                return {
+                  pets: state.pets.map((row) =>
+                    row.id === before.id ? reconcileLivingRow(row, returned) : row,
+                  ),
+                };
+              });
+            }
+          }
         })
         .catch((error) => {
           if (mine !== session) return;
@@ -747,7 +785,7 @@ export function createPetStore(deps: PetStoreDeps = {}) {
           space_id: target.spaceId ?? LOCAL_OWNER,
           species,
           species_id: species,
-          variant: findCoat(species, variant ?? '').id,
+          variant: resolvePetCoat(species, variant).id,
           name: cleanName(name) || speciesInfo(species).names[0],
           appearance: {},
           home_world_id: null,
@@ -798,11 +836,12 @@ export function createPetStore(deps: PetStoreDeps = {}) {
 
       customizePet(id, variant) {
         const pet = find(id);
-        if (!pet || isDyingId(id) || !speciesInfo(pet.species).coats.some((coat) => coat.id === variant)) {
+        const resolved = pet ? resolvePetCoatStrict(pet.species, variant) : null;
+        if (!pet || isDyingId(id) || !resolved) {
           return false;
         }
-        if (variant !== pet.variant) {
-          edit(pet, { variant }, (target) => api.update(target, id, { variant }));
+        if (resolved.id !== pet.variant) {
+          edit(pet, { variant: resolved.id }, (target) => api.update(target, id, { variant: resolved.id }));
         }
         return true;
       },

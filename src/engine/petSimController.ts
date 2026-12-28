@@ -2,7 +2,6 @@ import { withFurniture, type Placed } from '@/features/build/placement';
 import { createPetDeathMachine, PET_DEATH_TIMINGS, type PetDeathMachine } from '@/features/pets/petDeath';
 import { isPetNeglectedToDeath } from '@/features/pets/petLife';
 import type { ActiveDeathRecord, PetCall, ReaperTrigger } from '@/features/pets/petStore';
-import { findCoat } from '@/features/pets/species';
 import type { Pet } from '@/lib/supabase/client';
 import type { WorldPoint } from './isoMath';
 import type { WalkGrid } from './pathfinding';
@@ -17,7 +16,8 @@ import {
   type PetAiState,
   type PetPlayerRef,
 } from './petAi';
-import type { PetDeathStage, PetEntity, PetMood, PetPalette, PetSpecies } from './types';
+import { resolvePetCoat } from './petPalettes';
+import type { PetDeathStage, PetEntity, PetMood, PetSpecies } from './types';
 
 /** How often drifting energy is synced back to Zustand (for PetsDrawer). */
 export const VITALS_SYNC_INTERVAL_MS = 5000;
@@ -76,16 +76,6 @@ function stageLocalElapsedMs(stage: PetDeathStage, totalElapsedMs: number): numb
   if (stage === 'reaper') return Math.max(0, totalElapsedMs - PET_DEATH_TIMINGS.lightningEndMs);
   if (stage === 'portal_descent') return Math.max(0, totalElapsedMs - PET_DEATH_TIMINGS.reaperEndMs);
   return 0;
-}
-
-function resolveCoatPalette(pet: Pick<Pet, 'species' | 'variant'>): PetPalette {
-  const coat = findCoat(pet.species, pet.variant);
-  return {
-    fur: coat.base,
-    shade: coat.shade,
-    bib: coat.light,
-    accent: coat.accent,
-  };
 }
 
 /**
@@ -377,12 +367,13 @@ export class PetSimulationController {
 
       const stage = this.deathMachine.getStage(pet.id);
       const totalElapsed = this.deathMachine.getElapsedMs(pet.id);
+      const coat = resolvePetCoat(pet.species, pet.variant);
 
       entities.push(
         toPetEntity(runtime.state, {
           name: pet.name,
-          variant: pet.variant,
-          palette: resolveCoatPalette(pet),
+          variant: coat.id,
+          palette: coat.procedural,
           heartBurstAtMs: runtime.heartBurstAtMs,
           deathStage: stage === 'alive' ? undefined : stage,
           deathElapsedMs: stage === 'alive' ? undefined : stageLocalElapsedMs(stage, totalElapsed),

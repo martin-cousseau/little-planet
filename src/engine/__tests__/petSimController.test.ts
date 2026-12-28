@@ -118,7 +118,7 @@ describe('PetSimulationController', () => {
       reaperTrigger: null,
     });
     expect(updated!.name).toBe('Saffron');
-    expect(updated!.variant).toBe('arctic');
+    expect(updated!.variant).toBe('arctic-snow');
     expect(updated!.palette.fur).toBe(findCoat('fox', 'arctic').base);
     // Position continues seamlessly from posBefore (NOT snapped back to store pet.x/pet.y!)
     expect(Math.hypot(updated!.position.x - posBefore.x, updated!.position.y - posBefore.y)).toBeLessThan(0.15);

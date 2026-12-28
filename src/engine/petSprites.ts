@@ -1,4 +1,5 @@
 import type { SpriteImage } from './paperDoll';
+import { defaultPetCoat } from './petPalettes';
 import type { Direction8, PetPalette, PetRoutineState, PetSpecies } from './types';
 
 /** Standardized Gemini Nano Banana 3 4x4 pet sprite sheet geometry (128x128 cells = 512x512). */
@@ -39,14 +40,14 @@ export const PET_NB3_PRELOAD_URLS: readonly string[] = Object.values(PET_SPRITE_
   .map((spec) => spec.defaultSheetUrl)
   .filter((url): url is string => url !== null);
 
-/** Default classic coat palettes for pure engine rendering when no coat override is given. */
+/** Default base-art coat palettes derived from `PET_PALETTES` (single source of truth). */
 export const PET_DEFAULT_PALETTES: Record<PetSpecies, PetPalette> = {
-  cat:   { fur: '#e8a765', shade: '#c98647', bib: '#fbecd4', accent: '#c67c3d' },
-  dog:   { fur: '#e3b778', shade: '#c3945a', bib: '#fbeed8', accent: '#c08a4c' },
-  bunny: { fur: '#efe2cd', shade: '#d3c1a6', bib: '#fffaf0', accent: '#dcc9ac' },
-  fox:   { fur: '#dd7f4a', shade: '#b86236', bib: '#fdf0df', accent: '#5a3a30' },
-  shiba: { fur: '#d9955a', shade: '#b87542', bib: '#fdf1de', accent: '#d9955a' },
-  owl:   { fur: '#a97c58', shade: '#875f42', bib: '#f6e6cd', accent: '#c79a6e' },
+  cat: defaultPetCoat('cat').procedural,
+  dog: defaultPetCoat('dog').procedural,
+  bunny: defaultPetCoat('bunny').procedural,
+  fox: defaultPetCoat('fox').procedural,
+  shiba: defaultPetCoat('shiba').procedural,
+  owl: defaultPetCoat('owl').procedural,
 };
 
 /** Returns a verified Gemini NB3 PNG sheet URL if registered, or null so procedural fallback runs with zero 404s. */

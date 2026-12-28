@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAtriumWorld } from '@/engine/atriumWorld';
 import { getElevationAt, isWalkable, type WalkGrid } from '@/engine/pathfinding';
+import { defaultPetCoat } from '@/engine/petPalettes';
 import type { PetSpecies } from '@/lib/supabase/client';
 import { mockProxy, SCOPE } from '../../shared/__tests__/server';
 import {
   applyPetCall, applyPetPat, createPetAiState, LOVED_SECONDS, random, stepPetAi, type PetAiState,
 } from '@/engine/petAi';
 import { PET_HOME, PET_NAME_MAX, usePetStore } from '../petStore';
-import { PET_CANVAS, PET_SPECIES, petSprite, type PetPose } from '../species';
+import { findCoat, PET_CANVAS, PET_SPECIES, petSprite, type PetPose } from '../species';
 
 const { grid } = createAtriumWorld();
 const store = usePetStore.getState;
@@ -17,12 +18,16 @@ beforeEach(() => store().reset());
 afterEach(() => vi.unstubAllGlobals());
 
 describe('species', () => {
-  it('has all six, each with coats and names', () => {
+  it('has all six, each with species-tailored coats, one base-art default, and names', () => {
     expect(PET_SPECIES.map((info) => info.id)).toEqual(['cat', 'dog', 'bunny', 'fox', 'shiba', 'owl']);
-    for (const { coats, names } of PET_SPECIES) {
-      expect(coats[0].id).toBe('classic');
+    for (const { id, coats, names } of PET_SPECIES) {
+      expect(coats[0].id).toBe(defaultPetCoat(id).id);
+      expect(coats[0].isBaseArt).toBe(true);
+      expect(coats.filter((coat) => coat.isBaseArt)).toHaveLength(1);
+      expect(findCoat(id, 'classic').id).toBe(coats[0].id);
       expect(new Set(coats.map((coat) => coat.id)).size).toBe(coats.length);
-      expect(coats.length).toBeGreaterThanOrEqual(3);
+      expect(coats.length).toBeGreaterThanOrEqual(5);
+      for (const coat of coats) expect(coat.id.length).toBeLessThanOrEqual(40);
       for (const name of names) expect(name.length).toBeLessThanOrEqual(PET_NAME_MAX);
     }
   });
@@ -51,22 +56,47 @@ describe('store', () => {
   it.each(PET_SPECIES.map((info) => info.id))('adopts a %s', async (species: PetSpecies) => {
     const pet = await store().adoptPet({ species });
     expect(pet).toMatchObject({
-      species, species_id: species, variant: 'classic', mood: 'happy', energy: 80, ...PET_HOME,
+      species, species_id: species, variant: defaultPetCoat(species).id, mood: 'happy', energy: 80, ...PET_HOME,
       name: PET_SPECIES.find((info) => info.id === species)!.names[0],
     });
     expect(store().pets).toEqual([pet]);
   });
 
-  it('renames, recolors and removes', async () => {
+  it('renames, recolors (canonical + legacy aliases, rejecting cross-species) and removes', async () => {
     const { id } = (await store().adoptPet({ species: 'fox', name: '  Little   Red ' }))!;
     expect(store().pets[0]!.name).toBe('Little Red');
+    expect(store().pets[0]!.variant).toBe('autumn-red');
     expect(store().renamePet(id, 'Ember')).toBe(true);
     expect(store().renamePet(id, '   ')).toBe(false);
+    // Legacy alias canonicalizes to species canonical ID.
     expect(store().customizePet(id, 'arctic')).toBe(true);
+    expect(store().pets[0]!.variant).toBe('arctic-snow');
+    // Cross-species and unknown IDs are strictly rejected.
     expect(store().customizePet(id, 'tuxedo')).toBe(false);
-    expect(store().pets[0]).toMatchObject({ name: 'Ember', variant: 'arctic' });
+    expect(store().customizePet(id, 'tuxedo-ink')).toBe(false);
+    expect(store().customizePet(id, 'unknown-coat')).toBe(false);
+    // Canonical ID applies directly.
+    expect(store().customizePet(id, 'silver-dusk')).toBe(true);
+    expect(store().pets[0]).toMatchObject({ name: 'Ember', variant: 'silver-dusk' });
     store().removePet(id);
     expect(store().pets).toEqual([]);
+  });
+
+  it('persists canonical coat variant payload to Supabase proxy on customizePet', async () => {
+    const calls = mockProxy();
+    await store().hydrate(SCOPE);
+    const { id } = (await store().adoptPet({ species: 'fox', name: 'Maple' }))!;
+    expect(store().customizePet(id, 'arctic')).toBe(true);
+    await store().refresh();
+
+    const updateCall = calls.find((c) => c.method === 'update');
+    expect(updateCall).toBeDefined();
+    expect(updateCall!.table).toBe('pets');
+    expect(updateCall!.values).toEqual({ variant: 'arctic-snow' });
+    expect(updateCall!.filters).toEqual([
+      { column: 'space_id', op: 'eq', value: SCOPE.spaceId },
+      { column: 'id', op: 'eq', value: id },
+    ]);
   });
 
   it('a pat makes a pet feel loved and adds 15 energy, up to 100', async () => {

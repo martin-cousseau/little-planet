@@ -6,6 +6,7 @@
  * what they were given, so that the local preview behaves like the real thing.
  */
 
+import { resolvePetCoat } from '@/engine/petPalettes';
 import {
   beginPetDeath,
   deleteRows,
@@ -162,13 +163,17 @@ export function pettedPatch(
   };
 }
 
+const PET_UPDATABLE = [
+  'name', 'variant', 'x', 'y', 'mood', 'energy', 'last_petted_at', 'world_id',
+] as const satisfies readonly (keyof Pet & string)[];
+
 const petTable = defineFeature('pets', {
   owned: ({ spaceId }) => [{ column: 'space_id', op: 'eq', value: spaceId }],
   order: [{ column: 'created_at', ascending: true }],
   insertable: [
     'id', 'species', 'species_id', 'name', 'variant', 'x', 'y', 'mood', 'energy', 'last_petted_at',
   ],
-  updatable: ['name', 'variant', 'x', 'y', 'mood', 'energy', 'last_petted_at', 'world_id'],
+  updatable: PET_UPDATABLE,
   stamp: ({ spaceId, userId, worldId }) => ({
     space_id: spaceId,
     world_id: worldId,
@@ -177,6 +182,23 @@ const petTable = defineFeature('pets', {
 });
 
 export { normalizePetRow };
+
+function updatePetRow(scope: FeatureScope, id: string, patch: Partial<Pet>): Promise<Pet | null> {
+  return whenLive(scope, null, async (live) => {
+    const values = pick<Pet>(patch, PET_UPDATABLE);
+    if (Object.keys(values).length === 0) return null;
+    const rows = await updateRows('pets', values, [
+      { column: 'space_id', op: 'eq', value: live.spaceId },
+      { column: 'id', op: 'eq', value: id },
+    ]);
+    // Zero rows means that it is gone, dying, or belongs to another space.
+    if (rows.length === 0) throw new RequestError(404, 'The row no longer exists.');
+    const first = rows[0] as unknown as Record<string, unknown> | undefined;
+    return first && typeof first.id === 'string' && first.id.length > 0
+      ? normalizePetRow(first)
+      : null;
+  });
+}
 
 export const petsApi = {
   ...petTable,
@@ -198,20 +220,24 @@ export const petsApi = {
       return match ? normalizePetRow(match as unknown as Record<string, unknown>) : null;
     }),
   insert: async (scope: FeatureScope, row: Pet): Promise<Pet> => {
-    const created = await petTable.insert(scope, row);
+    const canonical = resolvePetCoat(row.species, row.variant).id;
+    const created = await petTable.insert(scope, { ...row, variant: canonical });
     return normalizePetRow(created as unknown as Record<string, unknown>);
   },
   /** species_id is the older name of the column. Both are kept the same. */
   adopt: async (scope: FeatureScope, pet: Pet): Promise<Pet> => {
-    const created = await petTable.insert(scope, { ...pet, species_id: pet.species });
+    const canonical = resolvePetCoat(pet.species, pet.variant).id;
+    const created = await petTable.insert(scope, { ...pet, species_id: pet.species, variant: canonical });
     return normalizePetRow(created as unknown as Record<string, unknown>);
   },
+  /** Updates living pet fields within the space and returns the server-updated row (including `updated_at`). */
+  update: updatePetRow,
   /** Saves a pat, together with where it happened. */
   boost: (
     scope: FeatureScope,
     id: string,
     patch: Pick<Pet, 'mood' | 'energy' | 'last_petted_at'> & Partial<Pick<Pet, 'x' | 'y'>>,
-  ) => petTable.update(scope, id, patch),
+  ): Promise<Pet | null> => updatePetRow(scope, id, patch),
   /** Server-authoritative death claim (manual kill or 36h neglect). Offline returns null. */
   beginDeath: (
     scope: FeatureScope,

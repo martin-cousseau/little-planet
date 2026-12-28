@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { defaultPetCoat, resolvePetCoat } from '@/engine/petPalettes';
 import { CheckIcon, PencilIcon } from '@/hud/icons';
 import { audioEngine } from '@/lib/audio';
 import type { Pet, PetSpecies } from '@/lib/supabase/client';
@@ -18,14 +19,16 @@ import { findCoat, MOOD_LABELS, PET_SPECIES, speciesInfo } from './species';
 function Coats({
   species, value, onChange,
 }: { species: PetSpecies; value: string; onChange: (coat: string) => void }) {
+  const activeId = resolvePetCoat(species, value).id;
   return (
     <div className="-ml-1.5 flex flex-wrap">
       {speciesInfo(species).coats.map((coat) => (
         <button
           key={coat.id}
           type="button"
+          data-coat-id={coat.id}
           onClick={() => onChange(coat.id)}
-          aria-pressed={coat.id === value}
+          aria-pressed={coat.id === activeId}
           aria-label={coat.label}
           title={coat.label}
           className="flex h-10 w-10 items-center justify-center"
@@ -33,11 +36,13 @@ function Coats({
           <span
             aria-hidden="true"
             className={`h-6 w-6 rounded-full ${
-              coat.id === value
+              coat.id === activeId
                 ? 'shadow-[0_0_0_2px_var(--lp-espresso),0_0_0_3.5px_var(--lp-cream)]'
                 : 'shadow-[inset_0_0_0_1px_rgba(255,246,232,0.3)]'
             }`}
-            style={{ background: `linear-gradient(135deg, ${coat.base} 55%, ${coat.light} 55%)` }}
+            style={{
+              background: `linear-gradient(135deg, ${coat.swatchHex} 55%, ${coat.swatchSecondaryHex} 55%)`,
+            }}
           />
         </button>
       ))}
@@ -140,7 +145,7 @@ function PetCard({
           <Field label="Name">
             <TextInput value={name} maxLength={PET_NAME_MAX} onChange={(event) => setName(event.target.value)} />
           </Field>
-          <Group label="Coat">
+          <Group label={`Coat · ${resolvePetCoat(pet.species, pet.variant).label}`}>
             <Coats species={pet.species} value={pet.variant} onChange={(coat) => customizePet(pet.id, coat)} />
           </Group>
           {isConfirmingKill ? (
@@ -217,7 +222,7 @@ function PetCard({
 
 function AdoptForm({ onAdopted }: { onAdopted: () => void }) {
   const [species, setSpecies] = useState<PetSpecies>('cat');
-  const [coat, setCoat] = useState('classic');
+  const [coat, setCoat] = useState<string>(() => defaultPetCoat('cat').id);
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const info = speciesInfo(species);
@@ -252,7 +257,7 @@ function AdoptForm({ onAdopted }: { onAdopted: () => void }) {
               aria-pressed={chosen}
               onClick={() => {
                 setSpecies(option.id);
-                setCoat(option.coats[0].id);
+                setCoat(defaultPetCoat(option.id).id);
               }}
               className={`flex flex-col items-center gap-1 rounded-2xl px-2 pb-2.5 pt-3 text-xs font-semibold transition-colors ${
                 chosen ? 'bg-[var(--lp-glass-ink)]/14' : `${QUIET} hover:bg-[var(--lp-glass-wash)]`

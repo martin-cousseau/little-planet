@@ -1,3 +1,4 @@
+import { PET_PALETTES, resolvePetCoat } from '@/engine/petPalettes';
 import type { PetMood, PetSpecies } from '@/lib/supabase/client';
 
 /**
@@ -15,6 +16,12 @@ export interface PetCoat {
   light: string;
   /** Stripes, ears or tips, depending on the species. */
   accent: string;
+  /** Primary swatch pill hex for the coat selector UI. */
+  swatchHex: string;
+  /** Secondary diagonal-split swatch pill hex for the coat selector UI. */
+  swatchSecondaryHex: string;
+  /** True when this coat matches the unmodified base NB3 sprite sheet. */
+  isBaseArt: boolean;
 }
 
 /** rest: curled up. The two walk poses alternate. */
@@ -54,19 +61,27 @@ const BODY: Layer = {
   ],
 };
 
-const coat = (
-  id: string, label: string, base: string, shade: string, light: string, accent: string,
-): PetCoat => ({ id, label, base, shade, light, accent });
+function coatsFor(species: PetSpecies): readonly [PetCoat, ...PetCoat[]] {
+  const mapped = PET_PALETTES[species].map(
+    (spec): PetCoat => ({
+      id: spec.id,
+      label: spec.label,
+      base: spec.procedural.fur,
+      shade: spec.procedural.shade,
+      light: spec.procedural.bib,
+      accent: spec.procedural.accent,
+      swatchHex: spec.swatchHex,
+      swatchSecondaryHex: spec.swatchSecondaryHex,
+      isBaseArt: spec.isBaseArt,
+    }),
+  );
+  return mapped as [PetCoat, ...PetCoat[]];
+}
 
 export const PET_SPECIES: readonly PetSpeciesInfo[] = [
   {
     id: 'cat', label: 'Cat', names: ['Miso', 'Clementine', 'Pebble'],
-    coats: [
-      coat('classic', 'Marmalade', '#e8a765', '#c98647', '#fbecd4', '#c67c3d'),
-      coat('tuxedo', 'Tuxedo', '#4c4a55', '#38363f', '#f5efe6', '#4c4a55'),
-      coat('snow', 'Snow', '#f4ede2', '#d9cdbd', '#fffaf2', '#e4d6c3'),
-      coat('smoke', 'Smoke tabby', '#9aa3a8', '#7b858b', '#eef0ee', '#737d84'),
-    ],
+    coats: coatsFor('cat'),
     tail: { x: 1, y: 5, rows: ['.bb.', 'ba..', 'bb..', 'ba..', 'bbb.', '.bbb', '..bb'] },
     body: {
       ...BODY,
@@ -97,12 +112,7 @@ export const PET_SPECIES: readonly PetSpeciesInfo[] = [
   },
   {
     id: 'dog', label: 'Dog', names: ['Biscuit', 'Waffles', 'Juno'],
-    coats: [
-      coat('classic', 'Golden', '#e3b778', '#c3945a', '#fbeed8', '#c08a4c'),
-      coat('chocolate', 'Chocolate', '#8b5e45', '#6d4733', '#e9d3bb', '#653f2d'),
-      coat('spotted', 'Black and white', '#f3ece1', '#d5cabb', '#fffaf2', '#4b454b'),
-      coat('silver', 'Silver', '#a9adb3', '#8a8f96', '#f0f0ee', '#7a7f88'),
-    ],
+    coats: coatsFor('dog'),
     tail: { x: 1, y: 7, rows: ['bb...', 'bbb..', '.bbb.', '..bbb'] },
     body: BODY,
     head: {
@@ -123,12 +133,7 @@ export const PET_SPECIES: readonly PetSpeciesInfo[] = [
   },
   {
     id: 'bunny', label: 'Bunny', names: ['Mochi', 'Clover', 'Dandelion'],
-    coats: [
-      coat('classic', 'Cream', '#efe2cd', '#d3c1a6', '#fffaf0', '#dcc9ac'),
-      coat('cocoa', 'Cocoa', '#a87c5f', '#8a6249', '#f0dcc6', '#8f664c'),
-      coat('cloud', 'Cloud', '#c4cbd1', '#a5adb5', '#f7f8f7', '#acb4bc'),
-      coat('snow', 'Snow', '#fbf7f0', '#ded5c8', '#ffffff', '#ece3d6'),
-    ],
+    coats: coatsFor('bunny'),
     tail: { x: 2, y: 11, rows: ['.ll', 'lll', 'lll', '.l.'] },
     body: BODY,
     head: {
@@ -151,12 +156,7 @@ export const PET_SPECIES: readonly PetSpeciesInfo[] = [
   },
   {
     id: 'fox', label: 'Fox', names: ['Maple', 'Ember', 'Saffron'],
-    coats: [
-      coat('classic', 'Red', '#dd7f4a', '#b86236', '#fdf0df', '#5a3a30'),
-      coat('arctic', 'Arctic', '#eef0f0', '#cdd3d6', '#ffffff', '#b9c3c9'),
-      coat('silver', 'Silver', '#6d717b', '#52555e', '#e6e6e4', '#3a3c44'),
-      coat('sand', 'Fennec', '#ecca97', '#cfa970', '#fff5e3', '#b98d58'),
-    ],
+    coats: coatsFor('fox'),
     tail: {
       x: 0, y: 7,
       rows: ['.ll...', 'llbb..', 'lbbbb.', 'bbbbbb', '.bbbbb', '..bbbb', '...bbb'],
@@ -181,12 +181,7 @@ export const PET_SPECIES: readonly PetSpeciesInfo[] = [
   },
   {
     id: 'shiba', label: 'Shiba', names: ['Yuzu', 'Tofu', 'Hana'],
-    coats: [
-      coat('classic', 'Red sesame', '#d9955a', '#b87542', '#fdf1de', '#d9955a'),
-      coat('black-tan', 'Black and tan', '#4a4347', '#363034', '#f1dcc0', '#c58a54'),
-      coat('cream', 'Cream', '#f0dfc3', '#d6c09e', '#fffaf0', '#e3cda9'),
-      coat('sesame', 'Dark sesame', '#a8764f', '#875b3a', '#f7e6cf', '#7a5136'),
-    ],
+    coats: coatsFor('shiba'),
     tail: { x: 2, y: 6, rows: ['.bbb.', 'blllb', 'blbbb', '.bbbb', '..bb.'] },
     body: BODY,
     head: {
@@ -207,12 +202,7 @@ export const PET_SPECIES: readonly PetSpeciesInfo[] = [
   },
   {
     id: 'owl', label: 'Owl', names: ['Juniper', 'Sage', 'Hoot'],
-    coats: [
-      coat('classic', 'Tawny', '#a97c58', '#875f42', '#f6e6cd', '#c79a6e'),
-      coat('snowy', 'Snowy', '#f1eee8', '#d2ccc2', '#ffffff', '#c9c2b6'),
-      coat('barn', 'Barn', '#d9a768', '#b88649', '#fff4e4', '#dcb581'),
-      coat('dusk', 'Dusk', '#78808f', '#5c6372', '#e8e8ea', '#9aa2b0'),
-    ],
+    coats: coatsFor('owl'),
     body: {
       x: 6, y: 9,
       rows: [
@@ -248,10 +238,11 @@ export function speciesInfo(id: PetSpecies): PetSpeciesInfo {
   return byId.get(id) ?? PET_SPECIES[0]!;
 }
 
-/** Falls back to the first coat, should a stored one no longer exist. */
+/** Resolves canonical IDs, species-scoped legacy aliases, and legacy hexes, falling back to default. */
 export function findCoat(species: PetSpecies, variant: string): PetCoat {
+  const resolved = resolvePetCoat(species, variant);
   const { coats } = speciesInfo(species);
-  return coats.find((option) => option.id === variant) ?? coats[0];
+  return coats.find((option) => option.id === resolved.id) ?? coats[0];
 }
 
 export const MOOD_LABELS: Record<PetMood, string> = {

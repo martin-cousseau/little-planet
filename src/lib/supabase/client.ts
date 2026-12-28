@@ -4,6 +4,8 @@
  * lives in module memory and is never written to browser storage.
  */
 
+import { resolvePetCoat } from '@/engine/petPalettes';
+
 export type User = { id: string; email?: string };
 
 export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
@@ -732,6 +734,8 @@ function normalizePetDeathReason(value: unknown): PetDeathReason | null {
  * Normalizes a pet row arriving from PostgREST or Supabase Realtime:
  * - Numeric columns (`x`, `y`, `death_x`, `death_y`, `death_seq`) become JS numbers.
  * - Missing soft-death fields (e.g. from pre-006 rows or partial payloads) become `null`.
+ * - Coat `variant` (or legacy `appearance.variant` / `appearance.color`) is canonicalized
+ *   for the pet's species via `resolvePetCoat`.
  */
 export function normalizePetRow(raw: Record<string, unknown>): Pet {
   const species = normalizePetSpecies(raw.species, raw.species_id);
@@ -740,16 +744,26 @@ export function normalizePetRow(raw: Record<string, unknown>): Pet {
     ? (rawMood as PetMood)
     : 'happy';
   const speciesId = typeof raw.species_id === 'string' && raw.species_id.length > 0 ? raw.species_id : species;
+  const appearance: Record<string, Json> =
+    raw.appearance && typeof raw.appearance === 'object' && !Array.isArray(raw.appearance)
+      ? (raw.appearance as Record<string, Json>)
+      : {};
+  const rawVariant =
+    typeof raw.variant === 'string' && raw.variant.trim().length > 0
+      ? raw.variant
+      : typeof appearance.variant === 'string' && appearance.variant.trim().length > 0
+        ? appearance.variant
+        : typeof appearance.color === 'string' && appearance.color.trim().length > 0
+          ? appearance.color
+          : undefined;
+  const variant = resolvePetCoat(species, rawVariant).id;
 
   return {
     id: String(raw.id ?? ''),
     space_id: String(raw.space_id ?? ''),
     species_id: speciesId,
     name: typeof raw.name === 'string' ? raw.name : '',
-    appearance:
-      raw.appearance && typeof raw.appearance === 'object' && !Array.isArray(raw.appearance)
-        ? (raw.appearance as Record<string, Json>)
-        : {},
+    appearance,
     home_world_id: toNullableString(raw.home_world_id),
     following_user_id: toNullableString(raw.following_user_id),
     affection: toFiniteNumber(raw.affection, 50),
@@ -758,7 +772,7 @@ export function normalizePetRow(raw: Record<string, unknown>): Pet {
     ...(typeof raw.updated_at === 'string' ? { updated_at: raw.updated_at } : {}),
     world_id: toNullableString(raw.world_id),
     species,
-    variant: typeof raw.variant === 'string' && raw.variant.length > 0 ? raw.variant : 'classic',
+    variant,
     x: toFiniteNumber(raw.x, 23.6),
     y: toFiniteNumber(raw.y, 17.8),
     mood,

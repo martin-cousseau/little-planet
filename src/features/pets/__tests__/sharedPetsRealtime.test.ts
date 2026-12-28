@@ -178,7 +178,7 @@ class FakePetsServer {
       adopt: async (scope: FeatureScope, pet: Pet): Promise<Pet> => {
         return this.createApi().insert(scope, { ...pet, species_id: pet.species });
       },
-      update: async (_scope: FeatureScope, id: string, patch: Partial<Pet>): Promise<void> => {
+      update: async (_scope: FeatureScope, id: string, patch: Partial<Pet>): Promise<Pet | null> => {
         const existing = this.rows.get(id);
         // Mirror migration 006 `pets_update`: rejects edits once `dying_at` is set.
         if (!existing || existing.dying_at !== null) {
@@ -194,8 +194,9 @@ class FakePetsServer {
         if (patch.y !== undefined) updated.y = String(patch.y);
         this.rows.set(id, updated);
         if (this.bus.autoEmitWal) this.bus.emitPostgresChange('UPDATE', updated, prev);
+        return normalizePetRow(structuredClone(updated));
       },
-      boost: async (scope: FeatureScope, id: string, patch) => {
+      boost: async (scope: FeatureScope, id: string, patch): Promise<Pet | null> => {
         return this.createApi().update(scope, id, patch);
       },
       remove: async (_scope: FeatureScope, id: string): Promise<void> => {
@@ -532,10 +533,11 @@ describe('multi-client shared pets realtime sync', () => {
 
     expect(clientB.store.getState().pets[0]).toMatchObject({
       name: 'Matcha',
-      variant: 'tuxedo',
+      variant: 'tuxedo-ink',
       mood: 'sleepy',
       energy: 35,
     });
+    expect(server.rows.get(adopted.id)?.variant).toBe('tuxedo-ink');
 
     // 3. User A pats pet -> User B receives heart burst + loved mood + last_petted_at live
     stepSim(clientB, 0.05, 50);
@@ -561,6 +563,78 @@ describe('multi-client shared pets realtime sync', () => {
     clientA.store.getState().removePet(adopted.id);
     await flushPromises();
     expect(clientB.store.getState().pets).toEqual([]);
+  });
+
+  it('syncs canonical coat updates to partner sim in-place without resetting position and guards against stale out-of-order WAL', async () => {
+    const adopted = (await clientA.store.getState().adoptPet({
+      species: 'cat',
+      variant: 'classic',
+      name: 'Miso',
+      x: 20.5,
+      y: 22.5,
+    }))!;
+    expect(adopted.variant).toBe('ginger-marmalade');
+    expect(clientB.store.getState().pets[0]!.variant).toBe('ginger-marmalade');
+
+    // Let Client B's pet roam so its live position moves away from spawn.
+    for (let i = 1; i <= 40; i++) {
+      stepSim(clientB, 0.05, i * 50);
+    }
+    const posBefore = clientB.sim.getPetPosition(adopted.id)!;
+
+    // Pause WAL so we can control exact out-of-order delivery for rapid clicks.
+    bus.autoEmitWal = false;
+
+    // Click 1 at T+1000ms: tuxedo-ink
+    server.serverNowMs += 1000;
+    expect(clientA.store.getState().customizePet(adopted.id, 'tuxedo-ink')).toBe(true);
+    await flushPromises();
+    const wal1 = structuredClone(server.rows.get(adopted.id)!);
+    expect(wal1.variant).toBe('tuxedo-ink');
+
+    // Click 2 at T+2000ms: silver-tabby
+    server.serverNowMs += 1000;
+    expect(clientA.store.getState().customizePet(adopted.id, 'silver-tabby')).toBe(true);
+    await flushPromises();
+    const wal2 = structuredClone(server.rows.get(adopted.id)!);
+    expect(wal2.variant).toBe('silver-tabby');
+
+    // Delayed WAL echo from Click 1 arrives AFTER Click 2 already settled -> Client A keeps silver-tabby!
+    bus.emitPostgresChange('UPDATE', wal1);
+    expect(clientA.store.getState().pets[0]!.variant).toBe('silver-tabby');
+
+    // WAL for Click 2 arrives on Client B -> Client B updates store & PetEntity in-place without resetting position!
+    bus.emitPostgresChange('UPDATE', wal2);
+    expect(clientB.store.getState().pets[0]!.variant).toBe('silver-tabby');
+    const [bEntity] = stepSim(clientB, 0.016, 2016);
+    expect(bEntity!.variant).toBe('silver-tabby');
+    expect(Math.hypot(bEntity!.position.x - posBefore.x, bEntity!.position.y - posBefore.y)).toBeLessThan(0.15);
+
+    // Subsequent partner update at T+3000ms from Client B applies immediately on Client A!
+    bus.autoEmitWal = true;
+    server.serverNowMs += 1000;
+    expect(clientB.store.getState().customizePet(adopted.id, 'warm-calico')).toBe(true);
+    await flushPromises();
+    expect(clientA.store.getState().pets[0]!.variant).toBe('warm-calico');
+    expect(clientB.store.getState().pets[0]!.variant).toBe('warm-calico');
+  });
+
+  it('canonicalizes legacy DB rows (classic, legacy slugs, hexes, appearance fallback) on hydration and realtime updates', () => {
+    const classicCat = normalizePetRow({ id: 'p1', space_id: SPACE_ID, species: 'cat', variant: 'classic' });
+    const smokeCat = normalizePetRow({ id: 'p2', space_id: SPACE_ID, species: 'cat', variant: 'smoke' });
+    const hexDog = normalizePetRow({ id: 'p3', space_id: SPACE_ID, species: 'dog', variant: '#8B5E45' });
+    const appearanceFox = normalizePetRow({
+      id: 'p4',
+      space_id: SPACE_ID,
+      species: 'fox',
+      variant: '',
+      appearance: { color: 'arctic' },
+    });
+
+    expect(classicCat.variant).toBe('ginger-marmalade');
+    expect(smokeCat.variant).toBe('silver-tabby');
+    expect(hexDog.variant).toBe('warm-chocolate');
+    expect(appearanceFox.variant).toBe('arctic-snow');
   });
 
   it('reconciles refresh() per-row so concurrent local edits never discard remote adoptions or updates', async () => {

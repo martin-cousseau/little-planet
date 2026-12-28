@@ -14,6 +14,7 @@ import {
   type CameraState, type ScreenPoint, type WorldPoint,
 } from './isoMath';
 import { Nb3OutfitSheetCache, resolveNb3BaseSheetUrl } from './nb3OutfitRecolor';
+import { Nb3PetSheetCache } from './nb3PetRecolor';
 import {
   AVATAR_SCALE, CELL_SIZE, createCanvas, getPixelContext, drawProceduralPet,
   drawProceduralStudio64, isValidNb3Sheet, loadImage, NB3_CELL_HEIGHT,
@@ -502,6 +503,7 @@ export class IsoRenderer {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly cache: PaperDollCache;
   private readonly nb3Cache: Nb3OutfitSheetCache;
+  private readonly petNb3Cache: Nb3PetSheetCache;
   private readonly emojiCache: EmojiGlyphCache;
   private readonly moodTransitions = new Map<string, MoodBadgeTransitionState>();
   /** Undefined while an image loads, null once that has failed. */
@@ -562,6 +564,7 @@ export class IsoRenderer {
     this.ctx = ctx;
     this.cache = new PaperDollCache({ imageLoader: options.imageLoader, canvasFactory: options.canvasFactory });
     this.nb3Cache = new Nb3OutfitSheetCache({ canvasFactory: options.canvasFactory });
+    this.petNb3Cache = new Nb3PetSheetCache({ canvasFactory: options.canvasFactory });
     this.emojiCache = new EmojiGlyphCache({ canvasFactory: options.canvasFactory });
     this.loadScene();
     this.resize();
@@ -585,6 +588,7 @@ export class IsoRenderer {
     this.images.clear();
     this.furnitureTints.clear();
     this.nb3Cache.clear();
+    this.petNb3Cache.clear();
     this.floor = undefined;
     this.plate = undefined;
     this.depthMap = undefined;
@@ -694,7 +698,8 @@ export class IsoRenderer {
     const url = resolvePetSheetUrl(pet.species, pet.variant);
     if (!url) return null;
     const sheet = this.image(url);
-    return isValidPetNb3Sheet(sheet) ? sheet : null;
+    if (!isValidPetNb3Sheet(sheet)) return null;
+    return this.petNb3Cache.getSheet(sheet, pet.species, pet.variant);
   }
 
   resize(
@@ -2175,6 +2180,7 @@ export class IsoRenderer {
     this.furnitureTints.clear();
     this.cache.clear();
     this.nb3Cache.clear();
+    this.petNb3Cache.clear();
     this.emojiCache.clear();
     this.moodTransitions.clear();
     this.floor = undefined;
