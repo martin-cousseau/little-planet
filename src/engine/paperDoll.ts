@@ -40,6 +40,61 @@ export function createCanvas(width: number, height: number): Sheet | null {
   return canvas;
 }
 
+/** Genuine Gemini Nano Banana 3 4x3 animated walk-cycle character sprite sheets. */
+export const NB3_MALE_SHEET_URL = '/assets/characters/male_nb3_4x3.png';
+export const NB3_FEMALE_SHEET_URL = '/assets/characters/female_nb3_4x3.png';
+export const NB3_CELL_WIDTH = 96;
+export const NB3_CELL_HEIGHT = 144;
+export const NB3_SHEET_COLS = 3;
+export const NB3_SHEET_ROWS = 4;
+export const NB3_FOOT_X = 48;
+export const NB3_FOOT_Y = 138;
+/** World pixels per NB3 sprite pixel (~128px char height × 1.22 ≈ 156 world px, matching Sunlit Conservatory scale). */
+export const NB3_RENDER_SCALE = 1.22;
+
+const NB3_WALK_COLS = [0, 1, 0, 2] as const;
+
+export function resolveNb3Presentation(outfit: OutfitConfig): 'female' | 'male' {
+  if (outfit.presentation === 'female') return 'female';
+  if (outfit.presentation === 'male') return 'male';
+  if (outfit.pants === 'pleated-skirt' || outfit.hair === 'wavy-long') return 'female';
+  return 'male';
+}
+
+export function nb3SheetUrl(outfit: OutfitConfig): string {
+  return resolveNb3Presentation(outfit) === 'female' ? NB3_FEMALE_SHEET_URL : NB3_MALE_SHEET_URL;
+}
+
+/**
+ * Row orientations verified on male_nb3_4x3.png and female_nb3_4x3.png:
+ *   Row 0: Front-right (SE / E / S)
+ *   Row 1: Front-left  (SW / W)
+ *   Row 2: Back-left   (NW / N)
+ *   Row 3: Back-right  (NE)
+ * Columns: 0 = Idle, 1 = Walk A, 2 = Walk B. Walk cycles 0 -> 1 -> 0 -> 2.
+ */
+export function nb3SheetCell(facing: Direction8, action: CharacterAction, walkFrame = 0) {
+  let row = 0;
+  if (facing === 'SW' || facing === 'W') row = 1;
+  else if (facing === 'NW' || facing === 'N') row = 2;
+  else if (facing === 'NE') row = 3;
+  const col = action === 'walk'
+    ? NB3_WALK_COLS[((Math.floor(walkFrame) % 4) + 4) % 4]!
+    : 0;
+  return {
+    row,
+    col,
+    x: col * NB3_CELL_WIDTH,
+    y: row * NB3_CELL_HEIGHT,
+  };
+}
+
+export function isValidNb3Sheet(image: SpriteImage | null | undefined): image is SpriteImage {
+  return !!image
+    && image.width >= NB3_CELL_WIDTH * NB3_SHEET_COLS
+    && image.height >= NB3_CELL_HEIGHT * NB3_SHEET_ROWS;
+}
+
 /** The painted avatars. A sheet holds one standing frame per diagonal view, feet at SPRITE_FOOT. */
 export const STUDENT_SHEET_URL = '/assets/characters/student_4dir.png';
 export const PARTNER_SHEET_URL = '/assets/characters/partner_4dir.png';

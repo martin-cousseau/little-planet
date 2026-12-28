@@ -6,8 +6,10 @@ import {
 } from './isoMath';
 import {
   AVATAR_SCALE, CELL_SIZE, createCanvas, drawProceduralPet,
-  drawProceduralStudio64, loadImage, PaperDollCache, sheetCell, SPRITE_FOOT,
-  SPRITE_HEIGHT, SPRITE_WIDTH,
+  drawProceduralStudio64, isValidNb3Sheet, loadImage, NB3_CELL_HEIGHT,
+  NB3_CELL_WIDTH, NB3_FEMALE_SHEET_URL, NB3_FOOT_X, NB3_FOOT_Y,
+  NB3_MALE_SHEET_URL, NB3_RENDER_SCALE, nb3SheetCell, nb3SheetUrl,
+  PaperDollCache, sheetCell, SPRITE_FOOT, SPRITE_HEIGHT, SPRITE_WIDTH,
   type ImageLoader, type PixelContext, type SpriteImage,
 } from './paperDoll';
 import { sampleLivingMotion } from './pathfinding';
@@ -236,6 +238,8 @@ export class IsoRenderer {
    * asynchronously and samples the last actor written before GPU flush.
    */
   private readonly depthScratches = new Map<string, {
+    width: number;
+    height: number;
     actor: HTMLCanvasElement | OffscreenCanvas;
     actorCtx: PixelContext;
     visible: HTMLCanvasElement | OffscreenCanvas;
@@ -309,7 +313,14 @@ export class IsoRenderer {
 
   private loadScene() {
     const { cleanPlateUrl, topOverlayUrl, depthMapUrl } = this.scene;
-    for (const url of [cleanPlateUrl, depthMapUrl, topOverlayUrl]) this.image(url);
+    for (const url of [cleanPlateUrl, depthMapUrl, topOverlayUrl, NB3_MALE_SHEET_URL, NB3_FEMALE_SHEET_URL]) {
+      this.image(url);
+    }
+  }
+
+  private playerNb3Sheet(player: PlayerEntity): SpriteImage | null {
+    const sheet = this.image(nb3SheetUrl(player.outfit));
+    return isValidNb3Sheet(sheet) ? sheet : null;
   }
 
   resize(
@@ -502,13 +513,13 @@ export class IsoRenderer {
     return `pet:${item.entity.id}`;
   }
 
-  private ensureDepthScratch(key: string) {
+  private ensureDepthScratch(key: string, width: number, height: number) {
     const existing = this.depthScratches.get(key);
-    if (existing) return existing;
+    if (existing && existing.width === width && existing.height === height) return existing;
     const factory = this.options.canvasFactory ?? createCanvas;
-    const actor = factory(SCRATCH_SIZE, SCRATCH_SIZE);
-    const visible = factory(SCRATCH_SIZE, SCRATCH_SIZE);
-    const occluded = factory(SCRATCH_SIZE, SCRATCH_SIZE);
+    const actor = factory(width, height);
+    const visible = factory(width, height);
+    const occluded = factory(width, height);
     const actorCtx = actor?.getContext('2d');
     const visibleCtx = visible?.getContext('2d');
     const occludedCtx = occluded?.getContext('2d');
@@ -519,7 +530,7 @@ export class IsoRenderer {
     ) {
       return null;
     }
-    const created = { actor, actorCtx, visible, visibleCtx, occluded, occludedCtx };
+    const created = { width, height, actor, actorCtx, visible, visibleCtx, occluded, occludedCtx };
     this.depthScratches.set(key, created);
     return created;
   }
@@ -552,12 +563,32 @@ export class IsoRenderer {
     y: number,
     cellSize: number,
     motion: ReturnType<typeof sampleLivingMotion>,
+    nb3Scale = NB3_RENDER_SCALE,
   ) {
     if (item.kind === 'pet') {
       drawProceduralPet(targetCtx, x, y, cellSize, item.entity, motion);
       return;
     }
     const player = item.entity;
+    const nb3 = this.playerNb3Sheet(player);
+    if (nb3) {
+      const cell = nb3SheetCell(player.facing, player.action, motion.walkFrameIndex);
+      const prevSmooth = targetCtx.imageSmoothingEnabled;
+      targetCtx.imageSmoothingEnabled = false;
+      targetCtx.drawImage(
+        nb3,
+        cell.x,
+        cell.y,
+        NB3_CELL_WIDTH,
+        NB3_CELL_HEIGHT,
+        x - NB3_FOOT_X * nb3Scale,
+        y - NB3_FOOT_Y * nb3Scale,
+        NB3_CELL_WIDTH * nb3Scale,
+        NB3_CELL_HEIGHT * nb3Scale,
+      );
+      targetCtx.imageSmoothingEnabled = prevSmooth;
+      return;
+    }
     const outfit = this.cache.getSheet(player.outfit);
     if (outfit) {
       const cell = sheetCell(player.facing, player.action, motion.walkFrameIndex);
@@ -579,17 +610,24 @@ export class IsoRenderer {
     const { depthMap } = this;
     const { plate } = this.scene;
     if (!depthMap || !plate) return false;
-    const scratch = this.ensureDepthScratch(this.actorScratchKey(item));
+    const isNb3 = item.kind === 'player' && this.playerNb3Sheet(item.entity) !== null;
+    const scratchW = isNb3 ? NB3_CELL_WIDTH : SCRATCH_SIZE;
+    const scratchH = isNb3 ? NB3_CELL_HEIGHT : SCRATCH_SIZE;
+    const footX = isNb3 ? NB3_FOOT_X : SCRATCH_FOOT_X;
+    const footY = isNb3 ? NB3_FOOT_Y : SCRATCH_FOOT_Y;
+    const worldScale = isNb3 ? NB3_RENDER_SCALE : AVATAR_SCALE;
+
+    const scratch = this.ensureDepthScratch(this.actorScratchKey(item), scratchW, scratchH);
     if (!scratch) return false;
 
     const { actorCtx, visible, visibleCtx, occluded, occludedCtx } = scratch;
     actorCtx.imageSmoothingEnabled = false;
-    actorCtx.clearRect(0, 0, SCRATCH_SIZE, SCRATCH_SIZE);
-    this.drawActorSprite(actorCtx, item, SCRATCH_FOOT_X, SCRATCH_FOOT_Y, CELL_SIZE, motion);
+    actorCtx.clearRect(0, 0, scratchW, scratchH);
+    this.drawActorSprite(actorCtx, item, footX, footY, CELL_SIZE, motion, 1);
 
-    const src = actorCtx.getImageData(0, 0, SCRATCH_SIZE, SCRATCH_SIZE).data;
-    const visImg = visibleCtx.createImageData(SCRATCH_SIZE, SCRATCH_SIZE);
-    const occImg = occludedCtx.createImageData(SCRATCH_SIZE, SCRATCH_SIZE);
+    const src = actorCtx.getImageData(0, 0, scratchW, scratchH).data;
+    const visImg = visibleCtx.createImageData(scratchW, scratchH);
+    const occImg = occludedCtx.createImageData(scratchW, scratchH);
     const vis = visImg.data;
     const occ = occImg.data;
 
@@ -607,18 +645,18 @@ export class IsoRenderer {
     let hasVisible = false;
     let hasOccluded = false;
 
-    for (let sy = 0; sy < SCRATCH_SIZE; sy++) {
-      const wy = y + (sy - SCRATCH_FOOT_Y) * AVATAR_SCALE;
+    for (let sy = 0; sy < scratchH; sy++) {
+      const wy = y + (sy - footY) * worldScale;
       const dv = Math.floor((wy + plateOriginY) * invPlateH);
       const rowInBounds = dv >= 0 && dv < dh;
       const rowBase = dv * dw;
-      for (let sx = 0; sx < SCRATCH_SIZE; sx++) {
-        const o = (sy * SCRATCH_SIZE + sx) * 4;
+      for (let sx = 0; sx < scratchW; sx++) {
+        const o = (sy * scratchW + sx) * 4;
         const a = src[o + 3]!;
         if (a === 0) continue;
         let isOcc = false;
         if (rowInBounds) {
-          const wx = x + (sx - SCRATCH_FOOT_X) * AVATAR_SCALE;
+          const wx = x + (sx - footX) * worldScale;
           const du = Math.floor((wx + plateOriginX) * invPlateW);
           if (du >= 0 && du < dw) {
             const idx = rowBase + du;
@@ -642,17 +680,21 @@ export class IsoRenderer {
       }
     }
 
-    const drawX = x - SCRATCH_FOOT_X * AVATAR_SCALE;
-    const drawY = y - SCRATCH_FOOT_Y * AVATAR_SCALE;
-    const drawSize = SCRATCH_SIZE * AVATAR_SCALE;
+    const drawX = x - footX * worldScale;
+    const drawY = y - footY * worldScale;
+    const drawW = scratchW * worldScale;
+    const drawH = scratchH * worldScale;
+    const prevSmooth = this.ctx.imageSmoothingEnabled;
+    if (isNb3) this.ctx.imageSmoothingEnabled = false;
     if (hasVisible) {
       visibleCtx.putImageData(visImg, 0, 0);
-      this.ctx.drawImage(visible, drawX, drawY, drawSize, drawSize);
+      this.ctx.drawImage(visible, drawX, drawY, drawW, drawH);
     }
     if (hasOccluded) {
       occludedCtx.putImageData(occImg, 0, 0);
-      this.ctx.drawImage(occluded, drawX, drawY, drawSize, drawSize);
+      this.ctx.drawImage(occluded, drawX, drawY, drawW, drawH);
     }
+    this.ctx.imageSmoothingEnabled = prevSmooth;
     return true;
   }
 

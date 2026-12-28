@@ -11,7 +11,9 @@ import { DEFAULT_OUTFIT, WARDROBE_CATALOG, type WardrobeSwatchItem } from '@/sto
 
 type Equipped = WardrobeState['equipped'];
 
-const SLOTS: Record<keyof OutfitConfig, WardrobeSwatchItem[]> = {
+type WardrobeSlot = 'skinTone' | 'hairStyle' | 'hairColor' | 'top' | 'bottom' | 'accessory';
+
+const SLOTS: Record<WardrobeSlot, WardrobeSwatchItem[]> = {
   skinTone: WARDROBE_CATALOG.skinTones,
   hairStyle: WARDROBE_CATALOG.hairStyles,
   hairColor: WARDROBE_CATALOG.hairColors,
@@ -19,30 +21,41 @@ const SLOTS: Record<keyof OutfitConfig, WardrobeSwatchItem[]> = {
   bottom: WARDROBE_CATALOG.bottoms,
   accessory: WARDROBE_CATALOG.accessories,
 };
-const SLOT_NAMES = Object.keys(SLOTS) as (keyof OutfitConfig)[];
+const SLOT_NAMES = Object.keys(SLOTS) as WardrobeSlot[];
 
 const BODY = 'body_studio64_neutral';
 const SHOES = 'atrium-loafers';
 const SHOE_COLOR = '#6b4636';
 
-function has(slot: keyof OutfitConfig, id: unknown): id is string {
+function has(slot: WardrobeSlot, id: unknown): id is string {
   return SLOTS[slot].some((item) => item.id === id);
 }
 
-function hex(slot: keyof OutfitConfig, id: string): string {
+function hex(slot: WardrobeSlot, id: string): string {
   const items = SLOTS[slot];
   return (items.find((item) => item.id === id) ?? items[0]!).hex;
+}
+
+function parsePresentation(raw: unknown): 'female' | 'male' | undefined {
+  return raw === 'female' || raw === 'male' ? raw : undefined;
 }
 
 /** Keeps every known catalog id and fills the rest from `fallback`. Never throws. */
 export function parseEquipped(raw: unknown, fallback: OutfitConfig = DEFAULT_OUTFIT): OutfitConfig {
   const source = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
-  const outfit = { ...fallback };
+  const outfit: OutfitConfig = { ...fallback };
   for (const slot of SLOT_NAMES) {
     // Own properties only, so that a key such as __proto__ cannot supply values.
     const value = Object.hasOwn(source, slot) ? source[slot] : undefined;
     if (has(slot, value)) outfit[slot] = value;
   }
+  const rawPres = Object.hasOwn(source, 'presentation')
+    ? source.presentation
+    : Object.hasOwn(source, 'gender')
+      ? source.gender
+      : undefined;
+  const presentation = parsePresentation(rawPres);
+  if (presentation) outfit.presentation = presentation;
   return outfit;
 }
 
@@ -50,6 +63,7 @@ export function parseEquipped(raw: unknown, fallback: OutfitConfig = DEFAULT_OUT
 export function toEquipped(outfit: OutfitConfig, previous: Equipped = {}): Equipped {
   const next: Record<string, Json> = { ...previous };
   for (const slot of SLOT_NAMES) next[slot] = outfit[slot];
+  if (outfit.presentation) next.presentation = outfit.presentation;
   return next;
 }
 
@@ -62,6 +76,7 @@ export function toEngineOutfit(outfit: OutfitConfig): EngineOutfit {
   const beret = outfit.accessory === 'beret';
   const accent = hex('accessory', outfit.accessory);
   const engine: EngineOutfit = {
+    ...(outfit.presentation ? { presentation: outfit.presentation } : {}),
     body: BODY,
     skin: outfit.skinTone,
     hair: outfit.hairStyle,
@@ -92,6 +107,7 @@ export function fromEngineOutfit(
   const hair = engine.palette?.hair?.toLowerCase();
   return parseEquipped(
     {
+      presentation: engine.presentation,
       skinTone: engine.skin,
       hairStyle: engine.hair,
       hairColor: SLOTS.hairColor.find((item) => item.hex.toLowerCase() === hair)?.id,

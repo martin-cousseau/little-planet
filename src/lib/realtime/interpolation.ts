@@ -12,6 +12,7 @@ export type EmoteId = 'wave' | 'heart' | 'coffee' | 'cheer' | 'clap';
 export type PlayerActivity = 'idle' | 'building' | 'studying' | 'gym' | 'journal';
 
 export interface OutfitConfig {
+  presentation?: 'female' | 'male';
   skinTone: string;
   hairStyle: string;
   hairColor: string;

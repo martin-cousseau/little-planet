@@ -40,7 +40,10 @@ export interface RenderableItem {
 }
 
 /** Slots accept catalog keys, hex colors or PNG URLs. Null removes an accessory. */
+export type AvatarPresentation = 'female' | 'male';
+
 export interface OutfitConfig {
+  presentation?: AvatarPresentation;
   skin: string;
   body: string;
   pants: string;
