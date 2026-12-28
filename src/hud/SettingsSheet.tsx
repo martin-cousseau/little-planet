@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { FeedbackModal } from '@/features/feedback';
 import { ICON_BUTTON, QUIET, QUIET_BUTTON, SectionTitle } from '@/features/shared/ui';
 import type { ConnectionStatus } from '@/lib/realtime/presence';
 import { signOut } from '@/lib/supabase/client';
@@ -59,7 +60,10 @@ function AccountSettings({ signedIn }: { signedIn: boolean }) {
 
 export function SettingsSheet({ onClose }: { onClose: () => void }) {
   const signedIn = useWorldStore((state) => state.userId !== null);
+  const currentHubId = useWorldStore((state) => state.currentHubId);
   const dialogRef = useRef<HTMLElement>(null);
+  const feedbackButtonRef = useRef<HTMLButtonElement>(null);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
 
   // The keyboard goes in with the player, and back to the button they came from.
   // That one loses the focus as soon as the HUD goes inert, so it is noted before.
@@ -74,50 +78,79 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
   }, [opener]);
 
   useEffect(() => {
+    if (feedbackOpen) return;
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') onClose();
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  }, [feedbackOpen, onClose]);
+
+  const handleCloseFeedback = useCallback(() => {
+    setFeedbackOpen(false);
+    feedbackButtonRef.current?.focus({ preventScroll: true });
+  }, []);
 
   return (
-    <div className="pointer-events-auto fixed inset-0 z-40 flex items-end justify-center md:justify-end">
-      <button
-        type="button"
-        tabIndex={-1}
-        aria-label="Close settings backdrop"
-        onClick={onClose}
-        className="fixed inset-0 cursor-default bg-[#1a1310]/25"
-      />
-      <section
-        ref={dialogRef}
-        tabIndex={-1}
-        role="dialog"
-        aria-modal="true"
-        aria-label="Settings"
-        className="lp-glass-panel lp-arrive relative flex max-h-[82dvh] w-full flex-col overflow-hidden rounded-t-[26px] outline-none md:m-3.5 md:w-[380px] md:rounded-[26px]"
+    <>
+      <div
+        className="pointer-events-auto fixed inset-0 z-40 flex items-end justify-center md:justify-end"
+        aria-hidden={feedbackOpen || undefined}
       >
-        <div className="flex shrink-0 items-center gap-1 pb-1 pl-5 pr-3 pt-3">
-          <h2 className="min-w-0 flex-1 text-[17px] font-semibold tracking-[-0.015em]">Settings</h2>
-          <button type="button" onClick={onClose} aria-label="Close settings" className={ICON_BUTTON}>
-            <CloseIcon />
-          </button>
-        </div>
-        <div
-          className="min-h-0 overflow-y-auto overscroll-contain px-5 [&>section:first-child>h3]:mt-3"
-          style={{ paddingBottom: 'calc(var(--safe-bottom) + 20px)' }}
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label="Close settings backdrop"
+          onClick={() => {
+            if (!feedbackOpen) onClose();
+          }}
+          className="fixed inset-0 cursor-default bg-[#1a1310]/25"
+        />
+        <section
+          ref={dialogRef}
+          tabIndex={-1}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Settings"
+          className="lp-glass-panel lp-arrive relative flex max-h-[82dvh] w-full flex-col overflow-hidden rounded-t-[26px] outline-none md:m-3.5 md:w-[380px] md:rounded-[26px]"
         >
-          <section>
-            <SectionTitle>Face ID and passkeys</SectionTitle>
-            <PasskeySettings signedIn={signedIn} />
-          </section>
-          <section>
-            <SectionTitle>Account</SectionTitle>
-            <AccountSettings signedIn={signedIn} />
-          </section>
-        </div>
-      </section>
-    </div>
+          <div className="flex shrink-0 items-center gap-1 pb-1 pl-5 pr-3 pt-3">
+            <h2 className="min-w-0 flex-1 text-[17px] font-semibold tracking-[-0.015em]">Settings</h2>
+            <button type="button" onClick={onClose} aria-label="Close settings" className={ICON_BUTTON}>
+              <CloseIcon />
+            </button>
+          </div>
+          <div
+            className="min-h-0 overflow-y-auto overscroll-contain px-5 [&>section:first-child>h3]:mt-3"
+            style={{ paddingBottom: 'calc(var(--safe-bottom) + 20px)' }}
+          >
+            <section>
+              <SectionTitle>Face ID and passkeys</SectionTitle>
+              <PasskeySettings signedIn={signedIn} />
+            </section>
+            <section>
+              <SectionTitle>Feedback &amp; Bug Report</SectionTitle>
+              <p className={`text-xs leading-relaxed ${QUIET}`}>
+                Spot something off or have an idea? Send it straight to the Little Planet triage board.
+              </p>
+              <button
+                ref={feedbackButtonRef}
+                type="button"
+                aria-haspopup="dialog"
+                onClick={() => setFeedbackOpen(true)}
+                className="lp-glass-pill mt-3 flex min-h-11 w-full items-center justify-center rounded-full px-4 py-2 text-[13px] font-semibold text-[var(--lp-glass-ink)] transition-colors hover:bg-[var(--lp-glass-bg-hover)]"
+              >
+                Report a bug or suggest a feature
+              </button>
+            </section>
+            <section>
+              <SectionTitle>Account</SectionTitle>
+              <AccountSettings signedIn={signedIn} />
+            </section>
+          </div>
+        </section>
+      </div>
+      <FeedbackModal open={feedbackOpen} onClose={handleCloseFeedback} hubId={currentHubId} />
+    </>
   );
 }

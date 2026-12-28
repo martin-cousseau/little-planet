@@ -316,3 +316,51 @@ describe('account', () => {
     expect(button('Sign out')!.disabled).toBe(false);
   });
 });
+
+describe('feedback & bug report', () => {
+  const FEEDBACK_BUTTON = 'Report a bug or suggest a feature';
+
+  it('opens FeedbackModal with the current hubId and closes cleanly on Escape without closing Settings', async () => {
+    useWorldStore.setState({ currentHubId: 'sunlit-conservatory' });
+    const onClose = vi.fn();
+    await open(onClose);
+
+    const trigger = button(FEEDBACK_BUTTON)!;
+    expect(trigger).not.toBeNull();
+    await click(trigger);
+
+    const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]'));
+    const feedbackDialog = dialogs.find((el) => el.textContent?.includes('Send Feedback'));
+    expect(feedbackDialog).toBeDefined();
+    expect(feedbackDialog!.textContent).toContain('sunlit-conservatory');
+
+    await press('Escape');
+    expect(onClose).not.toHaveBeenCalled();
+    expect(
+      Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).some((el) =>
+        el.textContent?.includes('Send Feedback'),
+      ),
+    ).toBe(false);
+    expect(document.activeElement).toBe(trigger);
+
+    await press('Escape');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes only FeedbackModal when its backdrop is clicked and restores focus', async () => {
+    const onClose = vi.fn();
+    await open(onClose);
+
+    const trigger = button(FEEDBACK_BUTTON)!;
+    await click(trigger);
+
+    const modalRoot = document.querySelector<HTMLElement>('[role="presentation"]');
+    expect(modalRoot).not.toBeNull();
+    const backdrop = modalRoot!.firstElementChild as HTMLElement;
+    await click(backdrop);
+
+    expect(onClose).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="presentation"]')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+});
