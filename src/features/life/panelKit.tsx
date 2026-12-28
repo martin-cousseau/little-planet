@@ -28,7 +28,11 @@ export function formatShortDay(day: string): string {
 }
 
 /** An empty date field is no date. */
-export const dateOrNull = (value: string) => value || null;
+export const dateOrNull = (value: string | null | undefined): string | null => {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+};
 
 /**
  * A form that outlives its drawer. It is kept in the store, in memory only,

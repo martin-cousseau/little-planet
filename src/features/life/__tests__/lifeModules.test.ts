@@ -67,11 +67,13 @@ describe('gym deduplication', () => {
 
 describe('project goals', () => {
   it('creates, updates and deletes', async () => {
-    await store().createGoal(goal({ category: ' ' }));
+    await store().createGoal(goal({ category: ' ', target_date: '2026-07-01' }));
     const { id, category } = store().goals[0]!;
     expect(category).toBe('general');
     await store().updateGoal(id, { progress_pct: 140, status: 'done' });
-    expect(store().goals[0]).toMatchObject({ progress_pct: 100, status: 'done' });
+    expect(store().goals[0]).toMatchObject({ progress_pct: 100, status: 'done', target_date: '2026-07-01' });
+    await store().updateGoal(id, { target_date: '' });
+    expect(store().goals[0]!.target_date).toBeNull();
     expect(await store().updateGoal(id, { title: '' })).toBe(false);
     await store().deleteGoal(id);
     expect(store().goals).toEqual([]);

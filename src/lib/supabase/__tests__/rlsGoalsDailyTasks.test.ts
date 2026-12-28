@@ -9,6 +9,7 @@ import {
   awardTaskCompleted,
   toggleDailyTask,
 } from '../client';
+import { goalsApi } from '../features';
 
 vi.mock('server-only', () => ({}));
 
@@ -228,6 +229,40 @@ describe('Supabase proxy — daily_tasks & Goals/Tasks v2 RPCs', () => {
         })
       ).status,
     ).toBe(200);
+  });
+
+  it('preserves explicit target_date: null through goalsApi.update and the /api/supabase proxy', async () => {
+    connectClient();
+    answer({
+      body: [
+        {
+          id: goalId,
+          space_id: spaceId,
+          user_id: userId,
+          title: 'Plan autumn trip',
+          category: 'travel',
+          status: 'active',
+          progress_pct: 25,
+          target_date: null,
+          shared_with_partner: true,
+          emoji: '🎯',
+          color_token: 'amber',
+          completed_at: null,
+          completed_by: null,
+          created_at: '2026-06-01T08:00:00Z',
+          updated_at: '2026-06-15T10:00:00Z',
+        },
+      ],
+    });
+
+    await goalsApi.update({ spaceId, userId }, goalId, { target_date: null });
+
+    expect(network).toHaveBeenCalledTimes(1);
+    const req = sent(0);
+    expect(req.method).toBe('PATCH');
+    expect(req.url).toBe(`${upstream}/rest/v1/project_goals?id=eq.${goalId}`);
+    expect(Object.prototype.hasOwnProperty.call(req.body, 'target_date')).toBe(true);
+    expect(req.body).toEqual({ target_date: null });
   });
 
   it('forwards valid toggle_daily_task and coin reward RPC calls via browser client wrappers', async () => {

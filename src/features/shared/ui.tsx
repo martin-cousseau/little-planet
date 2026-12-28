@@ -1,8 +1,8 @@
 'use client';
 
 import {
-  useEffect, useId, useRef, useState, type ReactNode, type TextareaHTMLAttributes,
-  type InputHTMLAttributes,
+  useEffect, useId, useRef, useState, type ComponentPropsWithRef, type ReactNode,
+  type TextareaHTMLAttributes, type InputHTMLAttributes,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { CloseIcon } from '@/hud/icons';
@@ -196,7 +196,7 @@ export function Group({ label, children }: { label: string; children: ReactNode 
   );
 }
 
-export function TextInput(props: InputHTMLAttributes<HTMLInputElement>) {
+export function TextInput(props: ComponentPropsWithRef<'input'>) {
   return <input type="text" autoComplete="off" {...props} className={`lp-field ${props.className ?? ''}`} />;
 }
 

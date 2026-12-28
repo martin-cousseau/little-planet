@@ -9,6 +9,7 @@ import {
   usePlanetRewardsStore,
 } from '@/features/rewards/checkinRewards';
 import { byLabel, click, mount } from '@/features/shared/__tests__/dom';
+import { mockProxy, SCOPE, type Call } from '@/features/shared/__tests__/server';
 import { useFeatureUi } from '@/features/shared/featureUi';
 import { audioEngine } from '@/lib/audio/audioEngine';
 import type { DailyTask, ProjectGoal } from '@/lib/supabase/client';
@@ -618,5 +619,158 @@ describe('GoalsTasksDashboard (Phase 3 / LIT-116)', () => {
     expect(document.activeElement).toBe(
       document.querySelector(`[data-testid="goal-attach-btn-${goal!.id}"]`),
     );
+  });
+
+  it('clears an existing goal target_date via the Clear button, persists explicit null, and stays cleared across realtime and reload', async () => {
+    let persistedGoal: ProjectGoal = {
+      id: 'goal-date-clear',
+      space_id: SCOPE.spaceId,
+      user_id: SCOPE.userId,
+      title: 'Plan autumn hike',
+      category: 'outdoors',
+      status: 'active',
+      progress_pct: 25,
+      target_date: '2026-07-15',
+      shared_with_partner: true,
+      emoji: '🎯',
+      color_token: 'sage',
+      completed_at: null,
+      completed_by: null,
+      created_at: '2026-06-01T08:00:00Z',
+      updated_at: '2026-06-15T08:00:00Z',
+    };
+
+    const calls = mockProxy((call: Call) => {
+      if (call.table === 'daily_tasks' && call.method === 'select') return [];
+      if (call.table === 'project_goals' && call.method === 'select') return [persistedGoal];
+      if (call.table === 'project_goals' && call.method === 'update') {
+        persistedGoal = {
+          ...persistedGoal,
+          ...(call.values as Partial<ProjectGoal>),
+          updated_at: '2026-06-15T12:00:00Z',
+        };
+        return [persistedGoal];
+      }
+      return undefined;
+    });
+
+    await useTasksStore.getState().hydrate(SCOPE);
+    view = await mount(createElement(GoalsTasksDashboard, { localToday: TODAY }));
+
+    // Existing target date renders on the GoalCard.
+    expect(
+      document.querySelector(`[data-testid="goal-target-date-${persistedGoal.id}"]`),
+    ).not.toBeNull();
+
+    // Open Edit composer.
+    await click(byLabel(`Edit ${persistedGoal.title}`));
+    const dateInput = byLabel('Target date') as HTMLInputElement;
+    expect(dateInput).not.toBeNull();
+    expect(dateInput.value).toBe('2026-07-15');
+    // Clearing defaultValue ensures iOS Safari's native "Reset" resets to "" rather than the saved date.
+    expect(dateInput.defaultValue).toBe('');
+
+    // Explicit mobile-friendly Clear button (>=44px, type="button", not wrapped inside a <label>).
+    const clearBtn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="goal-target-date-clear"]',
+    );
+    expect(clearBtn).not.toBeNull();
+    expect(clearBtn!.type).toBe('button');
+    expect(clearBtn!.getAttribute('aria-label')).toBe('Clear target date');
+    expect(clearBtn!.className).toContain('min-h-11');
+    expect(clearBtn!.closest('label')).toBeNull();
+
+    // Tapping Clear resets the draft to null without submitting the form.
+    await click(clearBtn);
+    expect(document.querySelector('[data-testid="goal-composer"]')).not.toBeNull();
+    expect(dateInput.value).toBe('');
+    expect(dateInput.defaultValue).toBe('');
+    expect(document.querySelector('[data-testid="goal-target-date-clear"]')).toBeNull();
+    expect(calls.filter((call) => call.method === 'update')).toHaveLength(0);
+
+    // Submitting sends explicit target_date: null and updates optimistic state + card immediately.
+    await click(document.querySelector('[data-testid="goal-composer-submit"]'));
+    expect(document.querySelector('[data-testid="goal-composer"]')).toBeNull();
+    expect(useTasksStore.getState().goalsById[persistedGoal.id]!.target_date).toBeNull();
+    expect(
+      document.querySelector(`[data-testid="goal-target-date-${persistedGoal.id}"]`),
+    ).toBeNull();
+
+    const updateCalls = calls.filter(
+      (call) => call.table === 'project_goals' && call.method === 'update',
+    );
+    expect(updateCalls).toHaveLength(1);
+    expect(Object.prototype.hasOwnProperty.call(updateCalls[0]!.values, 'target_date')).toBe(true);
+    expect(updateCalls[0]!.values!.target_date).toBeNull();
+    expect(persistedGoal.target_date).toBeNull();
+
+    // Realtime UPDATE echo keeps target_date null.
+    await act(async () => {
+      useTasksStore.getState().applyGoalRealtimeEvent('UPDATE', persistedGoal, SCOPE.userId);
+    });
+    expect(useTasksStore.getState().goalsById[persistedGoal.id]!.target_date).toBeNull();
+
+    // Full reload from Supabase keeps target_date null and hides date badge.
+    await act(async () => {
+      useTasksStore.getState().reset();
+      await useTasksStore.getState().hydrate(SCOPE);
+    });
+    expect(useTasksStore.getState().goalsById[persistedGoal.id]!.target_date).toBeNull();
+    expect(
+      document.querySelector(`[data-testid="goal-target-date-${persistedGoal.id}"]`),
+    ).toBeNull();
+    vi.unstubAllGlobals();
+  });
+
+  it('clears a goal target_date when native date input fires an empty input/change event', async () => {
+    let persistedGoal: ProjectGoal = {
+      id: 'goal-native-reset',
+      space_id: SCOPE.spaceId,
+      user_id: SCOPE.userId,
+      title: 'Finish painting',
+      category: 'home',
+      status: 'active',
+      progress_pct: 0,
+      target_date: '2026-08-20',
+      shared_with_partner: false,
+      emoji: '🎨',
+      color_token: 'amber',
+      completed_at: null,
+      completed_by: null,
+      created_at: '2026-06-01T08:00:00Z',
+      updated_at: '2026-06-15T08:00:00Z',
+    };
+
+    const calls = mockProxy((call: Call) => {
+      if (call.table === 'daily_tasks' && call.method === 'select') return [];
+      if (call.table === 'project_goals' && call.method === 'select') return [persistedGoal];
+      if (call.table === 'project_goals' && call.method === 'update') {
+        persistedGoal = { ...persistedGoal, ...(call.values as Partial<ProjectGoal>) };
+        return [persistedGoal];
+      }
+      return undefined;
+    });
+
+    await useTasksStore.getState().hydrate(SCOPE);
+    view = await mount(createElement(GoalsTasksDashboard, { localToday: TODAY }));
+
+    await click(byLabel(`Edit ${persistedGoal.title}`));
+    const dateInput = byLabel('Target date') as HTMLInputElement;
+    expect(dateInput.value).toBe('2026-08-20');
+    expect(dateInput.defaultValue).toBe('');
+
+    // Simulate native browser date picker clearing input to "".
+    await typeInto(dateInput, '');
+    expect(document.querySelector('[data-testid="goal-target-date-clear"]')).toBeNull();
+
+    await click(document.querySelector('[data-testid="goal-composer-submit"]'));
+    expect(useTasksStore.getState().goalsById[persistedGoal.id]!.target_date).toBeNull();
+
+    const updateCalls = calls.filter(
+      (call) => call.table === 'project_goals' && call.method === 'update',
+    );
+    expect(updateCalls).toHaveLength(1);
+    expect(updateCalls[0]!.values!.target_date).toBeNull();
+    vi.unstubAllGlobals();
   });
 });

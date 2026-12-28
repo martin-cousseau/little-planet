@@ -233,7 +233,10 @@ export function GoalCard({
             )}
 
             {targetDateLabel && (
-              <span className={`inline-flex items-center gap-0.5 ${QUIET}`}>
+              <span
+                data-testid={`goal-target-date-${goal.id}`}
+                className={`inline-flex items-center gap-0.5 ${QUIET}`}
+              >
                 <span aria-hidden="true">·</span>
                 <span>{targetDateLabel}</span>
               </span>

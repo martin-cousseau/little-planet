@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useCallback, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { dateOrNull } from '@/features/life/panelKit';
 import { GOAL_STATUSES } from '@/features/life/types';
 import { usePlanetRewardsStore } from '@/features/rewards/checkinRewards';
@@ -83,17 +83,51 @@ export function GoalComposer({
   onSaved,
 }: GoalComposerProps) {
   const [saving, setSaving] = useState(false);
+  const targetDateId = useId();
+  const dateInputRef = useRef<HTMLInputElement | null>(null);
 
   const isEdit = Boolean(draft.id);
   const title = draft.title ?? '';
   const category = draft.category ?? '';
   const status: GoalStatus = draft.status ?? 'active';
   const progressPct = draft.progress_pct ?? 0;
-  const targetDate = draft.target_date ?? null;
+  const targetDate = dateOrNull(draft.target_date);
   const sharedWithPartner = draft.shared_with_partner ?? true;
   const emoji = draft.emoji ?? DEFAULT_GOAL_EMOJI;
   const colorToken = resolveColorToken(draft.color_token, DEFAULT_GOAL_COLOR_TOKEN);
   const colorSpec = COLOR_PALETTE[colorToken];
+
+  // Clear the HTML `value` attribute (defaultValue) while preserving `.value`
+  // (per HTML spec, assigning `.value` sets the dirty-value flag first). On
+  // iOS Safari, the native `<input type="date">` popover's "Reset" button
+  // restores `defaultValue` instead of clearing to "", so keeping
+  // `defaultValue === ''` lets native Reset clear an existing goal date.
+  const clearDateDefaultValue = useCallback(() => {
+    const input = dateInputRef.current;
+    if (!input || input.defaultValue === '') return;
+    input.value = targetDate ?? '';
+    input.defaultValue = '';
+  }, [targetDate]);
+
+  useLayoutEffect(() => {
+    clearDateDefaultValue();
+  }, [draft.id, clearDateDefaultValue]);
+
+  const handleTargetDateChange = (rawValue: string) => {
+    const next = dateOrNull(rawValue);
+    if (next !== targetDate) {
+      onPatch({ target_date: next });
+    }
+  };
+
+  const handleClearTargetDate = () => {
+    const input = dateInputRef.current;
+    if (input) {
+      input.value = '';
+      input.defaultValue = '';
+    }
+    onPatch({ target_date: null });
+  };
 
   const availableStatuses =
     linkedTaskCount > 0 ? GOAL_STATUSES.filter((item) => item.id !== 'done') : GOAL_STATUSES;
@@ -259,15 +293,40 @@ export function GoalComposer({
         </div>
       </Group>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <Field label="Target date" hint="optional">
-          <TextInput
-            type="date"
-            aria-label="Target date"
-            value={targetDate ?? ''}
-            onChange={(event) => onPatch({ target_date: dateOrNull(event.target.value) })}
-          />
-        </Field>
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+        <div className="min-w-0">
+          <label
+            htmlFor={targetDateId}
+            className={`mb-1.5 block text-xs font-medium ${QUIET}`}
+          >
+            Target date
+            <span className="font-normal"> · optional</span>
+          </label>
+          <div className="flex min-w-0 items-center gap-2">
+            <TextInput
+              ref={dateInputRef}
+              id={targetDateId}
+              type="date"
+              aria-label="Target date"
+              value={targetDate ?? ''}
+              onFocus={clearDateDefaultValue}
+              onChange={(event) => handleTargetDateChange(event.currentTarget.value)}
+              onInput={(event) => handleTargetDateChange(event.currentTarget.value)}
+              className="min-h-11 min-w-0 flex-1"
+            />
+            {targetDate !== null && (
+              <button
+                type="button"
+                data-testid="goal-target-date-clear"
+                aria-label="Clear target date"
+                onClick={handleClearTargetDate}
+                className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-full border border-[var(--lp-glass-border)] bg-[var(--lp-glass-wash)] px-3.5 text-[13px] font-semibold text-[var(--lp-glass-ink)] transition-colors hover:border-[var(--lp-glass-border-focus)] hover:bg-[var(--lp-glass-bg-hover)] active:scale-[0.98] motion-reduce:transition-none motion-reduce:active:scale-100"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        </div>
         <Field label="Category" hint="optional">
           <TextInput
             aria-label="Category"

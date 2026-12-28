@@ -963,6 +963,7 @@ export function GoalsTasksDashboard({ localToday }: GoalsTasksDashboardProps) {
           {/* Inline Goal Composer (Create / Edit) */}
           {goalDraft && (
             <GoalComposer
+              key={goalDraft.id ?? 'new'}
               draft={goalDraft}
               partnerNickname={partnerNickname}
               linkedTaskCount={editingLinkedCount}

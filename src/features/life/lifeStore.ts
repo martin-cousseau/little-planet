@@ -158,6 +158,7 @@ const tidyGoal = <T extends Partial<GoalInput>>(input: T): T => {
   const result = tidy(input, { title: [LIMITS.title, 'keep'] } as never);
   if (result.category !== undefined) result.category = result.category.trim().slice(0, LIMITS.category) || 'general';
   if (result.progress_pct !== undefined) result.progress_pct = clamp(result.progress_pct, 0, 100);
+  if (typeof result.target_date === 'string') result.target_date = result.target_date.trim() || null;
   return result;
 };
 

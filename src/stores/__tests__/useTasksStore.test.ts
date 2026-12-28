@@ -720,6 +720,72 @@ describe('useTasksStore — remote optimistic toggle, rollback & coin sync', () 
     expect(store().pendingGoalIds['g-fail']).toBeUndefined();
     expect(store().notice).toContain('wasn’t saved');
   });
+
+  it('sends explicit target_date: null when clearing/normalizing empty dates, preserves date when omitted, and resists stale refresh overwrites', async () => {
+    let persisted = makeGoal({ id: 'g-date', target_date: '2026-09-10' });
+    const staleRefresh = makeDeferred<ProjectGoal[]>();
+    let selectGoalsCount = 0;
+
+    const calls = mockProxy((call: Call) => {
+      if (call.table === 'daily_tasks' && call.method === 'select') return [];
+      if (call.table === 'project_goals' && call.method === 'select') {
+        selectGoalsCount += 1;
+        if (selectGoalsCount === 2) return staleRefresh.promise;
+        return [persisted];
+      }
+      if (call.table === 'project_goals' && call.method === 'update') {
+        persisted = { ...persisted, ...(call.values as Partial<ProjectGoal>) };
+        return [persisted];
+      }
+      if (call.table === 'project_goals' && call.method === 'insert') {
+        return [call.values];
+      }
+      return undefined;
+    });
+
+    await store().hydrate({ spaceId: SCOPE.spaceId, userId: SCOPE.userId });
+    expect(store().goalsById['g-date']!.target_date).toBe('2026-09-10');
+
+    // Updating another field omits target_date and preserves existing value.
+    expect(await store().updateGoal('g-date', { progress_pct: 50 })).toBe(true);
+    expect(store().goalsById['g-date']!.target_date).toBe('2026-09-10');
+    const progressPatch = calls.filter((c) => c.table === 'project_goals' && c.method === 'update')[0]!;
+    expect(Object.prototype.hasOwnProperty.call(progressPatch.values, 'target_date')).toBe(false);
+
+    // Start a refresh BEFORE clearing target_date so its response carries the stale pre-clear date.
+    const inFlightRefresh = store().refresh();
+
+    // Clear target_date explicitly to null while refresh is in flight.
+    expect(await store().updateGoal('g-date', { target_date: null })).toBe(true);
+    expect(store().goalsById['g-date']!.target_date).toBeNull();
+    const clearPatch = calls.filter((c) => c.table === 'project_goals' && c.method === 'update')[1]!;
+    expect(Object.prototype.hasOwnProperty.call(clearPatch.values, 'target_date')).toBe(true);
+    expect(clearPatch.values!.target_date).toBeNull();
+    expect(persisted.target_date).toBeNull();
+
+    // Even when the earlier refresh resolves AFTER updateGoal finished, stale target_date must NOT return!
+    staleRefresh.resolve([makeGoal({ id: 'g-date', target_date: '2026-09-10', progress_pct: 50 })]);
+    await inFlightRefresh;
+    expect(store().goalsById['g-date']!.target_date).toBeNull();
+
+    // Re-setting date and clearing via empty string "" also normalizes to explicit null.
+    expect(await store().updateGoal('g-date', { target_date: '2026-10-01' })).toBe(true);
+    expect(store().goalsById['g-date']!.target_date).toBe('2026-10-01');
+    expect(await store().updateGoal('g-date', { target_date: '' })).toBe(true);
+    expect(store().goalsById['g-date']!.target_date).toBeNull();
+    const emptyStrPatch = calls.filter((c) => c.table === 'project_goals' && c.method === 'update')[3]!;
+    expect(emptyStrPatch.values!.target_date).toBeNull();
+
+    // createGoal with empty string target_date normalizes to null before insert.
+    const created = await store().createGoal({ title: 'No date goal', target_date: '   ' });
+    expect(created?.target_date).toBeNull();
+    const insertCall = calls.find((c) => c.table === 'project_goals' && c.method === 'insert')!;
+    expect(insertCall.values!.target_date).toBeNull();
+
+    // Subsequent fresh reload from server keeps target_date: null.
+    await store().refresh();
+    expect(store().goalsById['g-date']!.target_date).toBeNull();
+  });
 });
 
 // ---------------------------------------------------------------------------

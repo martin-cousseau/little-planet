@@ -236,6 +236,12 @@ function cleanGoalEmoji(value: string | null | undefined): string {
   return cleanOptionalEmoji(value) ?? DEFAULT_GOAL_EMOJI;
 }
 
+function cleanOptionalDate(value: string | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 function nextSortOrder(tasksById: Readonly<Record<string, DailyTask>>, goalId: string | null): number {
   let maxOrder = -1;
   for (const task of Object.values(tasksById)) {
@@ -292,6 +298,14 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
   let rewardEventSeq = 0;
   const pendingTaskCounts = new Map<string, number>();
   const pendingGoalCounts = new Map<string, number>();
+  const mutatedTaskRevisions = new Map<string, number>();
+  const mutatedGoalRevisions = new Map<string, number>();
+
+  function markMutated(taskIds: readonly string[], goalIds: readonly string[]) {
+    revision++;
+    for (const id of taskIds) mutatedTaskRevisions.set(id, revision);
+    for (const id of goalIds) mutatedGoalRevisions.set(id, revision);
+  }
 
   function retainPendingTasks(ids: readonly string[]) {
     if (ids.length === 0) return;
@@ -653,6 +667,8 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
         revision++;
         pendingTaskCounts.clear();
         pendingGoalCounts.clear();
+        mutatedTaskRevisions.clear();
+        mutatedGoalRevisions.clear();
         scope = { spaceId: nextSpaceId, userId: nextUserId, worldId: null };
         set({
           ...initialState(),
@@ -705,15 +721,24 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
         }
 
         if (before !== revision) {
-          for (const pendingId of Object.keys(current.pendingTaskIds)) {
-            const localTask = current.tasksById[pendingId];
-            if (localTask) tasksById[pendingId] = localTask;
-            else delete tasksById[pendingId];
+          const protectedTaskIds = new Set(Object.keys(current.pendingTaskIds));
+          for (const [taskId, rev] of mutatedTaskRevisions) {
+            if (rev > before) protectedTaskIds.add(taskId);
           }
-          for (const pendingId of Object.keys(current.pendingGoalIds)) {
-            const localGoal = current.goalsById[pendingId];
-            if (localGoal) goalsById[pendingId] = localGoal;
-            else delete goalsById[pendingId];
+          for (const taskId of protectedTaskIds) {
+            const localTask = current.tasksById[taskId];
+            if (localTask) tasksById[taskId] = localTask;
+            else delete tasksById[taskId];
+          }
+
+          const protectedGoalIds = new Set(Object.keys(current.pendingGoalIds));
+          for (const [goalId, rev] of mutatedGoalRevisions) {
+            if (rev > before) protectedGoalIds.add(goalId);
+          }
+          for (const goalId of protectedGoalIds) {
+            const localGoal = current.goalsById[goalId];
+            if (localGoal) goalsById[goalId] = localGoal;
+            else delete goalsById[goalId];
           }
         }
 
@@ -742,6 +767,8 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
       scope = NO_SCOPE;
       pendingTaskCounts.clear();
       pendingGoalCounts.clear();
+      mutatedTaskRevisions.clear();
+      mutatedGoalRevisions.clear();
       set(initialState());
     },
 
@@ -810,7 +837,7 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
         nextGoalsById[parentGoal.id] = updatedGoal.goal;
       }
 
-      revision++;
+      markMutated([task.id], parentGoal ? [parentGoal.id] : []);
       set({
         tasksById: nextTasksById,
         goalsById: nextGoalsById,
@@ -914,7 +941,7 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
 
       const mine = session;
       const target = scope;
-      revision++;
+      markMutated([taskId], prevGoal ? [prevGoal.id] : []);
 
       set({
         tasksById: nextTasksById,
@@ -1198,7 +1225,7 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
 
       const mine = session;
       const target = scope;
-      revision++;
+      markMutated([taskId], affectedGoalIds);
 
       set({
         tasksById: nextTasksById,
@@ -1272,7 +1299,7 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
 
       const mine = session;
       const target = scope;
-      revision++;
+      markMutated([taskId], prevGoal ? [prevGoal.id] : []);
 
       set({
         tasksById: nextTasksById,
@@ -1332,7 +1359,10 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
 
       const mine = session;
       const target = scope;
-      revision++;
+      markMutated(
+        updates.map((item) => item.id),
+        [],
+      );
       set({ tasksById: nextTasksById, notice: null });
 
       if (!isLiveScope(target)) return true;
@@ -1416,7 +1446,7 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
         category: draft.category?.trim().slice(0, GOAL_CATEGORY_MAX_LENGTH) || 'general',
         status,
         progress_pct: progressPct,
-        target_date: draft.target_date ?? null,
+        target_date: cleanOptionalDate(draft.target_date),
         shared_with_partner: draft.shared_with_partner ?? true,
         emoji: cleanGoalEmoji(draft.emoji),
         color_token: resolveColorToken(draft.color_token, DEFAULT_GOAL_COLOR_TOKEN),
@@ -1426,7 +1456,7 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
         updated_at: nowIso,
       };
 
-      revision++;
+      markMutated([], [goal.id]);
       set({
         goalsById: { ...state.goalsById, [goal.id]: goal },
         notice: null,
@@ -1538,7 +1568,10 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
             : prevGoal.category,
         status: nextStatus,
         progress_pct: nextProgress,
-        target_date: patch.target_date !== undefined ? patch.target_date : prevGoal.target_date,
+        target_date:
+          patch.target_date !== undefined
+            ? cleanOptionalDate(patch.target_date)
+            : prevGoal.target_date,
         shared_with_partner:
           patch.shared_with_partner !== undefined
             ? patch.shared_with_partner
@@ -1562,7 +1595,7 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
 
       const mine = session;
       const target = scope;
-      revision++;
+      markMutated(affectedTaskIds, [goalId]);
 
       set({
         goalsById: { ...state.goalsById, [goalId]: nextGoal },
@@ -1689,7 +1722,10 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
 
       const mine = session;
       const target = scope;
-      revision++;
+      markMutated(
+        prevTasks.map((task) => task.id),
+        [goalId],
+      );
 
       set({
         goalsById: nextGoalsById,
