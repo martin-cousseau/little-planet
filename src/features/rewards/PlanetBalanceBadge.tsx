@@ -1,8 +1,9 @@
 'use client';
 
+import { SunlitCoinArt } from './SunlitCoinArt';
 import { SunlitCoinIcon } from './SunlitCoinIcon';
 
-export { SunlitCoinIcon };
+export { SunlitCoinArt, SunlitCoinIcon };
 
 export interface PlanetBalanceBadgeProps {
   balance: number;
@@ -25,7 +26,7 @@ export function PlanetBalanceBadge({
         compact ? 'h-8 px-2.5 text-xs' : 'px-3 py-1.5 text-sm'
       }`}
     >
-      <SunlitCoinIcon size={compact ? 15 : 18} />
+      <SunlitCoinArt size={compact ? 16 : 18} />
       <span>{formatted}</span>
     </span>
   );

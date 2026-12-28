@@ -149,6 +149,7 @@ export function EspressoHud({
   const [switcherLeft, setSwitcherLeft] = useState<number | null>(null);
   const hudRef = useRef<HTMLDivElement | null>(null);
   const coinTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const identityWrapperRef = useRef<HTMLDivElement | null>(null);
   const hubTriggerRef = useRef<HTMLButtonElement | null>(null);
   const chatBarRef = useRef<HTMLDivElement | null>(null);
   const chatInputRef = useRef<HTMLInputElement | null>(null);
@@ -243,8 +244,29 @@ export function EspressoHud({
     };
     updateAnchor();
     window.addEventListener('resize', updateAnchor);
-    return () => window.removeEventListener('resize', updateAnchor);
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => {
+        updateAnchor();
+      });
+      if (coinTriggerRef.current) observer.observe(coinTriggerRef.current);
+      if (identityWrapperRef.current) observer.observe(identityWrapperRef.current);
+    }
+
+    return () => {
+      window.removeEventListener('resize', updateAnchor);
+      observer?.disconnect();
+    };
   }, [isHubSwitcherOpen]);
+
+  const handleToggleRewards = () => {
+    const opening = useWorldStore.getState().activeSheet !== 'rewards';
+    toggleSheet('rewards');
+    if (opening) {
+      audioEngine.play('reward.coinCling');
+    }
+  };
 
   const handleOpenDailyCheckIn = () => {
     setActiveSheet('none');
@@ -328,12 +350,12 @@ export function EspressoHud({
               ref={coinTriggerRef}
               expanded={isRewardsOpen}
               controlsId={rewardsPanelId}
-              onToggle={() => toggleSheet('rewards')}
+              onToggle={handleToggleRewards}
             />
 
             {/* Where you are, and who is there with you */}
-            <div className="lp-hud-identity">
-              <div className="lp-glass-pill pointer-events-auto flex h-10 max-w-full min-w-0 items-center rounded-full pr-1 text-[13px] tracking-[-0.01em]">
+            <div ref={identityWrapperRef} className="lp-hud-identity">
+              <div className="lp-glass-pill pointer-events-auto flex h-10 w-fit min-w-0 max-w-full items-center rounded-full pr-1 text-[13px] tracking-[-0.01em]">
                 <button
                   ref={hubTriggerRef}
                   type="button"
@@ -342,39 +364,41 @@ export function EspressoHud({
                   aria-haspopup="dialog"
                   aria-label={`Switch world hub: ${hubName}`}
                   title={hubName}
-                  className="relative flex h-full min-w-0 items-center gap-1.5 rounded-full pl-3 pr-2 font-semibold sm:pl-4 sm:pr-2.5 after:absolute after:-inset-y-[3px] after:inset-x-0"
+                  className="lp-hud-hub relative flex h-full min-w-[40px] flex-none items-center justify-center gap-1.5 rounded-full px-2 font-semibold after:absolute after:-inset-y-[3px] after:inset-x-0"
                 >
-                  <span className="lp-hud-hub-full truncate">{hubName}</span>
-                  <span aria-hidden="true" className="lp-hud-hub-short truncate">
+                  <span className="lp-hud-hub-full min-w-0 truncate">{hubName}</span>
+                  <span aria-hidden="true" className="lp-hud-hub-short min-w-0 truncate">
                     {shortHubName}
                   </span>
                   <span aria-hidden="true" className="lp-hud-hub-icon items-center opacity-80">
                     <ChevronDownIcon size={14} />
                   </span>
-                  <span className="hidden opacity-50 sm:block">
+                  <span aria-hidden="true" className="lp-hud-hub-chevron shrink-0 opacity-50">
                     <ChevronDownIcon size={13} />
                   </span>
                 </button>
 
-                {/* A long nickname is cut first, down to a few letters, and then the place. */}
-                <div className="lp-hud-partner-slot flex h-[30px] shrink-[9999] items-center rounded-full bg-[#fff6e8]/6">
+                <div className="lp-hud-partner-slot flex h-[30px] min-w-0 flex-initial items-center rounded-full bg-[#fff6e8]/6">
                   <button
                     type="button"
                     onClick={() => {
                       if (partnerOnline) onFocusPartner?.();
                     }}
+                    title={partnerNickname}
                     aria-label={
                       partnerOnline
                         ? `${partnerNickname} is online (${partnerCue}). Walk over.`
                         : `${partnerNickname}: ${partnerCue}`
                     }
-                    className={`relative flex h-full min-w-0 flex-1 items-center gap-2 rounded-full px-3 font-medium after:absolute after:-inset-y-2 after:inset-x-0 ${
+                    className={`relative flex h-full min-w-0 flex-auto items-center gap-1.5 rounded-full px-2 font-medium after:absolute after:-inset-y-2 after:inset-x-0 ${
                       partnerOnline ? '' : 'cursor-default'
                     }`}
                   >
                     <PresenceDot state={presence} />
-                    <span className="max-w-[160px] truncate">{partnerNickname}</span>
-                    <span className="hidden shrink-0 font-normal text-[var(--lp-glass-muted)] sm:block">
+                    <span className="lp-hud-nickname min-w-0 max-w-[24rem] flex-initial truncate">
+                      {partnerNickname}
+                    </span>
+                    <span className="lp-hud-partner-cue shrink-0 font-normal text-[var(--lp-glass-muted)]">
                       {partnerCue}
                     </span>
                   </button>
@@ -432,7 +456,7 @@ export function EspressoHud({
               left:
                 switcherLeft !== null
                   ? `${switcherLeft}px`
-                  : 'max(calc(var(--safe-left) + 14px), min(calc(var(--safe-left) + 14px + 116px), calc(100vw - var(--safe-right) - 14px - min(300px, calc(100vw - var(--safe-left) - var(--safe-right) - 28px)))))',
+                  : 'calc(var(--safe-left) + var(--lp-hud-edge))',
             }}
           >
             <ul>

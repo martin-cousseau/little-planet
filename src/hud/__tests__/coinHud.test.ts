@@ -1,4 +1,7 @@
 // @vitest-environment happy-dom
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { inflateSync } from 'node:zlib';
 import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CheckInPanel } from '@/features/life/CheckInPanel';
@@ -9,8 +12,78 @@ import { formatCoinPillValue } from '@/features/rewards/CoinHudPill';
 import { SunlitCoinIcon } from '@/features/rewards/SunlitCoinIcon';
 import { button, byLabel, click, mockFrames, mount, press } from '@/features/shared/__tests__/dom';
 import { useFeatureUi } from '@/features/shared/featureUi';
+import { audioEngine } from '@/lib/audio';
 import { useWorldStore } from '@/store/worldStore';
 import { EspressoHud } from '../EspressoHud';
+
+function decodePngRgba(filePath: string): {
+  width: number;
+  height: number;
+  bitDepth: number;
+  colorType: number;
+  data: Uint8ClampedArray;
+} {
+  const buf = readFileSync(filePath);
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  expect(buf.length).toBeGreaterThan(24);
+  expect(buf.subarray(0, 8).equals(sig)).toBe(true);
+  expect(buf.subarray(12, 16).toString('ascii')).toBe('IHDR');
+
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  const idatChunks: Buffer[] = [];
+  let offset = 8;
+  while (offset < buf.length) {
+    const length = buf.readUInt32BE(offset);
+    const type = buf.subarray(offset + 4, offset + 8).toString('ascii');
+    const payload = buf.subarray(offset + 8, offset + 8 + length);
+    if (type === 'IHDR') {
+      width = payload.readUInt32BE(0);
+      height = payload.readUInt32BE(4);
+      bitDepth = payload[8]!;
+      colorType = payload[9]!;
+    } else if (type === 'IDAT') {
+      idatChunks.push(payload);
+    } else if (type === 'IEND') {
+      break;
+    }
+    offset += 12 + length;
+  }
+
+  const bpp = 4;
+  const raw = inflateSync(Buffer.concat(idatChunks));
+  const stride = width * bpp;
+  const recon = new Uint8Array(height * stride);
+  const paeth = (a: number, b: number, c: number) => {
+    const p = a + b - c;
+    const pa = Math.abs(p - a);
+    const pb = Math.abs(p - b);
+    const pc = Math.abs(p - c);
+    return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+  };
+
+  for (let y = 0; y < height; y += 1) {
+    const filter = raw[y * (stride + 1)]!;
+    const srcStart = y * (stride + 1) + 1;
+    const dstStart = y * stride;
+    for (let x = 0; x < stride; x += 1) {
+      const val = raw[srcStart + x]!;
+      const a = x >= bpp ? recon[dstStart + x - bpp]! : 0;
+      const b = y > 0 ? recon[dstStart - stride + x]! : 0;
+      const c = x >= bpp && y > 0 ? recon[dstStart - stride + x - bpp]! : 0;
+      let out = val;
+      if (filter === 1) out = (val + a) & 255;
+      else if (filter === 2) out = (val + b) & 255;
+      else if (filter === 3) out = (val + ((a + b) >> 1)) & 255;
+      else if (filter === 4) out = (val + paeth(a, b, c)) & 255;
+      recon[dstStart + x] = out;
+    }
+  }
+
+  return { width, height, bitDepth, colorType, data: new Uint8ClampedArray(recon) };
+}
 
 function coinPill(): HTMLButtonElement | null {
   return document.querySelector<HTMLButtonElement>('[data-testid="coin-hud-pill"]');
@@ -30,10 +103,11 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('top-left Sunlit Coin HUD', () => {
-  it('renders the Sunlit Coin counter in the world header with all menus closed', async () => {
+  it('renders the borderless 3D Sunlit Coin counter in the world header with all menus closed', async () => {
     const view = await mount(createElement(EspressoHud));
     try {
       const pill = coinPill();
@@ -42,22 +116,88 @@ describe('top-left Sunlit Coin HUD', () => {
       expect(pill!.closest('[role="dialog"]')).toBeNull();
       expect(useWorldStore.getState().activeSheet).toBe('none');
       expect(useFeatureUi.getState().panel).toBe('none');
-      expect(pill!.className).toContain('lp-glass-pill');
-      expect(pill!.className).toContain('pointer-events-auto');
+      expect(pill!.classList.contains('lp-glass-pill')).toBe(false);
+      for (const token of [
+        'lp-coin-pill',
+        'pointer-events-auto',
+        'min-h-[40px]',
+        'bg-transparent',
+        'border-0',
+        'shadow-none',
+        'backdrop-blur-none',
+      ]) {
+        expect(pill!.classList.contains(token)).toBe(true);
+      }
 
       // Appears before the hub switcher and partner controls in DOM order.
       const hubBtn = document.querySelector<HTMLButtonElement>('[aria-label^="Switch world hub:"]');
       expect(hubBtn).not.toBeNull();
       expect(pill!.compareDocumentPosition(hubBtn!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-      // Contains a decorative bespoke inline SVG coin emblem.
-      const svg = pill!.querySelector('svg');
-      expect(svg).not.toBeNull();
-      expect(svg!.getAttribute('aria-hidden')).toBe('true');
-      expect(svg!.getAttribute('viewBox')).toBe('0 0 40 40');
+      // Renders the decorative 3D heart coin PNG with empty alt text.
+      const emblem = pill!.querySelector<HTMLElement>('.lp-coin-emblem');
+      expect(emblem).not.toBeNull();
+      expect(emblem!.getAttribute('aria-hidden')).toBe('true');
+
+      const image = pill!.querySelector('img');
+      expect(image).not.toBeNull();
+      expect(new URL(image!.getAttribute('src')!, window.location.origin).pathname).toBe(
+        '/assets/ui/sunlit-coin-3d.png',
+      );
+      expect(image!.getAttribute('alt')).toBe('');
+      expect(pill!.querySelector('svg')).toBeNull();
     } finally {
       await view.unmount();
     }
+  });
+
+  it('falls back to the inline SunlitCoinIcon SVG when the 3D coin image fails to load', async () => {
+    const view = await mount(createElement(EspressoHud));
+    try {
+      const pill = coinPill()!;
+      const image = pill.querySelector('img');
+      expect(image).not.toBeNull();
+
+      await act(async () => {
+        image!.dispatchEvent(new Event('error'));
+      });
+
+      expect(pill.querySelector('img')).toBeNull();
+      const emblem = pill.querySelector<HTMLElement>('.lp-coin-emblem');
+      expect(emblem?.getAttribute('data-fallback')).toBe('true');
+
+      const fallback = pill.querySelector('svg');
+      expect(fallback).not.toBeNull();
+      expect(fallback!.getAttribute('aria-hidden')).toBe('true');
+      expect(fallback!.getAttribute('viewBox')).toBe('0 0 40 40');
+
+      // Control remains interactive after fallback.
+      await click(pill);
+      expect(rewardsPopover()).not.toBeNull();
+      expect(pill.getAttribute('aria-expanded')).toBe('true');
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it('verifies public/assets/ui/sunlit-coin-3d.png is a valid 128x128 8-bit RGBA PNG with transparent corners', () => {
+    const assetPath = path.resolve(process.cwd(), 'public/assets/ui/sunlit-coin-3d.png');
+    expect(existsSync(assetPath)).toBe(true);
+
+    const png = decodePngRgba(assetPath);
+    expect(png.width).toBe(128);
+    expect(png.height).toBe(128);
+    expect(png.bitDepth).toBe(8);
+    expect(png.colorType).toBe(6);
+
+    const alphaAt = (x: number, y: number) => png.data[(y * png.width + x) * 4 + 3]!;
+    expect(alphaAt(0, 0)).toBe(0);
+    expect(alphaAt(127, 0)).toBe(0);
+    expect(alphaAt(0, 127)).toBe(0);
+    expect(alphaAt(127, 127)).toBe(0);
+
+    // Opaque interior artwork exists at the coin center.
+    expect(alphaAt(64, 64)).toBe(255);
   });
 
   it('displays the live shared planet balance from the rewards store with tabular numerals', async () => {
@@ -123,10 +263,88 @@ describe('top-left Sunlit Coin HUD', () => {
     expect(formatCoinPillValue(0)).toBe('0');
     expect(formatCoinPillValue(25)).toBe('25');
     expect(formatCoinPillValue(1250)).toBe('1,250');
+    expect(formatCoinPillValue(9999)).toBe('9,999');
+    expect(formatCoinPillValue(12500)).toBe('12,500');
     expect(formatCoinPillValue(99999)).toBe('99,999');
     expect(formatCoinPillValue(125000)).toBe('125K');
     expect(formatCoinPillValue(1250000)).toBe('1.25M');
     expect(formatCoinPillValue(12500, 10000)).toBe('12.5K');
+    expect(formatCoinPillValue(125_400_000)).toBe('125.4M');
+    expect(formatCoinPillValue(1_250_000_000)).toBe('1.25B');
+    expect(formatCoinPillValue(9_999_999_999_999)).toBe('999B+');
+  });
+
+  it('preserves loading/unavailable em-dash states and reserves stable digit width during count-up', async () => {
+    const step = mockFrames();
+    usePlanetRewardsStore.setState({
+      balance: 0,
+      mode: 'remote',
+      spaceId: 'space-a',
+      userId: 'user-a',
+      status: 'loading',
+      hasBalance: false,
+      balanceError: false,
+    });
+
+    const view = await mount(createElement(EspressoHud));
+    try {
+      const pill = coinPill()!;
+      const valueEl = pill.querySelector<HTMLElement>('.lp-coin-value')!;
+      expect(valueEl.textContent).toBe('—');
+      expect(pill.getAttribute('aria-label')).toBe('Planet rewards, loading Sunlit Coins');
+
+      await act(async () => {
+        usePlanetRewardsStore.setState({ balanceError: true, status: 'ready' });
+      });
+      expect(valueEl.textContent).toBe('—');
+      expect(pill.getAttribute('aria-label')).toBe(
+        'Planet rewards, Sunlit Coin balance unavailable',
+      );
+
+      // Hydrate at 95, then earn +30 crossing 2 -> 3 digits: inlineSize reserves 3ch immediately.
+      await act(async () => {
+        usePlanetRewardsStore.setState({
+          balance: 95,
+          hasBalance: true,
+          balanceError: false,
+          status: 'ready',
+        });
+      });
+      expect(valueEl.textContent).toBe('95');
+      expect(valueEl.style.inlineSize).toBe('calc(2ch + 4px)');
+
+      await act(async () => {
+        usePlanetRewardsStore.setState({ balance: 125 });
+      });
+      expect(valueEl.style.inlineSize).toBe('calc(3ch + 4px)');
+
+      await step(0);
+      expect(valueEl.style.inlineSize).toBe('calc(3ch + 4px)');
+      await step(210);
+      expect(valueEl.style.inlineSize).toBe('calc(3ch + 4px)');
+      await step(250);
+      expect(valueEl.textContent).toBe('125');
+      expect(valueEl.style.inlineSize).toBe('calc(3ch + 4px)');
+
+      // Decreases and scope switches snap immediately.
+      await act(async () => {
+        usePlanetRewardsStore.setState({ balance: 40 });
+      });
+      expect(valueEl.textContent).toBe('40');
+
+      await act(async () => {
+        usePlanetRewardsStore.setState({
+          spaceId: 'space-b',
+          userId: 'user-b',
+          balance: 99999,
+          hasBalance: true,
+        });
+      });
+      expect(valueEl.textContent).toBe('99,999');
+      expect(pill.getAttribute('aria-label')).toBe('Planet rewards, 99,999 Sunlit Coins');
+    } finally {
+      await view.unmount();
+    }
   });
 
   it('toggles the rewards popover from the coin pill and displays balance and check-in status', async () => {
@@ -290,6 +508,100 @@ describe('top-left Sunlit Coin HUD', () => {
     );
     try {
       expect(document.querySelector('[aria-label^="Shared Planet Balance"]')).toBeNull();
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it('plays reward.coinCling exclusively when opening rewards, never on close, rerender, or awards', async () => {
+    const playSpy = vi.spyOn(audioEngine, 'play').mockReturnValue(null);
+    const clingCalls = () => playSpy.mock.calls.filter(([id]) => id === 'reward.coinCling');
+
+    const view = await mount(createElement(EspressoHud));
+    try {
+      expect(clingCalls()).toHaveLength(0);
+
+      // Opening via tap plays one cling and wires aria-controls to the mounted panel.
+      await click(coinPill());
+      const popover = rewardsPopover();
+      expect(popover).not.toBeNull();
+      expect(coinPill()!.getAttribute('aria-controls')).toBe(popover!.id);
+      expect(clingCalls()).toHaveLength(1);
+
+      // Balance refreshes and fresh award toasts while open must not replay cling.
+      await act(async () => {
+        usePlanetRewardsStore.setState({
+          balance: 50,
+          toast: {
+            id: 1,
+            message: '+25 Sunlit Coins',
+            amount: 25,
+            balance: 50,
+            date: '2026-03-10',
+          },
+        });
+      });
+      expect(clingCalls()).toHaveLength(1);
+
+      // Second tap closes rewards silently.
+      await click(coinPill());
+      expect(rewardsPopover()).toBeNull();
+      expect(coinPill()!.getAttribute('aria-controls')).toBeNull();
+      expect(clingCalls()).toHaveLength(1);
+
+      // Balance update and award arrival while closed must not play cling.
+      await act(async () => {
+        usePlanetRewardsStore.setState({
+          balance: 75,
+          toast: {
+            id: 2,
+            message: '+25 Sunlit Coins',
+            amount: 25,
+            balance: 75,
+            date: '2026-03-11',
+          },
+        });
+      });
+      expect(clingCalls()).toHaveLength(1);
+
+      // Reopening plays one new cling.
+      await click(coinPill());
+      expect(rewardsPopover()).not.toBeNull();
+      expect(clingCalls()).toHaveLength(2);
+
+      // Switching from hub switcher to rewards counts as an open and plays one cling.
+      const hubBtn = document.querySelector<HTMLButtonElement>('[aria-label^="Switch world hub:"]')!;
+      await click(hubBtn);
+      expect(useWorldStore.getState().activeSheet).toBe('hub-switcher');
+      expect(clingCalls()).toHaveLength(2);
+
+      await click(coinPill());
+      expect(useWorldStore.getState().activeSheet).toBe('rewards');
+      expect(clingCalls()).toHaveLength(3);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it.each([
+    ['Escape', () => press('Escape')],
+    ['backdrop', () => click(byLabel('Close rewards popover'))],
+    ['close button', () => click(byLabel('Close planet rewards'))],
+    ['Check-in CTA', () => click(button('Check in'))],
+    ['Wardrobe switch', () => click(byLabel('Open wardrobe'))],
+  ])('does not play reward.coinCling when dismissing rewards via %s', async (_method, dismiss) => {
+    const playSpy = vi.spyOn(audioEngine, 'play').mockReturnValue(null);
+    const clingCalls = () => playSpy.mock.calls.filter(([id]) => id === 'reward.coinCling');
+
+    const view = await mount(createElement(EspressoHud));
+    try {
+      await click(coinPill());
+      expect(rewardsPopover()).not.toBeNull();
+      expect(clingCalls()).toHaveLength(1);
+
+      await dismiss();
+      expect(rewardsPopover()).toBeNull();
+      expect(clingCalls()).toHaveLength(1);
     } finally {
       await view.unmount();
     }

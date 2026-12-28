@@ -29,7 +29,7 @@ import {
   type PlayingSound,
   type SoundId,
 } from '../index';
-import { renderSound } from '../synthSfx';
+import { renderSound, SOUND_DEFINITIONS } from '../synthSfx';
 import {
   installMockAudioContext,
   MockAudioContext,
@@ -1136,5 +1136,156 @@ describe('LIT-92 iOS standalone PWA audio unlock', () => {
     } finally {
       await view.unmount();
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 13. LIT-99: Procedural metallic coin cling (reward.coinCling)
+// ---------------------------------------------------------------------------
+
+describe('LIT-99 reward.coinCling registration, recipe, and mixer routing', () => {
+  it('registers reward.coinCling on the SFX bus with priority 1', () => {
+    expect(SOUND_IDS).toContain('reward.coinCling');
+    expect(SOUND_DEFINITIONS['reward.coinCling']).toMatchObject({
+      bus: 'sfx',
+      priority: 1,
+    });
+  });
+
+  it('builds 3 simultaneous sine partials + 1 high-passed white-noise strike through a 6.2kHz low-pass (~240ms)', () => {
+    const ctx = new MockAudioContext({ initialState: 'running' });
+    ctx.currentTime = 1.25;
+    const startAt = ctx.currentTime + 0.005;
+
+    const voice = renderSound(
+      ctx as unknown as BaseAudioContext,
+      ctx.destination as unknown as AudioNode,
+      'reward.coinCling',
+      startAt,
+      {},
+      () => 0.5,
+    );
+
+    // 3 sine partials and 1 noise strike.
+    expect(ctx.oscillators).toHaveLength(3);
+    expect(ctx.bufferSources).toHaveLength(1);
+    for (const osc of ctx.oscillators) {
+      expect(osc.type).toBe('sine');
+    }
+
+    const freqs = ctx.oscillators.map((osc) => osc.frequency.value).sort((a, b) => a - b);
+    expect(freqs[0]).toBeCloseTo(2637, 1);
+    expect(freqs[1]).toBeCloseTo(3951, 1);
+    expect(freqs[2]).toBeCloseTo(5291, 1);
+
+    // Shared 6,200 Hz low-pass + 4,800 Hz high-pass strike filter.
+    const highpass = ctx.filters.find((f) => f.type === 'highpass');
+    const lowpass = ctx.filters.find((f) => f.type === 'lowpass');
+    expect(highpass).toBeDefined();
+    expect(lowpass).toBeDefined();
+    expect(highpass!.frequency.value).toBeCloseTo(4800, 1);
+    expect(lowpass!.frequency.value).toBeCloseTo(6200, 1);
+
+    // All sources start simultaneously and stop within ~180–260 ms.
+    const sources = ctx.allSources();
+    expect(sources).toHaveLength(4);
+    for (const src of sources) {
+      expect(src.startTime).toBeCloseTo(startAt, 6);
+      expect(src.stopTime).not.toBeNull();
+      expect(src.stopTime!).toBeGreaterThan(startAt);
+    }
+    const maxDuration = Math.max(...sources.map((src) => src.stopTime! - startAt));
+    expect(maxDuration).toBeGreaterThanOrEqual(0.18);
+    expect(maxDuration).toBeLessThanOrEqual(0.26);
+
+    // Finite positive exponential peaks match the cozy tactile recipe.
+    const peaks = ctx.gains
+      .flatMap((g) => g.gain.events)
+      .flatMap((e) =>
+        e.type === 'exponentialRampToValueAtTime' && e.value > 0.001 ? [e.value] : [],
+      )
+      .sort((a, b) => a - b);
+    expect(peaks).toHaveLength(4);
+    expect(peaks[0]).toBeCloseTo(0.007, 4);
+    expect(peaks[1]).toBeCloseTo(0.018, 4);
+    expect(peaks[2]).toBeCloseTo(0.022, 4);
+    expect(peaks[3]).toBeCloseTo(0.07, 4);
+
+    // Disposes completely after 300ms.
+    ctx.advanceTime(0.3);
+    expect(voice.ended).toBe(true);
+    for (const node of [...ctx.gains, ...ctx.oscillators, ...ctx.bufferSources, ...ctx.filters]) {
+      expect(node.disconnected).toBe(true);
+    }
+  });
+
+  it('routes reward.coinCling through the SFX bus and respects mute, master, sfx, ui, and visibility', async () => {
+    const { mock, engine: eng } = setupAudio();
+    await eng.unlock();
+    const ctx = mock.latest();
+
+    // Normal master + SFX plays one voice.
+    const playing = eng.play('reward.coinCling');
+    expect(playing).not.toBeNull();
+    expect(eng.activeVoiceCount).toBe(1);
+    ctx.advanceTime(0.3);
+    expect(eng.activeVoiceCount).toBe(0);
+
+    // Muted suppresses playback.
+    eng.setPrefs({ muted: true });
+    expect(eng.play('reward.coinCling')).toBeNull();
+    expect(eng.activeVoiceCount).toBe(0);
+    eng.setPrefs({ muted: false });
+
+    // Master 0 suppresses playback.
+    eng.setPrefs({ master: 0 });
+    expect(eng.play('reward.coinCling')).toBeNull();
+    eng.setPrefs({ master: 0.8 });
+
+    // SFX 0 suppresses playback.
+    eng.setPrefs({ sfx: 0 });
+    expect(eng.play('reward.coinCling')).toBeNull();
+    eng.setPrefs({ sfx: 0.85 });
+
+    // UI 0 still allows SFX coin cling to play.
+    eng.setPrefs({ ui: 0 });
+    const withZeroUi = eng.play('reward.coinCling');
+    expect(withZeroUi).not.toBeNull();
+    expect(eng.activeVoiceCount).toBe(1);
+    ctx.advanceTime(0.3);
+    expect(eng.activeVoiceCount).toBe(0);
+
+    // Hidden document suppresses playback.
+    setVisibility('hidden');
+    expect(eng.play('reward.coinCling')).toBeNull();
+    expect(eng.activeVoiceCount).toBe(0);
+  });
+
+  it('plays reward.coinCling once after a short resume when triggered while suspended', async () => {
+    const { mock, engine: eng } = setupAudio();
+    await eng.unlock();
+    const ctx = mock.latest();
+    ctx.simulateStateChange('suspended');
+
+    let release: (() => void) | null = null;
+    ctx.setResumeBehavior(
+      (c) =>
+        new Promise<void>((resolve) => {
+          release = () => {
+            c.simulateStateChange('running');
+            resolve();
+          };
+        }),
+    );
+    const oscBefore = ctx.oscillators.length;
+
+    expect(eng.play('reward.coinCling')).toBeNull();
+    expect(ctx.oscillators.length).toBe(oscBefore);
+
+    release!();
+    await flushMicrotasks();
+    expect(ctx.state).toBe('running');
+    expect(ctx.oscillators.length).toBe(oscBefore + 3);
+    expect(eng.activeVoiceCount).toBe(1);
   });
 });
