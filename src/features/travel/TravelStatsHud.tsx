@@ -437,7 +437,7 @@ export function TravelStatsHud({
                 disabled={
                   period.kind === 'year' && activeYearIndex >= availableYears.length - 1
                 }
-                className="flex h-9 w-8 items-center justify-center rounded-full text-[var(--travel-muted)] hover:bg-white/10 hover:text-[var(--travel-ink)] disabled:opacity-35"
+                className="flex h-11 w-11 items-center justify-center rounded-full text-[var(--travel-muted)] hover:bg-white/10 hover:text-[var(--travel-ink)] disabled:opacity-35"
               >
                 ‹
               </button>
@@ -466,7 +466,7 @@ export function TravelStatsHud({
                 aria-label="Next year"
                 onClick={() => stepYear('newer')}
                 disabled={period.kind === 'year' && activeYearIndex <= 0}
-                className="flex h-9 w-8 items-center justify-center rounded-full text-[var(--travel-muted)] hover:bg-white/10 hover:text-[var(--travel-ink)] disabled:opacity-35"
+                className="flex h-11 w-11 items-center justify-center rounded-full text-[var(--travel-muted)] hover:bg-white/10 hover:text-[var(--travel-ink)] disabled:opacity-35"
               >
                 ›
               </button>
