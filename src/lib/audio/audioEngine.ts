@@ -3,8 +3,12 @@
  *
  * - Never builds an AudioContext at import time or during SSR; only inside a user
  *   gesture or an explicit `unlock()` call.
- * - iOS Safari / standalone PWA first-gesture unlock (pointerdown, touchstart, keydown)
- *   with a 1-sample silent buffer kick and a coalesced, never-rejecting resume.
+ * - iOS Safari / standalone PWA first-gesture unlock (touchend, click, pointerdown, keydown;
+ *   WebKit only grants user activation on touchend/click) with a 1-sample silent buffer kick,
+ *   a coalesced, never-rejecting resume, the iOS 17+ audioSession playback hint and a silent
+ *   inline <audio> kick so the hardware mute switch does not silence Web Audio.
+ * - A gesture-triggered play() while the context is not running unlocks synchronously and
+ *   plays once resume settles (within a short staleness window) instead of being dropped.
  * - Suspends when the page is hidden, resumes when it comes back, and recovers from
  *   WebKit's non-standard `'interrupted'` state.
  * - Mixer: ambience / sfx / ui → duck → master → soft limiter → destination.
@@ -21,7 +25,7 @@ import type {
 } from './types';
 
 export const MAX_CONCURRENT_VOICES = 16;
-export const UNLOCK_EVENTS = ['pointerdown', 'touchstart', 'keydown'] as const;
+export const UNLOCK_EVENTS = ['touchend', 'click', 'pointerdown', 'touchstart', 'keydown'] as const;
 export const LIMITER_SETTINGS = Object.freeze({ threshold: -3, knee: 6, ratio: 6, attack: 0.003, release: 0.12 });
 
 /** Default de-click ramp (setTargetAtTime time constant = seconds / 3). */
@@ -32,6 +36,11 @@ const SUSPEND_DELAY_MS = 30;
 /** A resume that has been pending this long (e.g. no user activation) is retried on the next gesture. */
 const RESUME_STALE_MS = 1500;
 const START_LOOKAHEAD = 0.005;
+/** A play() deferred until resume settles is dropped if the resume took longer than this. */
+const DEFERRED_PLAY_MAX_MS = 500;
+/** 1-sample silent PCM WAV; played through an inline <audio> to select iOS's playback route. */
+export const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 const MAX_DELAY_SECONDS = 4;
 
 const CAPTURE_PASSIVE: AddEventListenerOptions = { capture: true, passive: true };
@@ -121,6 +130,7 @@ export class AudioEngine {
   private voiceSeq = 0;
   private readonly duckLevels = new Map<string, number>();
   private listenerState: { position: WorldPosition; zoom: number } | null = null;
+  private silentMedia: HTMLAudioElement | null = null;
   private readonly random: () => number;
 
   /** Per-pet 3-stage death audio. Feed it `onDeathStagesChange` snapshots via `sync()`. */
@@ -219,7 +229,9 @@ export class AudioEngine {
   unlock(): Promise<boolean> {
     const ctx = this.ensureContext();
     if (!ctx) return Promise.resolve(false);
+    this.applyPlaybackAudioSession();
     this.kickSilentBuffer(ctx);
+    this.kickSilentMediaElement();
     if (stateOf(ctx) === 'running') {
       this.onRunning();
       return Promise.resolve(true);
@@ -230,7 +242,11 @@ export class AudioEngine {
   private readonly handleGesture = (): void => {
     const ctx = this.ensureContext();
     if (!ctx) return;
+    // Everything below runs synchronously inside the gesture: iOS only honours
+    // resume()/start()/play() while the user activation is still on the stack.
+    this.applyPlaybackAudioSession();
     this.kickSilentBuffer(ctx);
+    this.kickSilentMediaElement();
     if (stateOf(ctx) === 'running') this.onRunning();
     else void this.safeResume(true);
   };
@@ -307,6 +323,8 @@ export class AudioEngine {
       if (this.suspendedByVisibility || this.needsRecovery) this.onRunning();
       return;
     }
+    // iOS cannot resume an interrupted context without a fresh gesture: be ready for the next tap.
+    this.armGesture();
     if (this.suspendedByVisibility || state === 'suspended' || state === 'interrupted' || this.needsRecovery) {
       void this.safeResume(false);
     }
@@ -318,10 +336,8 @@ export class AudioEngine {
     const state = stateOf(ctx);
     if (state === 'running') {
       this.onRunning();
-    } else if (state === 'interrupted') {
-      this.needsRecovery = true;
-      this.armGesture();
-    } else if (state === 'suspended' && !this.suspendedByVisibility) {
+    } else if (state !== 'closed') {
+      if (state === 'interrupted') this.needsRecovery = true;
       this.armGesture();
     }
   };
@@ -392,6 +408,43 @@ export class AudioEngine {
       source.start(0);
     } catch {
       // Some engines refuse before resume; the resume below still unlocks.
+    }
+  }
+
+  /** iOS 17+: route Web Audio through the playback session so the ringer/silent switch is ignored. */
+  private applyPlaybackAudioSession(): void {
+    try {
+      if (typeof navigator === 'undefined' || !('audioSession' in navigator)) return;
+      const session = (navigator as Navigator & { audioSession?: { type?: string } }).audioSession;
+      if (session && session.type !== 'playback') session.type = 'playback';
+    } catch {
+      // Unsupported or read-only; the silent <audio> kick below is the fallback.
+    }
+  }
+
+  /**
+   * Plays a 1-sample silent WAV through a hidden inline <audio>. On iOS standalone PWAs this
+   * moves the page onto the media playback route, which is audible even with the mute switch on.
+   */
+  private kickSilentMediaElement(): void {
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') return;
+    try {
+      let media = this.silentMedia;
+      if (!media) {
+        media = document.createElement('audio');
+        media.setAttribute('playsinline', '');
+        media.setAttribute('webkit-playsinline', '');
+        media.setAttribute('aria-hidden', 'true');
+        (media as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
+        media.preload = 'auto';
+        media.src = SILENT_WAV_DATA_URI;
+        media.style.display = 'none';
+        this.silentMedia = media;
+      }
+      const result = media.play() as Promise<void> | undefined;
+      if (result && typeof result.catch === 'function') result.catch(noop);
+    } catch {
+      // Non-browser / test environments without media playback.
     }
   }
 
@@ -514,10 +567,44 @@ export class AudioEngine {
     this.listenerState = position ? { position: { ...position }, zoom } : null;
   }
 
-  /** Plays a one-shot. Returns null (and allocates nothing) when audio is not running. */
+  /**
+   * Plays a one-shot. Returns null when audio is muted, hidden or unsupported. When the context
+   * is missing or not running, unlocks synchronously (so a tap-triggered call counts as the
+   * gesture) and plays once the resume settles shortly afterwards.
+   */
   play(id: SoundId, options: SoundOptions = {}): PlayingSound | null {
+    if (!this.ensureRunningForPlay(() => this.playNow(id, options, null))) return null;
+    return this.playNow(id, options, null);
+  }
+
+  private playNow(id: SoundId, options: SoundOptions, spatial: SpatialResult | null): PlayingSound | null {
     const target = this.prepare(id, options);
-    return target ? this.startVoice(id, target.bus, options, null) : null;
+    return target ? this.startVoice(id, target.bus, options, spatial) : null;
+  }
+
+  /**
+   * Returns true when playback can start now. Otherwise kicks a synchronous unlock and replays
+   * the sound via replay() once the context is running within the staleness window.
+   */
+  private ensureRunningForPlay(replay: () => void): boolean {
+    if (this.mode === 'unsupported' || typeof window === 'undefined') return false;
+    if (this.ctx && stateOf(this.ctx) === 'running') return true;
+    const requestedAt = Date.now();
+    const pending = this.unlock();
+    if (this.ctx && stateOf(this.ctx) === 'running') return true;
+    if (!this.ctx || this.isHidden()) return false;
+    if (computeBusTargets(this.getPrefs()).master <= 0) return false;
+    void pending.then((running) => {
+      if (!running || Date.now() - requestedAt > DEFERRED_PLAY_MAX_MS) return;
+      if (!this.ctx || stateOf(this.ctx) !== 'running' || this.isHidden()) return;
+      if (computeBusTargets(this.getPrefs()).master <= 0) return;
+      try {
+        replay();
+      } catch {
+        // Never let a deferred replay surface as an error.
+      }
+    }, noop);
+    return false;
   }
 
   /** Plays a one-shot at a world position, attenuated and panned from the listener. */
@@ -534,8 +621,8 @@ export class AudioEngine {
       spatialEnabled: this.getPrefs().spatialEnabled,
     });
     if (!spatial.audible) return null;
-    const target = this.prepare(id, options);
-    return target ? this.startVoice(id, target.bus, options, spatial) : null;
+    if (!this.ensureRunningForPlay(() => this.playNow(id, options, spatial))) return null;
+    return this.playNow(id, options, spatial);
   }
 
   private prepare(id: SoundId, options: SoundOptions): { bus: GainNode } | null {
@@ -654,6 +741,7 @@ export class AudioEngine {
     this.resumeStartedAt = 0;
     this.suspendedByVisibility = false;
     this.needsRecovery = false;
+    this.silentMedia = null;
     this.duckLevels.clear();
     this.listenerState = null;
     this.mode = 'idle';

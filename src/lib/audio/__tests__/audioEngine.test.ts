@@ -118,8 +118,7 @@ describe('lazy AudioContext initialization', () => {
       expect(mod.audioEngine.getMode()).toBe('idle');
       expect(mod.audioEngine.getContextState()).toBe('none');
 
-      // Calling play() or installUnlockListeners() before any gesture stays lazy.
-      expect(mod.audioEngine.play('ui.inspectorTap')).toBeNull();
+      // installUnlockListeners() before any gesture stays lazy.
       mod.audioEngine.installUnlockListeners();
       expect(spy.instances).toHaveLength(0);
       mod.audioEngine.dispose();
@@ -366,10 +365,13 @@ describe("Safari 'interrupted' recovery", () => {
       expect(eng.isRecoveryPending()).toBe(true);
       expect(eng.isGestureArmed()).toBe(true);
 
-      const sourcesBefore = ctx.allSources().length;
+      // play() now attempts a gesture-style unlock (silent 1-sample kick allowed); no voice may start.
+      const voicesBefore = ctx.oscillators.length;
       expect(() => eng.play('ui.inspectorTap')).not.toThrow();
       expect(eng.play('ui.chatSend')).toBeNull();
-      expect(ctx.allSources().length).toBe(sourcesBefore);
+      await flushMicrotasks();
+      expect(ctx.oscillators.length).toBe(voicesBefore);
+      expect(eng.activeVoiceCount).toBe(0);
       await flushMicrotasks();
       expect(eng.isRecoveryPending()).toBe(true);
 
@@ -957,6 +959,180 @@ describe('Settings Sound section and Check-In reward hook', () => {
       await click(button('Radiant'));
       await click(button('Update check-in'));
       expect(playSpy).not.toHaveBeenCalledWith('reward.coinCascade', expect.anything());
+    } finally {
+      await view.unmount();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 12. LIT-92: iOS standalone PWA unlock reliability
+// ---------------------------------------------------------------------------
+
+describe('LIT-92 iOS standalone PWA audio unlock', () => {
+  const nav = navigator as Navigator & { audioSession?: { type: string } };
+
+  afterEach(() => {
+    try {
+      delete nav.audioSession;
+    } catch {
+      // Ignore.
+    }
+  });
+
+  it.each(['touchend', 'click'] as const)(
+    'unlocks the AudioContext synchronously on %s',
+    (eventType) => {
+      const { mock, engine: eng } = setupAudio();
+      eng.installUnlockListeners();
+      expect(UNLOCK_EVENTS).toContain(eventType);
+
+      window.dispatchEvent(new Event(eventType, { bubbles: true }));
+
+      // No await: the context must be created and resume() called inside the gesture callback.
+      expect(mock.instances).toHaveLength(1);
+      const ctx = mock.latest();
+      expect(ctx.resumeCalls).toBe(1);
+      expect(ctx.state).toBe('running');
+      const silentBuffer = ctx.buffers.find((buf) => buf.length === 1);
+      expect(ctx.bufferSources.some((src) => src.buffer === silentBuffer && src.startTime === 0)).toBe(true);
+    },
+  );
+
+  it("sets navigator.audioSession.type to 'playback' when supported", async () => {
+    const session = { type: 'ambient' };
+    Object.defineProperty(nav, 'audioSession', { configurable: true, writable: true, value: session });
+    const { engine: eng } = setupAudio();
+    eng.installUnlockListeners();
+    window.dispatchEvent(new Event('touchend', { bubbles: true }));
+    await flushMicrotasks();
+    expect(session.type).toBe('playback');
+  });
+
+  it('plays a hidden inline silent <audio> element on the first gesture without errors', async () => {
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve());
+    const { engine: eng } = setupAudio();
+    eng.installUnlockListeners();
+    window.dispatchEvent(new Event('touchend', { bubbles: true }));
+    await flushMicrotasks();
+    expect(playSpy).toHaveBeenCalled();
+    const media = playSpy.mock.instances[0] as HTMLAudioElement;
+    expect(media.getAttribute('playsinline')).not.toBeNull();
+    expect(media.src.startsWith('data:audio/wav;base64,')).toBe(true);
+  });
+
+  it('does not throw when media playback is unavailable', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => {
+      throw new Error('Not implemented');
+    });
+    const { engine: eng } = setupAudio();
+    await expect(eng.unlock()).resolves.toBe(true);
+  });
+
+  it('calls resume() and plays once resolved when play() is called while suspended', async () => {
+    const { mock, engine: eng } = setupAudio();
+    await eng.unlock();
+    const ctx = mock.latest();
+    ctx.simulateStateChange('suspended');
+
+    let release: (() => void) | null = null;
+    ctx.setResumeBehavior(
+      (c) =>
+        new Promise<void>((resolve) => {
+          release = () => {
+            c.simulateStateChange('running');
+            resolve();
+          };
+        }),
+    );
+    const resumeBefore = ctx.resumeCalls;
+    const oscBefore = ctx.oscillators.length;
+
+    expect(eng.play('reward.coinCascade', { coins: 8 })).toBeNull();
+    expect(ctx.resumeCalls).toBe(resumeBefore + 1);
+    expect(ctx.oscillators.length).toBe(oscBefore);
+
+    release!();
+    await flushMicrotasks();
+    expect(ctx.state).toBe('running');
+    expect(ctx.oscillators.length).toBeGreaterThan(oscBefore);
+    expect(eng.activeVoiceCount).toBeGreaterThan(0);
+  });
+
+  it('creates and unlocks the context when play() is called from a tap before any gesture unlock', async () => {
+    const { mock, engine: eng } = setupAudio();
+    eng.installUnlockListeners();
+    expect(mock.instances).toHaveLength(0);
+    expect(eng.play('ui.chatSend')).not.toBeNull();
+    expect(mock.instances).toHaveLength(1);
+    expect(mock.latest().state).toBe('running');
+  });
+
+  it('drops a deferred play() whose resume settles after the staleness window', async () => {
+    vi.useFakeTimers();
+    const { mock, engine: eng } = setupAudio();
+    await eng.unlock();
+    const ctx = mock.latest();
+    ctx.simulateStateChange('suspended');
+    let release: (() => void) | null = null;
+    ctx.setResumeBehavior(
+      (c) =>
+        new Promise<void>((resolve) => {
+          release = () => {
+            c.simulateStateChange('running');
+            resolve();
+          };
+        }),
+    );
+    const oscBefore = ctx.oscillators.length;
+    eng.play('ui.inspectorTap');
+    await vi.advanceTimersByTimeAsync(800);
+    release!();
+    await flushMicrotasks();
+    expect(ctx.oscillators.length).toBe(oscBefore);
+  });
+
+  it.each(['touchend', 'click'] as const)(
+    "re-attaches gesture unlock listeners after 'interrupted' and recovers on the next %s",
+    async (eventType) => {
+      const { mock, engine: eng } = setupAudio();
+      await eng.unlock();
+      const ctx = mock.latest();
+      expect(eng.isGestureArmed()).toBe(false);
+
+      ctx.setResumeBehavior(() => Promise.reject(new DOMException('Interrupted', 'InvalidStateError')));
+      ctx.simulateStateChange('interrupted');
+      expect(eng.isGestureArmed()).toBe(true);
+
+      // Coming back to the foreground cannot resume without a gesture; listeners stay armed.
+      window.dispatchEvent(new Event('pageshow'));
+      await flushMicrotasks();
+      expect(eng.isGestureArmed()).toBe(true);
+
+      ctx.setResumeBehavior((c) => {
+        c.simulateStateChange('running');
+      });
+      window.dispatchEvent(new Event(eventType, { bubbles: true }));
+      expect(ctx.state).toBe('running');
+      await flushMicrotasks();
+      expect(eng.isRecoveryPending()).toBe(false);
+      expect(eng.isGestureArmed()).toBe(false);
+      expect(eng.play('ui.inspectorTap')).not.toBeNull();
+    },
+  );
+
+  it('renders a "Test sound" button in the Settings Sound section that unlocks and plays a chime', async () => {
+    installedMock = installMockAudioContext();
+    const unlockSpy = vi.spyOn(audioEngine, 'unlock');
+    const playSpy = vi.spyOn(audioEngine, 'play');
+    const view = await mount(createElement(SettingsSheet, { onClose: () => {} }));
+    try {
+      const testButton = button('Test sound');
+      expect(testButton).not.toBeNull();
+      playSpy.mockClear();
+      await click(testButton);
+      expect(unlockSpy).toHaveBeenCalled();
+      expect(playSpy).toHaveBeenCalledWith('reward.coinCascade', { coins: 8 });
     } finally {
       await view.unmount();
     }
