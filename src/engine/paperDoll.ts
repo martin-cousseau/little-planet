@@ -1,3 +1,4 @@
+import { PET_DEFAULT_PALETTES } from './petSprites';
 import type { CharacterAction, Direction8, OutfitConfig, PetEntity } from './types';
 
 export const CELL_SIZE = 64;
@@ -365,52 +366,340 @@ export function drawProceduralStudio64(
   }
 }
 
-const furColors = { cat: '#b7a1ab', dog: '#bd805e', fox: '#df7140', bunny: '#f5e1d1', shiba: '#e5a159' };
+function resolvePetColors(pet: PetEntity) {
+  const defaults = PET_DEFAULT_PALETTES[pet.species];
+  return {
+    fur: pet.palette?.fur || defaults.fur,
+    shade: pet.palette?.shade || defaults.shade,
+    bib: pet.palette?.bib || defaults.bib,
+    accent: pet.palette?.accent || defaults.accent,
+  };
+}
 
+/**
+ * Draws crisp, integer-snapped Canvas2D procedural pixel art for all 6 pet species
+ * aligned to the `quad_pet_64` 64x64 cell grid with foot baseline at `(x, y)` (default `(32, 58)`).
+ * Supports 4-direction silhouettes (including clean back views), coat palettes, and
+ * species-specific routine micro-animations (nap, groom, greet/loved, twitch, dart, flutter).
+ */
 export function drawProceduralPet(
   ctx: PixelContext, x: number, y: number, size: number, pet: PetEntity,
   anim: { walkFrameIndex: number; breathOffsetPx: number; isBlinking: boolean },
 ) {
   const { rect, shape, eye } = pixelBrush(ctx, x, y, size);
   const { species, facing } = pet;
-  const fur = pet.palette.fur ?? furColors[species];
-  const bib = pet.palette.bib ?? '#fff2d6';
+  const { fur, shade, bib, accent } = resolvePetColors(pet);
+  const routine = pet.routineState ?? (pet.action === 'sleep' ? 'nap' : pet.action === 'walk' ? 'walk' : 'idle');
+  const subPhase = ((pet.subAnimPhase ?? 0) % 1 + 1) % 1;
+  const back = facing.includes('N');
   const side = facing.includes('W') ? -1 : facing.includes('E') ? 1 : 0;
-  const head = side * 6;
-  const top = -27 + anim.breathOffsetPx;
-  const tail = side > 0 ? -16 : 10;
-  const step = anim.walkFrameIndex % 2;
-  if (species === 'bunny') shape(tail, -12, 7, 7, bib, 3);
-  else {
-    shape(tail, -18 + step, species === 'fox' ? 9 : 6, 14, fur, 3);
-    shape(tail - 1, -20 + step, 8, 7, species === 'cat' ? fur : bib, 3);
+  const isNap = routine === 'nap' || pet.action === 'sleep' || routine === 'dying';
+  const isGreet = routine === 'greet' || routine === 'loved';
+  const breath = Math.round(anim.breathOffsetPx);
+
+  const drawHappyOrNormalEye = (ex: number, ey: number) => {
+    if (anim.isBlinking || isNap) {
+      eye(ex, ey, true);
+      return;
+    }
+    if (isGreet) {
+      // Cheerful curved squint (^ ^)
+      rect(ex, ey + 1, 2, 1, OUTLINE);
+      rect(ex - 1, ey + 2, 1, 1, OUTLINE);
+      rect(ex + 2, ey + 2, 1, 1, OUTLINE);
+      return;
+    }
+    eye(ex, ey, false);
+  };
+
+  if (species === 'owl') {
+    const isFlutter = routine === 'flutter';
+    const isHop = routine === 'hop' || routine === 'walk';
+    const wingUp = isFlutter && subPhase < 0.5;
+    const drop = isNap ? 4 : 0;
+    const bodyTop = -25 + drop + breath;
+    const headX = side * 2;
+    const headTop = -42 + drop + breath;
+    const step = isHop ? (anim.walkFrameIndex % 2) : 0;
+
+    // Spread flapping wings while fluttering between perches
+    if (isFlutter) {
+      const wingY = wingUp ? -35 + breath : -22 + breath;
+      const wingH = wingUp ? 14 : 13;
+      for (const dir of [-1, 1]) {
+        const wx = dir < 0 ? -29 : 11;
+        shape(wx, wingY, 18, wingH, shade, 3);
+        rect(wx + (dir < 0 ? 2 : 3), wingY + 2, 13, 4, fur);
+        rect(wx + (dir < 0 ? 3 : 4), wingY + 7, 11, 2, accent);
+      }
+    }
+
+    // Talons gripping perch or hopping on ground
+    if (!isNap) {
+      const talonY = isFlutter ? -6 : -5;
+      for (const dir of [-1, 1]) {
+        const lift = dir < 0 ? step : (isHop ? 1 - step : 0);
+        const tx = dir * 5 - 3;
+        shape(tx, talonY - lift, 6, 5, '#e2a24a', 1);
+      }
+    }
+
+    // Tail feathers peek behind when facing front; drawn over back when facing away
+    const drawOwlTail = () => {
+      shape(-6 - side * 2, -10 + drop + breath, 12, 7, shade, 2);
+      rect(-4 - side * 2, -8 + drop + breath, 8, 2, accent);
+    };
+    if (!back) drawOwlTail();
+
+    // Plump feathered torso
+    shape(-12, bodyTop, 24, isNap ? 18 : 21, fur, 5);
+    if (!isFlutter) {
+      // Neatly folded side wings
+      shape(-15, bodyTop + 3, 6, isNap ? 12 : 14, shade, 2);
+      shape(9, bodyTop + 3, 6, isNap ? 12 : 14, shade, 2);
+      rect(-13, bodyTop + 6, 2, 7, accent);
+      rect(11, bodyTop + 6, 2, 7, accent);
+    }
+
+    if (!back) {
+      // Speckled cream belly chest
+      rect(-7 + side, bodyTop + 4, 14, isNap ? 11 : 13, bib);
+      rect(-5 + side, bodyTop + 6, 3, 2, accent);
+      rect(2 + side, bodyTop + 6, 3, 2, accent);
+      rect(-2 + side, bodyTop + 10, 4, 2, accent);
+      if (!isNap) {
+        rect(-5 + side, bodyTop + 13, 3, 2, accent);
+        rect(2 + side, bodyTop + 13, 3, 2, accent);
+      }
+    } else {
+      // Back plumage chevrons + foreground tail
+      rect(-7, bodyTop + 5, 14, 3, shade);
+      rect(-6, bodyTop + 10, 12, 3, accent);
+      drawOwlTail();
+    }
+
+    // Ear tufts
+    for (const dir of [-1, 1]) {
+      shape(headX + dir * 9 - 3, headTop - 5, 6, 8, accent, 2);
+      rect(headX + dir * 9 - 1, headTop - 3, 2, 4, fur);
+    }
+
+    // Round owl head
+    shape(headX - 12, headTop, 24, 19, fur, 5);
+    if (back) {
+      rect(headX - 8, headTop + 4, 16, 4, shade);
+      rect(headX - 6, headTop + 10, 12, 3, accent);
+      return;
+    }
+
+    // Facial disc rings
+    const gaze = headX + side * 2;
+    rect(gaze - 9, headTop + 4, 7, 9, bib);
+    rect(gaze + 2, headTop + 4, 7, 9, bib);
+    drawHappyOrNormalEye(gaze - 6, headTop + 6);
+    drawHappyOrNormalEye(gaze + 4, headTop + 6);
+    // Amber beak
+    shape(gaze - 2, headTop + 10, 5, 6, '#e2a24a', 1);
+    rect(gaze - 1, headTop + 11, 3, 2, '#f8d27d');
+    return;
   }
-  shape(-12, -16, 24, 14, fur, 5);
-  for (const i of [-10, -5, 1, 6]) {
-    const rear = i === -10 || i === 6;
-    shape(i, -6 - (rear ? 1 : 0) - (i % 2 ? step : 0), 5, 6, rear ? fur : bib, 1);
+
+  // Quadruped species: cat, dog, shiba, fox, bunny
+  const isMoving =
+    routine === 'walk' ||
+    routine === 'prowl' ||
+    routine === 'trot' ||
+    routine === 'hop' ||
+    routine === 'dart' ||
+    pet.action === 'walk';
+  const isDart = routine === 'dart';
+  const isGroom = routine === 'groom';
+  const isTwitch = routine === 'twitch';
+
+  const phase = ((Math.floor(anim.walkFrameIndex) % 4) + 4) % 4;
+  const stride = isMoving ? ([0, 1, 0, -1][phase] ?? 0) : 0;
+  const wagFreq = isGreet ? 3 : 1;
+  const wag = Math.round(Math.sin(subPhase * Math.PI * 2 * wagFreq) * (isGreet ? 3 : 1.3));
+  const drop = isNap ? 6 : isDart ? 2 : 0;
+  const bodyW = isDart ? 30 : isNap ? 28 : species === 'bunny' ? 24 : 26;
+  const bodyH = isNap ? 14 : isDart ? 13 : 16;
+  const bodyLeft = -Math.round(bodyW / 2);
+  const bodyTop = -21 + drop + breath;
+  const headX = side * (isDart ? 9 : isNap ? 6 : 7);
+  const headTop = -36 + drop + (isDart ? 4 : 0) + breath;
+  const tailDir = side !== 0 ? -side : 1;
+
+  const drawTail = () => {
+    if (species === 'bunny') {
+      const tx = tailDir > 0 ? bodyLeft + bodyW - 4 : bodyLeft - 4;
+      shape(tx, bodyTop + 4, 8, 8, bib, 3);
+      return;
+    }
+    if (species === 'shiba') {
+      // Iconic curled cinnamon-roll tail perched high on rump
+      const tx = tailDir > 0 ? bodyLeft + bodyW - 7 : bodyLeft - 4;
+      const ty = bodyTop - 7 + (isGreet ? Math.min(0, wag) : 0);
+      shape(tx, ty, 11, 11, fur, 4);
+      rect(tx + 3, ty + 3, 5, 5, bib);
+      rect(tx + 5, ty + 5, 2, 2, fur);
+      return;
+    }
+    if (species === 'fox') {
+      // Lush brush tail with bright white tip; trails sleekly horizontally during dart
+      if (isDart) {
+        const tx = tailDir > 0 ? bodyLeft + bodyW - 3 : bodyLeft - 14;
+        shape(tx, bodyTop + 2, 17, 9, fur, 3);
+        rect(tailDir > 0 ? tx + 10 : tx + 2, bodyTop + 4, 5, 5, bib);
+      } else {
+        const tx = tailDir > 0 ? bodyLeft + bodyW - 6 : bodyLeft - 7;
+        const ty = bodyTop - 10 + Math.round(wag * 0.5);
+        shape(tx, ty, 13, 18, fur, 4);
+        rect(tx + 2, ty + 2, 9, 6, bib);
+      }
+      return;
+    }
+    if (species === 'dog') {
+      const tx = tailDir > 0 ? bodyLeft + bodyW - 5 : bodyLeft - 4;
+      const ty = bodyTop - 7 + wag;
+      shape(tx, ty, 9, 13, fur, 3);
+      rect(tx + 2, ty + 2, 5, 4, bib);
+      return;
+    }
+    // Cat: slender upright S-curve tail with gentle sway
+    const sway = Math.round(Math.sin(subPhase * Math.PI * 2) * 2);
+    const tx = tailDir > 0 ? bodyLeft + bodyW - 4 : bodyLeft - 3;
+    const ty = bodyTop - 12;
+    shape(tx, ty + 3, 7, 13, fur, 3);
+    shape(tx + sway, ty - 2, 7, 8, accent, 3);
+  };
+
+  const drawLegs = () => {
+    if (isNap) {
+      // Tucked paws visible slightly under curled loaf
+      shape(bodyLeft + 3, -5, 7, 5, bib, 2);
+      shape(bodyLeft + bodyW - 10, -5, 7, 5, bib, 2);
+      return;
+    }
+    const pawColor = species === 'fox' ? accent : bib;
+    const legSpecs = [
+      { lx: bodyLeft + 3, near: false, s: -stride },
+      { lx: bodyLeft + bodyW - 9, near: false, s: stride },
+      { lx: bodyLeft + 6, near: true, s: stride },
+      { lx: bodyLeft + bodyW - 12, near: true, s: -stride },
+    ];
+    for (const leg of legSpecs) {
+      const lift = leg.s > 0 ? 3 : 0;
+      const shiftX = side !== 0 ? leg.s * 2 : 0;
+      shape(leg.lx + shiftX, -8 - lift, 6, 8, leg.near ? fur : shade, 1);
+      rect(leg.lx + shiftX + 1, -3 - lift, 4, 2, leg.near ? pawColor : shade);
+    }
+  };
+
+  const drawEars = () => {
+    const isBunny = species === 'bunny';
+    const isDog = species === 'dog';
+    const isFox = species === 'fox';
+    const twitchOffset = isBunny && isTwitch && subPhase < 0.35 ? -2 : 0;
+
+    for (const dir of [-1, 1]) {
+      const ex = headX + dir * 8 - 3;
+      if (isBunny) {
+        const earLift = dir > 0 ? twitchOffset : 0;
+        shape(ex, headTop - 14 + earLift, 6, 17, fur, 2);
+        rect(ex + 2, headTop - 11 + earLift, 2, 10, '#ec9388');
+      } else if (isDog) {
+        // Floppy drop ears flanking cheeks
+        shape(ex + dir * 2, headTop + 1, 7, 14, accent, 3);
+        rect(ex + dir * 2 + 2, headTop + 4, 3, 8, shade);
+      } else {
+        const earH = isFox ? 12 : 10;
+        shape(ex, headTop - (earH - 4), 7, earH, fur, 2);
+        if (isFox) {
+          rect(ex + 1, headTop - (earH - 5), 5, 3, accent);
+        }
+        if (!back) {
+          rect(ex + 2, headTop - (earH - 7), 3, 4, species === 'shiba' ? bib : '#ec9388');
+        }
+      }
+    }
+  };
+
+  const drawBody = () => {
+    shape(bodyLeft, bodyTop, bodyW, bodyH, fur, 5);
+    // Subtle belly highlight / chest bib
+    if (!back) {
+      const bibW = Math.max(8, Math.round(bodyW * 0.42));
+      rect(headX - Math.round(bibW / 2), bodyTop + bodyH - 7, bibW, 5, bib);
+    }
+    if (species === 'cat') {
+      // Tabby saddle stripes
+      for (const dx of [-6, -1, 4]) {
+        rect(dx, bodyTop + 2, 2, 5, accent);
+      }
+    }
+    if (species === 'shiba' || species === 'fox') {
+      rect(bodyLeft + 3, bodyTop + bodyH - 4, bodyW - 6, 2, bib);
+    }
+  };
+
+  if (back) {
+    // Back view: legs -> back of head + ears -> torso -> foreground tail (no face!)
+    drawLegs();
+    drawEars();
+    shape(headX - 11, headTop, 22, 18, fur, 5);
+    if (species === 'cat') {
+      for (const dx of [-4, 0, 4]) rect(headX + dx, headTop + 3, 2, 4, accent);
+    }
+    drawBody();
+    drawTail();
+    return;
   }
-  for (const sign of [-1, 1]) {
-    const ear = head + sign * 7 - 3;
-    const long = species === 'bunny';
-    const drop = species === 'dog';
-    shape(ear, top + (long ? -12 : -5), 6, long ? 18 : 10, fur, 2);
-    rect(ear + 2, top + (long ? -9 : -3), 2, long ? 10 : 4, '#ec9388');
-    if (drop) shape(ear + sign * 4, top, 6, 13, fur, 3);
+
+  // Front / diagonal view: tail -> legs -> body -> ears -> head -> face -> groom paw
+  drawTail();
+  drawLegs();
+  drawBody();
+  drawEars();
+
+  shape(headX - 11, headTop, 22, 18, fur, 5);
+  const gaze = headX + side * 2;
+
+  // Muzzle & cheek markings
+  if (species === 'shiba' || species === 'fox') {
+    rect(gaze - 8, headTop + 10, 16, 6, bib);
+    rect(gaze - 5, headTop + 9, 10, 2, bib);
+  } else {
+    rect(gaze - 5, headTop + 11, 10, 5, bib);
+    rect(gaze - 3, headTop + 10, 6, 1, bib);
   }
-  shape(head - 11, top, 22, 18, fur, 5);
-  if (facing.includes('N')) return;
-  const gaze = head + side * 2;
-  rect(gaze - 5, top + 11, 10, 5, bib);
-  rect(gaze - 3, top + 10, 6, 1, bib);
+
   if (species === 'cat') {
-    for (const dx of [-3, 0, 3]) rect(head + dx, top + 1, 1, 3, '#40283766');
-    for (const dx of [-12, 8]) rect(head + dx, top + 12, 4, 1, OUTLINE);
+    for (const dx of [-3, 0, 3]) rect(headX + dx, headTop + 2, 1, 3, accent);
+    for (const dx of [-12, 8]) {
+      rect(headX + dx, headTop + 11, 4, 1, OUTLINE);
+      rect(headX + dx, headTop + 13, 4, 1, OUTLINE);
+    }
   }
-  for (const sign of [-1, 1]) {
-    eye(gaze + sign * 5 - 1, top + 7, anim.isBlinking || pet.action === 'sleep');
-    if (species === 'shiba') rect(gaze + sign * 5 - 1, top + 4, 3, 2, bib);
+
+  for (const dir of [-1, 1]) {
+    drawHappyOrNormalEye(gaze + dir * 5 - 1, headTop + 7);
+    if (species === 'shiba') {
+      rect(gaze + dir * 5 - 1, headTop + 4, 3, 2, bib);
+    }
   }
-  rect(gaze - 1, top + 11, 3, 2, OUTLINE);
-  rect(gaze, top + 13, 1, 1, OUTLINE);
+
+  // Nose & mouth
+  rect(gaze - 1, headTop + 11, 3, 2, species === 'bunny' ? '#ec9388' : OUTLINE);
+  rect(gaze, headTop + 13, 1, 1, OUTLINE);
+  if (species === 'dog' && isGreet && !isNap) {
+    rect(gaze - 1, headTop + 14, 3, 2, '#ec9388');
+  }
+
+  // Cat grooming micro-animation: raised paw bobbing toward cheek
+  if (isGroom && !isNap) {
+    const pawBob = Math.round(Math.sin(subPhase * Math.PI * 2) * 2);
+    shape(gaze + (side < 0 ? -7 : 2), headTop + 12 + pawBob, 6, 6, bib, 2);
+  }
 }
+
+export const drawProceduralPet64 = drawProceduralPet;

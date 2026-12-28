@@ -12,7 +12,6 @@ import { GymTrackerModal } from './gym';
 import { useLifeStore } from './life/lifeStore';
 import { LifeModulesDrawer } from './life/LifeModulesDrawer';
 import { PetsDrawer } from './pets/PetsDrawer';
-import { PetsLayer } from './pets/PetsLayer';
 import { usePetStore } from './pets/petStore';
 import { useFeatureUi, type FeaturePanel } from './shared/featureUi';
 import { ArmchairIcon, DumbbellIcon, PawIcon, SproutIcon, type IconProps } from './shared/icons';
@@ -140,9 +139,7 @@ export function Phase23Layer({ rendererRef, grid }: Phase23LayerProps) {
   return (
     <>
       <div className="pointer-events-none absolute inset-0 isolate z-[1] overflow-hidden">
-        <BuildModeOverlay view={rendererRef} grid={grid}>
-          <PetsLayer grid={grid} interactive={panel !== 'build'} />
-        </BuildModeOverlay>
+        <BuildModeOverlay view={rendererRef} grid={grid} />
       </div>
 
       {!hudSheetOpen && (
