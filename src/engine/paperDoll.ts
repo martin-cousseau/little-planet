@@ -54,10 +54,13 @@ export const NB3_RENDER_SCALE = 1.22;
 
 const NB3_WALK_COLS = [0, 1, 0, 2] as const;
 
-export function resolveNb3Presentation(outfit: OutfitConfig): 'female' | 'male' {
+export function resolveNb3Presentation(
+  outfit: Pick<Partial<OutfitConfig>, 'presentation' | 'pants' | 'hair'> & { bottom?: string },
+): 'female' | 'male' {
   if (outfit.presentation === 'female') return 'female';
   if (outfit.presentation === 'male') return 'male';
-  if (outfit.pants === 'pleated-skirt' || outfit.hair === 'wavy-long') return 'female';
+  const lower = outfit.pants ?? outfit.bottom;
+  if (lower === 'pleated-skirt' || outfit.hair === 'wavy-long') return 'female';
   return 'male';
 }
 

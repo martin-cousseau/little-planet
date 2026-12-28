@@ -1,6 +1,8 @@
 'use client';
 
-import { useEffect, type ComponentType } from 'react';
+import { useEffect, useMemo, type ComponentType } from 'react';
+import { resolveNb3Presentation } from '@/engine/paperDoll';
+import { useWorldStore } from '@/store/worldStore';
 import { useFeatureUi, type LifeTab } from '../shared/featureUi';
 import { BookIcon, DumbbellIcon, MoonIcon, PlaneIcon, SunIcon, TargetIcon } from '../shared/icons';
 import { DrawerBody, GlassDrawer, Notice, Tabs, type TabItem } from '../shared/ui';
@@ -24,19 +26,32 @@ const TABS: readonly (TabItem<LifeTab> & { title: string; Panel: ComponentType }
 export function LifeModulesDrawer({ onClose }: { onClose: () => void }) {
   const tab = useFeatureUi((state) => state.lifeTab);
   const setTab = useFeatureUi((state) => state.setLifeTab);
+  const localOutfit = useWorldStore((state) => state.localPlayer.outfit);
+  const hideCycle = resolveNb3Presentation(localOutfit) === 'male';
+  const visibleTabs = useMemo(
+    () => (hideCycle ? TABS.filter((item) => item.id !== 'cycle') : TABS),
+    [hideCycle],
+  );
+  const activeTab: LifeTab = hideCycle && tab === 'cycle' ? 'checkin' : tab;
   const notice = useLifeStore((state) => state.notice);
   const loading = useLifeStore((state) => state.status === 'loading');
-  const { title, Panel } = TABS.find((item) => item.id === tab)!;
+  const { title, Panel } = visibleTabs.find((item) => item.id === activeTab) ?? visibleTabs[0]!;
 
   useEffect(() => {
     void useLifeStore.getState().refresh();
   }, []);
 
+  useEffect(() => {
+    if (hideCycle && tab === 'cycle') {
+      setTab('checkin');
+    }
+  }, [hideCycle, setTab, tab]);
+
   return (
     <GlassDrawer title={title} placement="side" onClose={onClose}>
-      <Tabs label="Life modules" idPrefix="lp-life" items={TABS} value={tab} onChange={setTab} />
+      <Tabs label="Life modules" idPrefix="lp-life" items={visibleTabs} value={activeTab} onChange={setTab} />
       <Notice text={notice} onDismiss={() => useLifeStore.getState().setNotice(null)} />
-      <DrawerBody key={tab} labelledBy={`lp-life-${tab}`}>
+      <DrawerBody key={activeTab} labelledBy={`lp-life-${activeTab}`}>
         {loading
           ? <p role="status" className="py-6 text-center text-[13px] text-[var(--lp-glass-muted)]">Loading…</p>
           : <Panel />}
