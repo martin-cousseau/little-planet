@@ -14,7 +14,8 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "check:hygiene": "node scripts/check-public-hygiene.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.121.0",

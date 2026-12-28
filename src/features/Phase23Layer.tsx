@@ -2,19 +2,20 @@
 
 import './phase23.css';
 
-import { useCallback, useEffect, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useState, type ReactNode, type RefObject } from 'react';
 import type { WalkGrid } from '@/engine/pathfinding';
 import { useWorldStore } from '@/store/worldStore';
 import { BuildModeDrawer } from './build/BuildModeDrawer';
 import { BuildModeOverlay } from './build/BuildModeOverlay';
 import { useBuildStore } from './build/buildStore';
+import { GymTrackerModal } from './gym';
 import { useLifeStore } from './life/lifeStore';
 import { LifeModulesDrawer } from './life/LifeModulesDrawer';
 import { PetsDrawer } from './pets/PetsDrawer';
 import { PetsLayer } from './pets/PetsLayer';
 import { usePetStore } from './pets/petStore';
 import { useFeatureUi, type FeaturePanel } from './shared/featureUi';
-import { ArmchairIcon, PawIcon, SproutIcon, type IconProps } from './shared/icons';
+import { ArmchairIcon, DumbbellIcon, PawIcon, SproutIcon, type IconProps } from './shared/icons';
 import type { WorldView } from './shared/worldView';
 import { nearestStation, STATION_ACTIONS } from './stations';
 
@@ -83,13 +84,17 @@ export interface Phase23LayerProps {
 }
 
 /**
- * Build mode, pets and the life modules, in one piece. Mount it inside the
- * element that takes the camera gestures, after the canvas and the touch stick.
+ * Build mode, pets, life modules and the full-screen gym tracker, in one piece.
+ * Mount it inside the element that takes the camera gestures, after the canvas
+ * and the touch stick.
  */
 export function Phase23Layer({ rendererRef, grid }: Phase23LayerProps) {
   const panel = useFeatureUi((state) => state.panel);
   const open = useFeatureUi((state) => state.open);
   const close = useFeatureUi((state) => state.close);
+  const [gymOpen, setGymOpen] = useState(false);
+  const spaceId = useWorldStore((state) => state.spaceId);
+  const userId = useWorldStore((state) => state.userId);
   const hudSheetOpen = useWorldStore(
     (state) => state.activeSheet === 'wardrobe' || state.activeSheet === 'hub-switcher',
   );
@@ -97,11 +102,23 @@ export function Phase23Layer({ rendererRef, grid }: Phase23LayerProps) {
 
   // The HUD has sheets of its own. The one that was opened last stays.
   useEffect(() => {
-    if (hudSheetOpen) close();
+    if (hudSheetOpen) {
+      close();
+      setGymOpen(false);
+    }
   }, [close, hudSheetOpen]);
   useEffect(() => {
-    if (panel !== 'none') useWorldStore.getState().setActiveSheet('none');
+    if (panel !== 'none') {
+      setGymOpen(false);
+      useWorldStore.getState().setActiveSheet('none');
+    }
   }, [panel]);
+  useEffect(() => {
+    if (gymOpen) {
+      close();
+      useWorldStore.getState().setActiveSheet('none');
+    }
+  }, [close, gymOpen]);
 
   useEffect(() => {
     if (panel !== 'build') return;
@@ -114,6 +131,10 @@ export function Phase23Layer({ rendererRef, grid }: Phase23LayerProps) {
     (next: Exclude<FeaturePanel, 'none'>) => (panel === next ? close() : open(next)),
     [close, open, panel],
   );
+
+  const toggleGym = useCallback(() => {
+    setGymOpen((wasOpen) => !wasOpen);
+  }, []);
 
   return (
     <>
@@ -142,13 +163,29 @@ export function Phase23Layer({ rendererRef, grid }: Phase23LayerProps) {
               <Icon />
             </button>
           ))}
+          <button
+            type="button"
+            onClick={toggleGym}
+            aria-expanded={gymOpen}
+            aria-label="Gym"
+            title="Gym"
+            className="flex h-10 w-10 items-center justify-center rounded-full text-[var(--lp-glass-muted)] transition-colors hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)] aria-expanded:bg-[var(--lp-cream)] aria-expanded:text-[var(--lp-espresso)]"
+          >
+            <DumbbellIcon />
+          </button>
         </nav>
       )}
-      {panel === 'none' && !hudSheetOpen && <StationPill />}
+      {panel === 'none' && !hudSheetOpen && !gymOpen && <StationPill />}
 
       {panel === 'build' && <BuildModeDrawer onClose={close} />}
       {panel === 'pets' && <PetsDrawer onClose={close} />}
       {panel === 'life' && <LifeModulesDrawer onClose={close} />}
+      <GymTrackerModal
+        isOpen={gymOpen}
+        onClose={() => setGymOpen(false)}
+        userId={userId ?? undefined}
+        spaceId={spaceId ?? undefined}
+      />
     </>
   );
 }
