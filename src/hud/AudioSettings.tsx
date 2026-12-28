@@ -68,6 +68,18 @@ export function AudioSettings() {
             </label>
           );
         })}
+        <button
+          type="button"
+          disabled={prefs.muted}
+          onClick={() => {
+            // Runs inside the tap so iOS grants the unlock, then plays a warm coin chime.
+            void audioEngine.unlock();
+            audioEngine.play('reward.coinCascade', { coins: 8 });
+          }}
+          className="lp-glass-pill flex min-h-11 w-full items-center justify-center rounded-full px-4 py-2 text-[13px] font-semibold text-[var(--lp-glass-ink)] transition-colors hover:bg-[var(--lp-glass-bg-hover)] disabled:cursor-default"
+        >
+          Test sound
+        </button>
         <p className={`text-xs leading-snug ${QUIET}`}>
           Every sound is synthesized on this device with zero audio downloads.
         </p>
