@@ -4,6 +4,7 @@ import { GET as cron } from '../../../../app/api/cron/daily/route';
 import { POST } from '../../../../app/api/supabase/route';
 import { localDateInTimeZone } from '../../localDate';
 import {
+  getDailyCheckinRewardStatus,
   getSpaceWardrobes,
   saveWardrobeState,
   setPartnerNickname,
@@ -398,6 +399,82 @@ describe('set_partner_nickname', () => {
   it('answers 404 when the caller is not in the space', async () => {
     answer({ body: user }, { body: [] });
     expect((await rename('Baby')).status).toBe(404);
+  });
+});
+
+describe('daily_checkin_reward_status', () => {
+  const cookies = { 'lp-access': jwt(3600) };
+
+  it('returns claimed boolean for the authenticated member and space with no-store', async () => {
+    connectClient(cookies);
+    answer({ body: user }, { body: [{ user_id: userId }] }, { body: [{ id: 'entry-1' }] });
+
+    const claimed = await getDailyCheckinRewardStatus(spaceId, '2026-03-10');
+    expect(claimed).toEqual({ claimed: true });
+    expect(sent(0).url).toBe(`${upstream}/auth/v1/user`);
+    expect(sent(1).url).toBe(
+      `${upstream}/rest/v1/space_members?select=user_id&space_id=eq.${spaceId}&user_id=eq.${userId}&limit=1`,
+    );
+    expect(sent(2).url).toBe(
+      `${upstream}/rest/v1/space_currency_ledger?select=id&space_id=eq.${spaceId}&source_ref=eq.daily_checkin:${userId}:2026-03-10&limit=1`,
+    );
+    expect(sent(2).method).toBe('GET');
+
+    answer({ body: user }, { body: [{ user_id: userId }] }, { body: [] });
+    const response = await post(
+      { action: 'daily_checkin_reward_status', spaceId, checkinDate: '2026-03-11' },
+      cookies,
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toContain('no-store');
+    expect(await response.json()).toEqual({ claimed: false });
+  });
+
+  it.each([
+    ['a malformed spaceId', { spaceId: 'not-a-uuid', checkinDate: '2026-03-10' }],
+    ['a malformed date format', { spaceId, checkinDate: '03-10-2026' }],
+    ['an impossible calendar date', { spaceId, checkinDate: '2026-02-30' }],
+    ['a caller-supplied userId', { spaceId, checkinDate: '2026-03-10', userId: partnerId }],
+    ['a missing date', { spaceId }],
+  ])('rejects %s locally before calling Supabase', async (_name, fields) => {
+    const response = await post({ action: 'daily_checkin_reward_status', ...fields }, cookies);
+    expect(response.status).toBe(400);
+    expect(network).not.toHaveBeenCalled();
+  });
+
+  it('rejects signed-out callers and non-members without querying the ledger', async () => {
+    expect(
+      (await post({ action: 'daily_checkin_reward_status', spaceId, checkinDate: '2026-03-10' })).status,
+    ).toBe(401);
+    expect(network).not.toHaveBeenCalled();
+
+    answer({ body: user }, { body: [] });
+    const nonMember = await post(
+      { action: 'daily_checkin_reward_status', spaceId, checkinDate: '2026-03-10' },
+      cookies,
+    );
+    expect(nonMember.status).toBe(403);
+    // Checked auth + membership only; never touched space_currency_ledger.
+    expect(network).toHaveBeenCalledTimes(2);
+  });
+
+  it('never exposes space_currency_ledger through the generic REST allowlist', async () => {
+    const selectRes = await post(
+      { action: 'rest', method: 'select', table: 'space_currency_ledger' },
+      cookies,
+    );
+    const insertRes = await post(
+      {
+        action: 'rest',
+        method: 'insert',
+        table: 'space_currency_ledger',
+        values: { delta: 100 },
+      },
+      cookies,
+    );
+    expect(selectRes.status).toBe(400);
+    expect(insertRes.status).toBe(400);
+    expect(network).not.toHaveBeenCalled();
   });
 });
 

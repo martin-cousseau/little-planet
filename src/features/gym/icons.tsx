@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { SunlitCoinIcon } from '../rewards/SunlitCoinIcon';
 import type { GiftKey } from './types';
 
 interface IconProps {
@@ -51,21 +52,9 @@ export const CloudOffIcon = icon('M3 3l18 18M8.8 5.7A6 6 0 0 1 18 11a3.8 3.8 0 0
 export const PhoneIcon = icon('M8 3h8a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1M11 18h2');
 export const SunIcon = icon('M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4');
 
-/** A Sunlit Coin. */
+/** A Sunlit Coin — reuses the canonical embossed coin emblem. */
 export function CoinIcon({ size = 18 }: IconProps) {
-  return (
-    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" className="shrink-0">
-      <circle cx="12" cy="12" r="10" fill="#F59E0B" />
-      <circle cx="12" cy="12" r="7.4" fill="none" stroke="#7A4A06" strokeWidth="1.2" />
-      <path
-        d="M12 9.2a2.8 2.8 0 1 0 0 5.6 2.8 2.8 0 0 0 0-5.6M12 6.4v1M12 16.6v1M6.4 12h1M16.6 12h1"
-        fill="none"
-        stroke="#7A4A06"
-        strokeWidth="1.4"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
+  return <SunlitCoinIcon size={size} />;
 }
 
 const BRASS = '#F59E0B';

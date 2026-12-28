@@ -1,7 +1,10 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import { CoinHudPill } from '@/features/rewards/CoinHudPill';
+import { RewardsPopover } from '@/features/rewards/RewardsPopover';
+import { useFeatureUi } from '@/features/shared/featureUi';
 import type {
   EmoteId,
   OutfitConfig,
@@ -50,6 +53,14 @@ const ACTIVITY_LABELS: Record<PlayerActivity, string> = {
   gym: 'Gym',
   journal: 'Journaling',
 };
+
+/** Short label for constrained mobile viewports; the full name stays in aria-label and title. */
+function compactHubLabel(name: string): string {
+  const trimmed = name.trim();
+  if (trimmed.length <= 10) return trimmed;
+  const first = trimmed.split(/\s+/)[0];
+  return first && first.length <= 10 ? first : trimmed.slice(0, 9);
+}
 
 /** The length counter stays away until it has something to say. */
 const COUNTER_FROM = CHAT_MAX_LENGTH - 20;
@@ -138,13 +149,20 @@ export function EspressoHud({
 
   const [chatDraft, setChatDraft] = useState('');
   const [renaming, setRenaming] = useState(false);
+  const [switcherLeft, setSwitcherLeft] = useState<number | null>(null);
   const hudRef = useRef<HTMLDivElement | null>(null);
+  const coinTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const hubTriggerRef = useRef<HTMLButtonElement | null>(null);
   const chatBarRef = useRef<HTMLDivElement | null>(null);
   const chatInputRef = useRef<HTMLInputElement | null>(null);
+  const rewardsPanelId = useId();
 
   const currentHub = hubs.find((hub) => hub.id === currentHubId) ?? hubs[0];
+  const hubName = currentHub?.name ?? 'Sunlit Conservatory';
+  const shortHubName = compactHubLabel(hubName);
   const isChatOpen = activeSheet === 'chat';
   const isHubSwitcherOpen = activeSheet === 'hub-switcher';
+  const isRewardsOpen = activeSheet === 'rewards';
   const isWardrobeOpen = activeSheet === 'wardrobe';
   const isSettingsOpen = activeSheet === 'settings';
   const isModalOpen = isWardrobeOpen || isSettingsOpen;
@@ -202,6 +220,39 @@ export function EspressoHud({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [emoteWheelOpen, isHubSwitcherOpen, setActiveSheet, setEmoteWheelOpen]);
+
+  // Anchor the hub switcher beneath the hub trigger, clamped inside the safe viewport edges.
+  useLayoutEffect(() => {
+    if (!isHubSwitcherOpen) {
+      setSwitcherLeft(null);
+      return;
+    }
+    const updateAnchor = () => {
+      const trigger = hubTriggerRef.current;
+      const header = trigger?.closest('header');
+      if (!trigger || !header) return;
+      const triggerRect = trigger.getBoundingClientRect();
+      const headerStyle = window.getComputedStyle(header);
+      if (triggerRect.width <= 0) return;
+      const safeLeftEdge = Number.parseFloat(headerStyle.paddingLeft) || 14;
+      const safeRightPad = Number.parseFloat(headerStyle.paddingRight) || 14;
+      const safeRightEdge = window.innerWidth - safeRightPad;
+      const panelWidth = Math.min(300, Math.max(0, safeRightEdge - safeLeftEdge));
+      const clamped = Math.max(
+        safeLeftEdge,
+        Math.min(triggerRect.left, safeRightEdge - panelWidth),
+      );
+      setSwitcherLeft(Math.round(clamped));
+    };
+    updateAnchor();
+    window.addEventListener('resize', updateAnchor);
+    return () => window.removeEventListener('resize', updateAnchor);
+  }, [isHubSwitcherOpen]);
+
+  const handleOpenDailyCheckIn = () => {
+    setActiveSheet('none');
+    useFeatureUi.getState().open('life', 'checkin');
+  };
 
   const handleSubmitChat = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -267,103 +318,142 @@ export function EspressoHud({
       <header
         // Behind a modal sheet nothing can take the focus. The chat field would close it.
         inert={isModalOpen}
-        className="fixed inset-x-0 top-0 flex items-start justify-between gap-3"
+        className="fixed inset-x-0 top-0 z-30"
         style={{
           paddingTop: 'calc(var(--safe-top) + 12px)',
           paddingLeft: 'calc(var(--safe-left) + 14px)',
           paddingRight: 'calc(var(--safe-right) + 14px)',
         }}
       >
-        {/* Where you are, and who is there with you */}
-        {renaming ? (
-          <div className="lp-glass-pill pointer-events-auto flex h-10 min-w-0 max-w-[280px] flex-1 items-center rounded-full pr-1 focus-within:border-[var(--lp-glass-border-focus)] focus-within:bg-[var(--lp-glass-bg-dense)]">
-            <PartnerRenameForm onRenamed={onRenamePartner} onClose={() => setRenaming(false)} />
-          </div>
-        ) : (
-          <div className="lp-glass-pill pointer-events-auto flex h-10 min-w-0 items-center rounded-full pr-1 text-[13px] tracking-[-0.01em]">
-            <button
-              type="button"
-              onClick={() => toggleSheet('hub-switcher')}
-              aria-expanded={isHubSwitcherOpen}
-              aria-haspopup="dialog"
-              className="relative flex h-full min-w-0 items-center gap-1.5 rounded-full pl-4 pr-2.5 font-semibold after:absolute after:-inset-y-[3px] after:inset-x-0"
-            >
-              <span className="truncate">{currentHub?.name ?? 'Sunlit Conservatory'}</span>
-              <span className="hidden opacity-50 sm:block">
-                <ChevronDownIcon size={13} />
-              </span>
-            </button>
+        <div className="lp-hud-scope">
+          <div className="lp-hud-row">
+            <CoinHudPill
+              ref={coinTriggerRef}
+              expanded={isRewardsOpen}
+              controlsId={rewardsPanelId}
+              onToggle={() => toggleSheet('rewards')}
+            />
 
-            {/* A long nickname is cut first, down to a few letters, and then the place. */}
-            <div className="flex h-[30px] min-w-[104px] shrink-[9999] items-center rounded-full bg-[#fff6e8]/6">
+            {/* Where you are, and who is there with you */}
+            <div className={renaming ? 'lp-hud-identity w-full max-w-[280px]' : 'lp-hud-identity'}>
+              {renaming ? (
+                <div className="lp-glass-pill pointer-events-auto flex h-10 w-full min-w-0 items-center rounded-full pr-1 focus-within:border-[var(--lp-glass-border-focus)] focus-within:bg-[var(--lp-glass-bg-dense)]">
+                  <PartnerRenameForm
+                    onRenamed={onRenamePartner}
+                    onClose={() => setRenaming(false)}
+                  />
+                </div>
+              ) : (
+                <div className="lp-glass-pill pointer-events-auto flex h-10 max-w-full min-w-0 items-center rounded-full pr-1 text-[13px] tracking-[-0.01em]">
+                  <button
+                    ref={hubTriggerRef}
+                    type="button"
+                    onClick={() => toggleSheet('hub-switcher')}
+                    aria-expanded={isHubSwitcherOpen}
+                    aria-haspopup="dialog"
+                    aria-label={`Switch world hub: ${hubName}`}
+                    title={hubName}
+                    className="relative flex h-full min-w-0 items-center gap-1.5 rounded-full pl-3 pr-2 font-semibold sm:pl-4 sm:pr-2.5 after:absolute after:-inset-y-[3px] after:inset-x-0"
+                  >
+                    <span className="lp-hud-hub-full truncate">{hubName}</span>
+                    <span aria-hidden="true" className="lp-hud-hub-short truncate">
+                      {shortHubName}
+                    </span>
+                    <span aria-hidden="true" className="lp-hud-hub-icon items-center opacity-80">
+                      <ChevronDownIcon size={14} />
+                    </span>
+                    <span className="hidden opacity-50 sm:block">
+                      <ChevronDownIcon size={13} />
+                    </span>
+                  </button>
+
+                  {/* A long nickname is cut first, down to a few letters, and then the place. */}
+                  <div className="lp-hud-partner-slot flex h-[30px] shrink-[9999] items-center rounded-full bg-[#fff6e8]/6">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (partnerOnline) onFocusPartner?.();
+                      }}
+                      aria-label={
+                        partnerOnline
+                          ? `${partnerNickname} is online (${partnerCue}). Walk over.`
+                          : `${partnerNickname}: ${partnerCue}`
+                      }
+                      className={`relative flex h-full min-w-0 flex-1 items-center gap-2 rounded-full pl-3 font-medium after:absolute after:-inset-y-2 after:inset-x-0 ${
+                        partnerOnline ? '' : 'cursor-default'
+                      }`}
+                    >
+                      <PresenceDot state={presence} />
+                      <span className="max-w-[160px] truncate">{partnerNickname}</span>
+                      <span className="hidden shrink-0 font-normal text-[var(--lp-glass-muted)] sm:block">
+                        {partnerCue}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRenaming(true)}
+                      aria-label={`Rename ${partnerNickname}`}
+                      title="Rename"
+                      className="relative flex h-full w-[30px] shrink-0 items-center justify-center rounded-full opacity-50 transition-opacity after:absolute after:-inset-y-2 after:-right-1 after:left-0 hover:opacity-100"
+                    >
+                      <PencilIcon size={13} />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div
+              className={`pointer-events-auto relative flex shrink-0 justify-end gap-2.5 ${
+                // On a wide screen the drawer lies exactly here.
+                isWardrobeOpen ? 'md:invisible' : ''
+              }`}
+            >
               <button
                 type="button"
-                onClick={() => {
-                  if (partnerOnline) onFocusPartner?.();
-                }}
-                aria-label={
-                  partnerOnline
-                    ? `${partnerNickname} is online (${partnerCue}). Walk over.`
-                    : `${partnerNickname}: ${partnerCue}`
-                }
-                className={`relative flex h-full min-w-0 flex-1 items-center gap-2 rounded-full pl-3 font-medium after:absolute after:-inset-y-2 after:inset-x-0 ${
-                  partnerOnline ? '' : 'cursor-default'
-                }`}
+                onClick={() => toggleSheet('wardrobe')}
+                aria-expanded={isWardrobeOpen}
+                aria-label="Open wardrobe"
+                title="Wardrobe"
+                className={ICON_BUTTON}
               >
-                <PresenceDot state={presence} />
-                <span className="max-w-[160px] truncate">{partnerNickname}</span>
-                <span className="hidden shrink-0 font-normal text-[var(--lp-glass-muted)] sm:block">
-                  {partnerCue}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setRenaming(true)}
-                aria-label={`Rename ${partnerNickname}`}
-                title="Rename"
-                className="relative flex h-full w-[30px] shrink-0 items-center justify-center rounded-full opacity-50 transition-opacity after:absolute after:-inset-y-2 after:-right-1 after:left-0 hover:opacity-100"
-              >
-                <PencilIcon size={13} />
+                <ShirtIcon />
               </button>
             </div>
           </div>
-        )}
-
-        <div
-          className={`pointer-events-auto relative flex shrink-0 gap-2.5 ${
-            // On a wide screen the drawer lies exactly here.
-            isWardrobeOpen ? 'md:invisible' : ''
-          }`}
-        >
-          <button
-            type="button"
-            onClick={() => toggleSheet('wardrobe')}
-            aria-expanded={isWardrobeOpen}
-            aria-label="Open wardrobe"
-            title="Wardrobe"
-            className={ICON_BUTTON}
-          >
-            <ShirtIcon />
-          </button>
         </div>
       </header>
 
-      {/* Places to go, dropping from the pill that names this one */}
+      {/* Shared Sunlit Coin rewards card, dropping from the top-left coin pill */}
+      {isRewardsOpen && (
+        <RewardsPopover
+          id={rewardsPanelId}
+          triggerRef={coinTriggerRef}
+          onClose={() => setActiveSheet('none')}
+          onOpenCheckIn={handleOpenDailyCheckIn}
+        />
+      )}
+
+      {/* Places to go, dropping from the hub pill */}
       {isHubSwitcherOpen && (
-        <div className="pointer-events-auto fixed inset-0 z-30">
+        <div className="pointer-events-none fixed inset-0 z-20">
           <button
             type="button"
+            tabIndex={-1}
             aria-label="Close hub switcher"
             onClick={() => setActiveSheet('none')}
-            className="fixed inset-0 cursor-default"
+            className="pointer-events-auto fixed inset-0 cursor-default"
           />
           <section
             role="dialog"
             aria-label="Switch world hub"
-            className="lp-glass-panel lp-arrive relative w-[calc(100vw-28px)] max-w-[300px] origin-top-left rounded-[22px] p-1.5"
+            className="lp-glass-panel lp-arrive pointer-events-auto fixed z-30 w-[calc(100vw-var(--safe-left)-var(--safe-right)-28px)] max-w-[300px] origin-top-left rounded-[22px] p-1.5"
             style={{
-              marginTop: 'calc(var(--safe-top) + 60px)',
-              marginLeft: 'calc(var(--safe-left) + 14px)',
+              top: 'var(--lp-hud-overlay-top)',
+              left:
+                switcherLeft !== null
+                  ? `${switcherLeft}px`
+                  : 'max(calc(var(--safe-left) + 14px), min(calc(var(--safe-left) + 14px + 116px), calc(100vw - var(--safe-right) - 14px - min(300px, calc(100vw - var(--safe-left) - var(--safe-right) - 28px)))))',
             }}
           >
             <ul>

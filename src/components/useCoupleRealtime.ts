@@ -1,9 +1,14 @@
 'use client';
 
 import { useEffect, useRef, type RefObject } from 'react';
-import { audioEngine } from '@/lib/audio';
 import { PetRealtimeChannel } from '@/features/pets/petRealtime';
 import { usePetStore } from '@/features/pets/petStore';
+import {
+  attachRewardsRealtime,
+  requestScopedBalanceRefresh,
+  RewardsRealtimeChannel,
+} from '@/features/rewards/rewardsSync';
+import { audioEngine } from '@/lib/audio';
 import { loadPartner } from '@/lib/coupleSession';
 import { parseEquipped } from '@/lib/outfitAdapter';
 import type { OutfitConfig } from '@/lib/realtime/interpolation';
@@ -58,6 +63,7 @@ export function useCoupleRealtime(
     let timer: ReturnType<typeof setTimeout> | undefined;
     let connected = false;
     let petChannel: PetRealtimeChannel | null = null;
+    let rewardsChannel: RewardsRealtimeChannel | null = null;
 
     function fallbackOutfitFor(targetUserId: string): OutfitConfig {
       const state = store();
@@ -212,6 +218,20 @@ export function useCoupleRealtime(
             });
             petChannel.connect();
             usePetStore.getState().attachRealtime(petChannel);
+
+            rewardsChannel?.disconnect();
+            rewardsChannel = new RewardsRealtimeChannel({
+              client,
+              spaceId,
+              onBalanceChanged: (targetSpaceId) => {
+                if (active) requestScopedBalanceRefresh(targetSpaceId);
+              },
+              onSubscribed: () => {
+                if (active) requestScopedBalanceRefresh(spaceId);
+              },
+            });
+            rewardsChannel.connect();
+            attachRewardsRealtime(rewardsChannel);
           }
         }
         const wait = token.expiresAt * 1000 - Date.now() - RENEW_BEFORE_EXPIRY_MS;
@@ -242,6 +262,9 @@ export function useCoupleRealtime(
       usePetStore.getState().attachRealtime(null);
       petChannel?.disconnect();
       petChannel = null;
+      attachRewardsRealtime(null);
+      rewardsChannel?.disconnect();
+      rewardsChannel = null;
       next.disconnect();
       partnerMotion.reset();
       store().clearBubbles();
