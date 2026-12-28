@@ -305,6 +305,8 @@ export interface SpaceMemberSummary {
   role: 'owner' | 'member';
   joinedAt: string;
   displayName: string;
+  /** Genuine profile display name from Supabase, or null when unset (distinct from fallback labels). */
+  profileDisplayName?: string | null;
   outfit: OutfitConfig;
   outfitRev: number;
   online: boolean;

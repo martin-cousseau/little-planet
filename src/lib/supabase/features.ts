@@ -10,6 +10,7 @@ import {
   beginPetDeath,
   deleteRows,
   finalizePetDeath,
+  getMemberJournalOverview,
   getPartnerCycleSummary,
   insertRows,
   isNotConfigured,
@@ -21,6 +22,9 @@ import {
   type BeginPetDeathResult,
   type Filter,
   type FinalizePetDeathResult,
+  type JournalDayStatus,
+  type JournalEntry,
+  type JournalOverviewRow,
   type Pet,
   type PetDeathReason,
   type SweepStalePetDeathsResult,
@@ -287,14 +291,298 @@ export const tripsApi = defineFeature('trips', {
   stamp: ({ spaceId, userId }) => ({ space_id: spaceId, created_by: userId }),
 });
 
-export const journalApi = defineFeature('journal_entries', {
+export const JOURNAL_COLUMNS = [
+  'id',
+  'user_id',
+  'space_id',
+  'entry_date',
+  'title',
+  'body',
+  'tags',
+  'is_shared',
+  'created_at',
+  'updated_at',
+] as const satisfies readonly (keyof JournalEntry & string)[];
+
+const JOURNAL_ORDER: { column: keyof JournalEntry & string; ascending: boolean }[] = [
+  { column: 'entry_date', ascending: false },
+  { column: 'created_at', ascending: false },
+  { column: 'id', ascending: false },
+];
+
+export interface JournalOverview {
+  days: ReadonlyMap<string, JournalDayStatus>;
+  totalEntries: number | null;
+  sharedCount: number;
+  privateDayCount: number;
+}
+
+export interface JournalHistoryOptions {
+  offset: number;
+  limit: number;
+  day?: string;
+  month?: string;
+  signal?: AbortSignal;
+}
+
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_MONTH_RE = /^(\d{4})-(\d{2})$/;
+const DECIMAL_INT_RE = /^\d+$/;
+const MAX_OVERVIEW_PAGES = 200;
+const MAX_OVERVIEW_ATTEMPTS = 3;
+
+export function isValidIsoDate(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const match = ISO_DATE_RE.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  return (
+    parsed.getUTCFullYear() === year &&
+    parsed.getUTCMonth() === month - 1 &&
+    parsed.getUTCDate() === day
+  );
+}
+
+function parseNonNegativeSafeInt(value: unknown): number {
+  if (typeof value === 'number') {
+    if (Number.isSafeInteger(value) && value >= 0) return value;
+    throw new Error('Invalid journal overview count.');
+  }
+  if (typeof value === 'string' && DECIMAL_INT_RE.test(value)) {
+    const parsed = Number(value);
+    if (Number.isSafeInteger(parsed) && parsed >= 0) return parsed;
+  }
+  throw new Error('Invalid journal overview count.');
+}
+
+function monthRange(monthKey: string): { start: string; nextStart: string } {
+  const match = ISO_MONTH_RE.exec(monthKey);
+  if (!match) throw new Error('Invalid journal month filter.');
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  if (month < 1 || month > 12) throw new Error('Invalid journal month filter.');
+  const nextYear = month === 12 ? year + 1 : year;
+  const nextMonth = month === 12 ? 1 : month + 1;
+  return {
+    start: `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-01`,
+    nextStart: `${String(nextYear).padStart(4, '0')}-${String(nextMonth).padStart(2, '0')}-01`,
+  };
+}
+
+/** Validates and normalizes rows returned by `get_member_journal_overview`. */
+export function normalizeJournalOverview(
+  rows: readonly JournalOverviewRow[],
+  mode: 'self' | 'partner',
+): JournalOverview {
+  if (!Array.isArray(rows)) throw new Error('Invalid journal overview response.');
+  const days = new Map<string, JournalDayStatus>();
+  if (rows.length === 0) {
+    return {
+      days,
+      totalEntries: mode === 'self' ? 0 : null,
+      sharedCount: 0,
+      privateDayCount: 0,
+    };
+  }
+
+  let totalEntries: number | null | undefined;
+  let sharedCount: number | undefined;
+
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') throw new Error('Malformed journal overview row.');
+    if (!isValidIsoDate(row.out_entry_date)) throw new Error('Invalid journal overview date.');
+    if (row.out_status !== 'private' && row.out_status !== 'shared') {
+      throw new Error('Invalid journal overview status.');
+    }
+
+    const rowShared = parseNonNegativeSafeInt(row.out_shared_count);
+    let rowTotal: number | null;
+    if (mode === 'partner') {
+      if (row.out_total_entries !== null) {
+        throw new Error('Unexpected private entry total in partner journal overview.');
+      }
+      rowTotal = null;
+    } else {
+      rowTotal = parseNonNegativeSafeInt(row.out_total_entries);
+    }
+
+    if (sharedCount === undefined) {
+      sharedCount = rowShared;
+      totalEntries = rowTotal;
+    } else if (sharedCount !== rowShared || totalEntries !== rowTotal) {
+      throw new Error('Inconsistent journal overview totals.');
+    }
+
+    const existing = days.get(row.out_entry_date);
+    if (existing !== 'shared') {
+      days.set(row.out_entry_date, row.out_status);
+    }
+  }
+
+  let privateDayCount = 0;
+  for (const status of days.values()) {
+    if (status === 'private') privateDayCount += 1;
+  }
+
+  return {
+    days,
+    totalEntries: totalEntries ?? (mode === 'self' ? 0 : null),
+    sharedCount: sharedCount ?? 0,
+    privateDayCount,
+  };
+}
+
+function normalizeJournalRow(row: JournalEntry): JournalEntry {
+  return {
+    ...row,
+    space_id: row.space_id ?? null,
+    is_shared: Boolean(row.is_shared),
+    tags: Array.isArray(row.tags)
+      ? row.tags.filter((tag): tag is string => typeof tag === 'string')
+      : [],
+  };
+}
+
+const journalTable = defineFeature('journal_entries', {
   owned: ({ userId }) => [{ column: 'user_id', op: 'eq', value: userId }],
-  order: [{ column: 'entry_date', ascending: false }],
-  insertable: ['id', 'entry_date', 'title', 'body', 'tags'],
-  updatable: ['entry_date', 'title', 'body', 'tags'],
-  // No space. A journal entry has nothing that ties it to the partner.
-  stamp: ({ userId }) => ({ user_id: userId }),
+  order: JOURNAL_ORDER,
+  insertable: ['id', 'entry_date', 'title', 'body', 'tags', 'is_shared'],
+  updatable: ['entry_date', 'title', 'body', 'tags', 'is_shared'],
+  // New authenticated entries belong to the active space. Sharing is opt-in per entry.
+  stamp: ({ spaceId, userId }) => ({ space_id: spaceId, user_id: userId }),
 });
+
+export const journalApi = {
+  ...journalTable,
+  list: (scope: FeatureScope): Promise<JournalEntry[]> =>
+    whenLive(scope, [], async (live) => {
+      const rows = await selectRows('journal_entries', {
+        columns: JOURNAL_COLUMNS,
+        filters: [{ column: 'user_id', op: 'eq', value: live.userId }],
+        order: JOURNAL_ORDER,
+      });
+      return rows.map(normalizeJournalRow);
+    }),
+  insert: async (scope: FeatureScope, row: JournalEntry): Promise<JournalEntry> => {
+    const created = await journalTable.insert(scope, row);
+    if (liveScope(scope) && row.is_shared && created.is_shared !== true) {
+      throw new RequestError(500, 'Sharing could not be saved.');
+    }
+    return normalizeJournalRow(created);
+  },
+  overview: (
+    scope: FeatureScope,
+    targetUserId: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<JournalOverview> => {
+    const mode = scope.userId === targetUserId ? 'self' : 'partner';
+    const empty: JournalOverview = {
+      days: new Map(),
+      totalEntries: mode === 'self' ? 0 : null,
+      sharedCount: 0,
+      privateDayCount: 0,
+    };
+    return whenLive(scope, empty, async (live) => {
+      const resolvedMode = targetUserId === live.userId ? 'self' : 'partner';
+      for (let attempt = 0; attempt < MAX_OVERVIEW_ATTEMPTS; attempt++) {
+        const collected: JournalOverviewRow[] = [];
+        let beforeDate: string | undefined;
+        let expectedTotal: number | null | undefined;
+        let expectedShared: number | undefined;
+        let totalsDrifted = false;
+
+        for (let pageIndex = 0; pageIndex < MAX_OVERVIEW_PAGES; pageIndex++) {
+          const page = await getMemberJournalOverview(live.spaceId, targetUserId, beforeDate, options);
+          if (!Array.isArray(page)) throw new Error('Invalid journal overview response.');
+          if (page.length === 0) break;
+
+          const normalizedPage = normalizeJournalOverview(page, resolvedMode);
+          if (expectedShared === undefined) {
+            expectedShared = normalizedPage.sharedCount;
+            expectedTotal = normalizedPage.totalEntries;
+          } else if (
+            normalizedPage.sharedCount !== expectedShared ||
+            normalizedPage.totalEntries !== expectedTotal
+          ) {
+            totalsDrifted = true;
+            break;
+          }
+
+          let oldestDate = page[0]!.out_entry_date;
+          for (const row of page) {
+            if (row.out_entry_date < oldestDate) oldestDate = row.out_entry_date;
+          }
+          if (beforeDate !== undefined && oldestDate >= beforeDate) {
+            throw new Error('Journal overview pagination did not advance.');
+          }
+          collected.push(...page);
+          beforeDate = oldestDate;
+        }
+
+        if (!totalsDrifted) {
+          return normalizeJournalOverview(collected, resolvedMode);
+        }
+      }
+      throw new Error('Journal overview changed while loading.');
+    });
+  },
+  historyPage: (
+    scope: FeatureScope,
+    targetUserId: string,
+    options: JournalHistoryOptions,
+  ): Promise<JournalEntry[]> =>
+    whenLive(scope, [], async (live) => {
+      const self = targetUserId === live.userId;
+      const filters: Filter<JournalEntry>[] = self
+        ? [{ column: 'user_id', op: 'eq', value: live.userId }]
+        : [
+            { column: 'user_id', op: 'eq', value: targetUserId },
+            { column: 'space_id', op: 'eq', value: live.spaceId },
+            { column: 'is_shared', op: 'eq', value: true },
+          ];
+
+      if (options.day) {
+        if (!isValidIsoDate(options.day)) throw new Error('Invalid journal day filter.');
+        filters.push({ column: 'entry_date', op: 'eq', value: options.day });
+      } else if (options.month) {
+        const { start, nextStart } = monthRange(options.month);
+        filters.push(
+          { column: 'entry_date', op: 'gte', value: start },
+          { column: 'entry_date', op: 'lt', value: nextStart },
+        );
+      }
+
+      const rows = await selectRows(
+        'journal_entries',
+        {
+          columns: JOURNAL_COLUMNS,
+          filters,
+          order: JOURNAL_ORDER,
+          limit: options.limit,
+          offset: options.offset,
+        },
+        options.signal ? { signal: options.signal } : undefined,
+      );
+      if (!Array.isArray(rows)) throw new Error('Invalid journal history response.');
+      const normalized = rows.map(normalizeJournalRow);
+      if (!self) {
+        for (const entry of normalized) {
+          if (
+            entry.user_id !== targetUserId ||
+            entry.space_id !== live.spaceId ||
+            entry.is_shared !== true
+          ) {
+            throw new Error('Invalid partner journal response.');
+          }
+        }
+      }
+      return normalized;
+    }),
+};
 
 const cycleTable = defineFeature('cycle_logs', {
   owned: ({ userId }) => [{ column: 'user_id', op: 'eq', value: userId }],

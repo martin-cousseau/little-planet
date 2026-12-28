@@ -21,7 +21,7 @@ const TABS: readonly (TabItem<LifeTab> & { title: string; Panel: ComponentType }
   { id: 'gym', label: 'Gym', title: 'Gym sessions', icon: DumbbellIcon, Panel: GymPanel },
   { id: 'goals', label: 'Goals', title: 'Project goals', icon: TargetIcon, Panel: GoalsPanel },
   { id: 'trips', label: 'Trips', title: 'Trips', icon: PlaneIcon, Panel: TripsPanel },
-  { id: 'journal', label: 'Journal', title: 'Private journal', icon: BookIcon, Panel: JournalPanel },
+  { id: 'journal', label: 'Journal', title: 'Journal', icon: BookIcon, Panel: JournalPanel },
   { id: 'cycle', label: 'Cycle', title: 'Cycle tracker', icon: MoonIcon, Panel: CyclePanel },
 ];
 

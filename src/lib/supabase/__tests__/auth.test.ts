@@ -563,3 +563,179 @@ describe('localDateInTimeZone', () => {
     expect(localDateInTimeZone('Not/AZone', now)).toBe('2030-01-01');
   });
 });
+
+describe('journal sharing and overview proxy', () => {
+  it('forwards valid get_member_journal_overview calls with player auth, controlled paging, and no-store', async () => {
+    const dynamicSpaceId = crypto.randomUUID();
+    const dynamicTargetId = crypto.randomUUID();
+    const access = jwt(3600);
+    const rows = [
+      {
+        out_entry_date: '2026-12-20',
+        out_status: 'shared',
+        out_total_entries: null,
+        out_shared_count: 1,
+      },
+    ];
+    answer({ body: rows }, { body: [] });
+
+    const first = await post(
+      {
+        action: 'rpc',
+        name: 'get_member_journal_overview',
+        args: { p_space_id: dynamicSpaceId, p_target_user_id: dynamicTargetId },
+      },
+      { 'lp-access': access },
+    );
+    expect(first.status).toBe(200);
+    expect(first.headers.get('cache-control')).toContain('no-store');
+    expect(await first.json()).toEqual(rows);
+    expect(sent(0)).toMatchObject({
+      method: 'POST',
+      url: `${upstream}/rest/v1/rpc/get_member_journal_overview?order=out_entry_date.desc&limit=500`,
+      body: { p_space_id: dynamicSpaceId, p_target_user_id: dynamicTargetId },
+    });
+    expect(sent(0).headers.Authorization).toBe(`Bearer ${access}`);
+    expect(sent(0).headers.apikey).toBe('publishable');
+
+    const second = await post(
+      {
+        action: 'rpc',
+        name: 'get_member_journal_overview',
+        args: { p_space_id: dynamicSpaceId, p_target_user_id: dynamicTargetId },
+        beforeDate: '2026-12-20',
+      },
+      { 'lp-access': access },
+    );
+    expect(second.status).toBe(200);
+    expect(sent(1).url).toBe(
+      `${upstream}/rest/v1/rpc/get_member_journal_overview?order=out_entry_date.desc&limit=500&out_entry_date=lt.2026-12-20`,
+    );
+    expect(sent(1).body).toEqual({ p_space_id: dynamicSpaceId, p_target_user_id: dynamicTargetId });
+  });
+
+  it.each([
+    ['missing space id', { args: { p_target_user_id: crypto.randomUUID() } }],
+    ['missing target id', { args: { p_space_id: crypto.randomUUID() } }],
+    ['malformed space UUID', { args: { p_space_id: 'not-a-uuid', p_target_user_id: crypto.randomUUID() } }],
+    ['malformed target UUID', { args: { p_space_id: crypto.randomUUID(), p_target_user_id: 'bad' } }],
+    [
+      'unexpected caller arg',
+      {
+        args: {
+          p_space_id: crypto.randomUUID(),
+          p_target_user_id: crypto.randomUUID(),
+          p_caller_id: crypto.randomUUID(),
+        },
+      },
+    ],
+    [
+      'unexpected mode arg',
+      {
+        args: {
+          p_space_id: crypto.randomUUID(),
+          p_target_user_id: crypto.randomUUID(),
+          p_mode: 'self',
+        },
+      },
+    ],
+    [
+      'invalid beforeDate',
+      {
+        args: { p_space_id: crypto.randomUUID(), p_target_user_id: crypto.randomUUID() },
+        beforeDate: '2026-02-30',
+      },
+    ],
+  ])('rejects get_member_journal_overview with %s', async (_label, payload) => {
+    const response = await post(
+      { action: 'rpc', name: 'get_member_journal_overview', ...payload },
+      { 'lp-access': jwt(3600) },
+    );
+    expect(response.status).toBe(400);
+    expect(network).not.toHaveBeenCalled();
+  });
+
+  it('requires authentication and sanitizes non-P0001 database errors for overview RPC', async () => {
+    const body = {
+      action: 'rpc',
+      name: 'get_member_journal_overview',
+      args: { p_space_id: crypto.randomUUID(), p_target_user_id: crypto.randomUUID() },
+    };
+    expect((await post(body)).status).toBe(401);
+    expect(network).not.toHaveBeenCalled();
+
+    answer({
+      status: 403,
+      body: { code: '42501', message: 'FORBIDDEN: secret internal row detail' },
+    });
+    const failed = await post(body, { 'lp-access': jwt(3600) });
+    expect(failed.status).toBe(403);
+    expect(await failed.text()).not.toContain('secret internal row detail');
+  });
+
+  it('supports journal_entries select with is_shared/offset and insert with is_shared/space_id, rejecting invalid offsets', async () => {
+    const dynamicSpaceId = crypto.randomUUID();
+    const dynamicUserId = crypto.randomUUID();
+    const cookies = { 'lp-access': jwt(3600) };
+
+    answer({ body: [] }, { body: [{ id: crypto.randomUUID(), is_shared: true, space_id: dynamicSpaceId }] });
+
+    const selectRes = await post(
+      {
+        action: 'rest',
+        method: 'select',
+        table: 'journal_entries',
+        columns: ['id', 'user_id', 'space_id', 'entry_date', 'title', 'body', 'tags', 'is_shared'],
+        filters: [
+          { column: 'user_id', op: 'eq', value: dynamicUserId },
+          { column: 'is_shared', op: 'eq', value: true },
+        ],
+        order: [
+          { column: 'entry_date', ascending: false },
+          { column: 'created_at', ascending: false },
+          { column: 'id', ascending: false },
+        ],
+        limit: 25,
+        offset: 50,
+      },
+      cookies,
+    );
+    expect(selectRes.status).toBe(200);
+    expect(sent(0).url).toContain('select=id,user_id,space_id,entry_date,title,body,tags,is_shared');
+    expect(sent(0).url).toContain('limit=25&offset=50');
+
+    const insertRes = await post(
+      {
+        action: 'rest',
+        method: 'insert',
+        table: 'journal_entries',
+        values: {
+          user_id: dynamicUserId,
+          space_id: dynamicSpaceId,
+          entry_date: '2026-12-28',
+          title: 'Shared reflection',
+          body: 'Hello planet',
+          tags: ['calm'],
+          is_shared: true,
+        },
+      },
+      cookies,
+    );
+    expect(insertRes.status).toBe(200);
+    expect(sent(1).body).toMatchObject({ space_id: dynamicSpaceId, is_shared: true });
+
+    for (const badOffset of [-1, 1.5, '50']) {
+      const bad = await post(
+        {
+          action: 'rest',
+          method: 'select',
+          table: 'journal_entries',
+          offset: badOffset,
+        },
+        cookies,
+      );
+      expect(bad.status).toBe(400);
+    }
+    expect(network).toHaveBeenCalledTimes(2);
+  });
+});

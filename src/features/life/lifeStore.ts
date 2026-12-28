@@ -34,7 +34,7 @@ interface Collections {
   gymSessions: GymSession[];
   goals: ProjectGoal[];
   trips: Trip[];
-  /** Never shared. Kept in memory only, and dropped on sign-out. */
+  /** Owner-only in-memory collection for local preview and optimistic writes. Dropped on sign-out. */
   journal: JournalEntry[];
   /** Never shared either. The partner may see two dates of it, if the player says so. */
   cycleLogs: CycleLog[];
@@ -52,6 +52,8 @@ const APIS: { [K in Kind]: FeatureApi<RowOf<K>> } = {
   cycleLogs: cycleApi,
 };
 const KINDS = Object.keys(APIS) as Kind[];
+/** Journal entries are fetched on demand inside the Journal dashboard rather than on every Life refresh. */
+const REFRESH_KINDS = KINDS.filter((kind) => kind !== 'journal');
 
 interface LifeState extends Collections {
   /** Who "me" is in the rows: the user, or a stand-in for the local preview. */
@@ -121,8 +123,12 @@ const SORT_DATE: { [K in Kind]: (row: RowOf<K>) => string } = {
 
 function sorted<K extends Kind>(kind: K, rows: RowOf<K>[]): RowOf<K>[] {
   const date = SORT_DATE[kind] as (row: RowOf<K>) => string;
-  return [...rows].sort((a, b) =>
-    date(b).localeCompare(date(a)) || b.created_at.localeCompare(a.created_at));
+  return [...rows].sort(
+    (a, b) =>
+      date(b).localeCompare(date(a)) ||
+      b.created_at.localeCompare(a.created_at) ||
+      b.id.localeCompare(a.id),
+  );
 }
 
 const clamp = (value: number, min: number, max: number) =>
@@ -322,7 +328,7 @@ export const useLifeStore = create<LifeStore>()((set, get) => {
       const before = revision;
       const target = scope;
       const [lists, partner] = await Promise.all([
-        Promise.allSettled(KINDS.map((kind) => APIS[kind].list(target))),
+        Promise.allSettled(REFRESH_KINDS.map((kind) => APIS[kind].list(target))),
         cycleApi.partnerSummary(target).catch(() => null),
         usePlanetRewardsStore.getState().refresh(),
       ]);
@@ -335,7 +341,7 @@ export const useLifeStore = create<LifeStore>()((set, get) => {
       });
       if (before !== revision) return;
       lists.forEach((result, i) => {
-        if (result.status === 'fulfilled') setRows(KINDS[i]!, () => result.value as never);
+        if (result.status === 'fulfilled') setRows(REFRESH_KINDS[i]!, () => result.value as never);
       });
     },
 
@@ -427,11 +433,17 @@ export const useLifeStore = create<LifeStore>()((set, get) => {
     removeChecklistItem: (tripId, itemId) =>
       changeChecklist(tripId, (list) => list.filter((item) => item.id !== itemId)),
 
-    // --- Private journal ----------------------------------------------------
+    // --- Journal (private by default, opt-in per-entry space sharing) -------
     createJournalEntry(input) {
       const row = tidyJournal(input);
       if (!row.body) return refuse('Write something first.');
-      return createRow('journal', { ...stamp(), user_id: get().ownerId, ...row });
+      return createRow('journal', {
+        ...row,
+        ...stamp(),
+        user_id: get().ownerId,
+        space_id: scope.spaceId,
+        is_shared: Boolean(scope.spaceId && row.is_shared),
+      });
     },
     updateJournalEntry(id, patch) {
       const row = tidyJournal(patch);

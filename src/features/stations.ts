@@ -15,7 +15,7 @@ export const STATION_ACTIONS: Record<StationId, StationAction> = {
   living_nook: { label: 'Journal & feelings', panel: 'life', tab: 'journal' },
   goals_desk: { label: 'Project goals', panel: 'life', tab: 'goals' },
   botanical_pet_corner: { label: 'Pets', panel: 'pets' },
-  reading_bookshelf: { label: 'Private journal', panel: 'life', tab: 'journal' },
+  reading_bookshelf: { label: 'Journal', panel: 'life', tab: 'journal' },
   world_portal: { label: 'Trips planner', panel: 'life', tab: 'trips' },
 };
 

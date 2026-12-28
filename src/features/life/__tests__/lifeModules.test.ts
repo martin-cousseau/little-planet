@@ -28,7 +28,7 @@ const trip = (change: Partial<TripInput> = {}): TripInput => ({
   notes: null, checklist: [], ...change,
 });
 const entry = (change: Partial<JournalInput> = {}): JournalInput => ({
-  entry_date: '2026-03-10', title: 'A day', body: 'It was good.', tags: [], ...change,
+  entry_date: '2026-03-10', title: 'A day', body: 'It was good.', tags: [], is_shared: false, ...change,
 });
 const period = (start_date: string, change: Partial<CycleInput> = {}): CycleInput => ({
   start_date, end_date: null, flow_level: 'medium', symptoms: [], notes: null, ...change,
@@ -145,14 +145,38 @@ describe('private journal', () => {
     expect(titles('')).toHaveLength(2);
   });
 
-  it('never sends a space, and asks for nobody else’s entries', async () => {
+  it('stamps active space and sharing flag on create, and avoids eager journal reads on hydrate', async () => {
     const calls = mockProxy();
     await store().hydrate(SCOPE);
-    await store().createJournalEntry(entry());
-    const journal = calls.filter((call) => call.table === 'journal_entries');
-    expect(journal[0]!.filters).toEqual([{ column: 'user_id', op: 'eq', value: 'me' }]);
-    expect(journal[1]!.values).toMatchObject({ user_id: 'me', body: 'It was good.' });
-    expect(journal[1]!.values).not.toHaveProperty('space_id');
+    expect(calls.filter((call) => call.table === 'journal_entries')).toEqual([]);
+
+    expect(await store().createJournalEntry(entry())).toBe(true);
+    expect(await store().createJournalEntry(entry({ body: 'Shared note', is_shared: true }))).toBe(true);
+
+    const journalInserts = calls.filter((call) => call.table === 'journal_entries');
+    expect(journalInserts).toHaveLength(2);
+    expect(journalInserts[0]!.values).toMatchObject({
+      user_id: 'me',
+      space_id: 'space',
+      body: 'It was good.',
+      is_shared: false,
+    });
+    expect(journalInserts[1]!.values).toMatchObject({
+      user_id: 'me',
+      space_id: 'space',
+      body: 'Shared note',
+      is_shared: true,
+    });
+  });
+
+  it('rolls back a failed shared journal insert instead of silently saving privately', async () => {
+    mockProxy((call) => {
+      if (call.table === 'journal_entries' && call.method === 'insert') throw 500;
+    });
+    await store().hydrate(SCOPE);
+    expect(await store().createJournalEntry(entry({ body: 'Share attempt', is_shared: true }))).toBe(false);
+    expect(store().journal).toEqual([]);
+    expect(store().notice).toContain('wasn’t saved');
   });
 
   it('is gone, with its drafts, as soon as another player signs in', async () => {

@@ -83,6 +83,7 @@ const rest = z
       filters: filters.optional(),
       order: z.array(z.strictObject({ column, ascending: z.boolean() })).max(3).optional(),
       limit: z.number().int().min(1).max(1000).optional(),
+      offset: z.number().int().min(0).max(2147483647).optional(),
     }),
     z.strictObject({
       action: z.literal('rest'),
@@ -179,6 +180,15 @@ const rpc = z.discriminatedUnion('name', [
       p_outfit: z.record(z.string(), z.json()),
     }),
   }),
+  z.strictObject({
+    action: z.literal('rpc'),
+    name: z.literal('get_member_journal_overview'),
+    args: z.strictObject({
+      p_space_id: z.uuid(),
+      p_target_user_id: z.uuid(),
+    }),
+    beforeDate: z.iso.date().optional(),
+  }),
 ]);
 
 const setPartnerNickname = z.strictObject({
@@ -220,6 +230,7 @@ const requestSchema = z.union([
 ]);
 
 type RestInput = z.infer<typeof rest>;
+type RpcInput = z.infer<typeof rpc>;
 
 function reply(data: unknown, status = 200): NextResponse {
   return NextResponse.json(data, { status, headers: { 'Cache-Control': 'private, no-store' } });
@@ -251,6 +262,9 @@ function restPath(input: RestInput): string {
       );
     }
     query.set('limit', String(input.limit ?? 1000));
+    if (input.offset !== undefined) {
+      query.set('offset', String(input.offset));
+    }
   }
   const conditions = input.method === 'insert' ? [] : (input.filters ?? []);
   for (const item of conditions) {
@@ -261,6 +275,20 @@ function restPath(input: RestInput): string {
     query.append(item.column, `${item.op}.${value}`);
   }
   return `/rest/v1/${input.table}${query.size ? `?${query}` : ''}`;
+}
+
+function rpcPath(input: RpcInput): string {
+  if (input.name !== 'get_member_journal_overview') {
+    return `/rest/v1/rpc/${input.name}`;
+  }
+  const query = new URLSearchParams({
+    order: 'out_entry_date.desc',
+    limit: '500',
+  });
+  if (input.beforeDate) {
+    query.set('out_entry_date', `lt.${input.beforeDate}`);
+  }
+  return `/rest/v1/rpc/${input.name}?${query}`;
 }
 
 async function sendOtp(address: string): Promise<NextResponse> {
@@ -432,7 +460,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         request,
         async (token) => {
           if (!token) throw new ApiError(401);
-          return reply(await supabase(`/rest/v1/rpc/${input.name}`, { token, body: input.args }));
+          return reply(await supabase(rpcPath(input), { token, body: input.args }));
         },
         onError,
       );

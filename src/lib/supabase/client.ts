@@ -199,14 +199,25 @@ export type Trip = Timestamps & {
   notes: string | null;
   checklist: ChecklistItem[];
 };
-/** Only ever readable by its author. */
+/** Readable by its author, and by current space members when explicitly shared. */
 export type JournalEntry = Timestamps & {
   id: string;
   user_id: string;
+  space_id: string | null;
   entry_date: string;
   title: string;
   body: string;
   tags: string[];
+  is_shared: boolean;
+};
+
+export type JournalDayStatus = 'private' | 'shared';
+
+export type JournalOverviewRow = {
+  out_entry_date: string;
+  out_status: JournalDayStatus;
+  out_total_entries: number | string | null;
+  out_shared_count: number | string;
 };
 export type FlowLevel = 'spotting' | 'light' | 'medium' | 'heavy';
 /** Only ever readable by its author. See `getPartnerCycleSummary` for what may be shared. */
@@ -287,25 +298,57 @@ export function isNotConfigured(error: unknown): boolean {
   return error instanceof RequestError && error.code === 'SUPABASE_NOT_CONFIGURED';
 }
 
-/** Same-origin JSON POST, shared with the passkey routes. */
-export async function postJson<T>(path: string, body: object): Promise<T> {
-  const response = await fetch(path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-    credentials: 'same-origin',
-    cache: 'no-store',
-    signal: AbortSignal.timeout(30_000),
-  });
-  if (!response.ok) {
-    const data = await response.json().catch(() => null);
-    throw new RequestError(response.status, data?.error?.message, data?.error?.code);
+function combineSignal(userSignal?: AbortSignal): { signal: AbortSignal; cleanup: () => void } {
+  const timeout = AbortSignal.timeout(30_000);
+  if (!userSignal) return { signal: timeout, cleanup: () => {} };
+  if (typeof AbortSignal.any === 'function') {
+    return { signal: AbortSignal.any([timeout, userSignal]), cleanup: () => {} };
   }
-  return response.json();
+  const controller = new AbortController();
+  const abort = () => controller.abort(userSignal.reason ?? timeout.reason);
+  if (userSignal.aborted || timeout.aborted) {
+    abort();
+    return { signal: controller.signal, cleanup: () => {} };
+  }
+  userSignal.addEventListener('abort', abort, { once: true });
+  timeout.addEventListener('abort', abort, { once: true });
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      userSignal.removeEventListener('abort', abort);
+      timeout.removeEventListener('abort', abort);
+    },
+  };
 }
 
-function call<T>(action: string, params: object = {}): Promise<T> {
-  return postJson<T>('/api/supabase', { action, ...params });
+/** Same-origin JSON POST, shared with the passkey routes. */
+export async function postJson<T>(
+  path: string,
+  body: object,
+  options: { signal?: AbortSignal } = {},
+): Promise<T> {
+  const { signal, cleanup } = combineSignal(options.signal);
+  try {
+    const response = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      credentials: 'same-origin',
+      cache: 'no-store',
+      signal,
+    });
+    if (!response.ok) {
+      const data = await response.json().catch(() => null);
+      throw new RequestError(response.status, data?.error?.message, data?.error?.code);
+    }
+    return response.json();
+  } finally {
+    cleanup();
+  }
+}
+
+function call<T>(action: string, params: object = {}, options?: { signal?: AbortSignal }): Promise<T> {
+  return postJson<T>('/api/supabase', { action, ...params }, options);
 }
 
 // --- Auth -------------------------------------------------------------------
@@ -418,12 +461,15 @@ export async function signOut(): Promise<void> {
 export function selectRows<T extends keyof Tables>(
   table: T,
   query: {
+    columns?: readonly (keyof Tables[T] & string)[];
     filters?: Filter<Tables[T]>[];
     order?: { column: keyof Tables[T] & string; ascending: boolean }[];
     limit?: number;
+    offset?: number;
   } = {},
+  options?: { signal?: AbortSignal },
 ): Promise<Tables[T][]> {
-  return call('rest', { method: 'select', table, ...query });
+  return call('rest', { method: 'select', table, ...query }, options);
 }
 
 export function insertRows<T extends Insertable>(
@@ -571,6 +617,27 @@ export async function getPartnerCycleSummary(
     args: { p_space_id: spaceId },
   });
   return rows[0] ?? null;
+}
+
+/** Safe calendar metadata and permitted totals for one member's journal. */
+export function getMemberJournalOverview(
+  spaceId: string,
+  targetUserId: string,
+  beforeDate?: string,
+  options?: { signal?: AbortSignal },
+): Promise<JournalOverviewRow[]> {
+  return call(
+    'rpc',
+    {
+      name: 'get_member_journal_overview',
+      args: {
+        p_space_id: spaceId,
+        p_target_user_id: targetUserId,
+      },
+      ...(beforeDate ? { beforeDate } : {}),
+    },
+    options,
+  );
 }
 
 export type DailyCheckinAwardResult = {

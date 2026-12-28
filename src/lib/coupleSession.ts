@@ -101,12 +101,14 @@ async function loadMembers(spaceId: string, userId: string, preferredPartnerUser
 
   const spaceMembers: SpaceMemberSummary[] = others.map((member, index) => {
     const profile = profiles.find((item) => item.id === member.user_id);
-    const displayName = profile?.display_name?.trim() || `Member ${index + 1}`;
+    const profileDisplayName = profile?.display_name?.trim() || null;
+    const displayName = profileDisplayName || `Member ${index + 1}`;
     return {
       userId: member.user_id,
       role: member.role,
       joinedAt: member.joined_at ?? '',
       displayName,
+      profileDisplayName,
       outfit: hydrateMemberOutfit(member, wardrobes, profiles),
       outfitRev: outfitRevs[member.user_id] ?? 0,
       online: false,

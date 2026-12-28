@@ -10,7 +10,7 @@ Little Planet blends **modern Habbo-style 2:1 isometric pixel craft** (`studio_6
 
 - **Living Shared World:** Walk, chat, emote, and co-build in customizable multi-level hubs starting with the **University Coffee Atrium**, linked via walkable portals to unlimited future hubs.
 - **Character & Multi-Species Pets:** 56-cell paper-doll wardrobe customization and parametric `quad_pet_64` companions (cats, dogs, bunnies, and more).
-- **Digital Twin Life Modules:** Daily check-ins, shared goals & quests, gym sessions, trips & memories, plus strictly owner-only private modules (intimate journal & cycle tracker) enforced by 3-tier Supabase Row-Level Security.
+- **Digital Twin Life Modules:** Daily check-ins, shared goals & quests, gym sessions, trips & memories, private-by-default journal with opt-in per-entry space sharing and fullscreen calendar dashboards, plus a strictly owner-only cycle tracker enforced by 3-tier Supabase Row-Level Security.
 - **iOS-First Standalone PWA:** Safe-area edge-to-edge layout, integer-scaled crisp Canvas2D rendering, Face ID WebAuthn passkeys + 6-digit email OTP.
 
 ## Tech Stack

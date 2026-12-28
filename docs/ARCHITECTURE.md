@@ -40,5 +40,5 @@ The starter hub is the **University Coffee Atrium** (`24×20` tiles, two elevati
 All Supabase API calls flow through a server-side HttpOnly cookie proxy (`app/api/supabase/route.ts`), with short-lived in-memory tokens for 2-player Realtime Presence & 10 Hz movement Broadcast.
 
 - **Tier 1 — Shared Space World:** Worlds, furniture placements, shared lists, pets, and quests readable/writable by members of the same Space.
-- **Tier 2 — Opt-In Shared:** Mood check-ins or gentle cycle cues shared only when explicitly toggled by the author.
-- **Tier 3 — Strictly Owner-Only Private:** Intimate journal entries, private check-in notes, and cycle logs enforced at the PostgreSQL RLS layer (`auth.uid() = owner_id`) so even a Space partner receives zero rows.
+- **Tier 2 — Opt-In Shared:** Mood check-ins, project goals, journal entries explicitly marked `is_shared = true` within a Space, safe journal calendar day-status metadata via `get_member_journal_overview`, or gentle cycle cues shared only when toggled by the author.
+- **Tier 3 — Strictly Owner-Only Private:** Private journal entries (`is_shared = false` and legacy unbound entries), private check-in notes, and raw cycle logs enforced at the PostgreSQL RLS layer (`auth.uid() = user_id`) so non-owners receive zero rows.

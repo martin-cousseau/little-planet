@@ -1,18 +1,26 @@
 'use client';
 
-import { PencilIcon } from '@/hud/icons';
+import { LockIcon, PencilIcon } from '@/hud/icons';
 import { useWorldStore } from '@/store/worldStore';
 import { TrashIcon } from '../shared/icons';
 import {
   Choices, DeleteButton, Empty, Field, Group, ICON_BUTTON, QUIET, SectionTitle, TextArea, TextInput, Toggle,
 } from '../shared/ui';
 import { daysBetween, summarizeCycle, type CycleSummary } from './cycleMath';
-import { PrivateBadge } from './JournalPanel';
 import { isCycleShared, useLifeStore } from './lifeStore';
 import { dateOrNull, FormButtons, formatDay, formatShortDay, NewButton, today, useDraft, useSave } from './panelKit';
 import { FLOW_LEVELS, LIMITS, SYMPTOMS, type CycleInput } from './types';
 
 type Draft = CycleInput & { id: string | null };
+
+function CyclePrivacyBadge({ shared }: { shared: boolean }) {
+  return (
+    <p className="flex items-center justify-center gap-2 rounded-2xl border border-[var(--lp-accent-sage)]/60 bg-[var(--lp-accent-sage)]/20 px-3 py-2.5 text-[13px] font-semibold">
+      <LockIcon size={15} />
+      {shared ? 'Private · Only period dates are shared' : 'Private · Only you can read this'}
+    </p>
+  );
+}
 
 function untilNext({ daysUntilNextPeriod: days }: CycleSummary): string {
   if (days === 0) return 'expected today';
@@ -129,7 +137,7 @@ export function CyclePanel() {
   const partner = useWorldStore((state) => state.partnerNickname);
   const { draft, open } = useDraft<Draft>('cycle');
   const shared = isCycleShared(logs);
-  const badge = <PrivateBadge text={shared ? 'Private · Only period dates are shared' : undefined} />;
+  const badge = <CyclePrivacyBadge shared={shared} />;
 
   if (draft) {
     return (

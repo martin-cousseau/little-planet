@@ -5,9 +5,12 @@
  * that a too-generous query can never leak into the card:
  *   Tier 1, shared space data: gym sessions of either player.
  *   Tier 2, opt-in sharing: check-ins and goals the partner marked as shared,
- *     and the two period dates of `get_partner_cycle_phase_summary`.
- *   Tier 3, owner only: raw cycle logs, and journal entries. Cycle logs are read
- *     for the player's own card only. Journal entries are never read at all.
+ *     explicitly shared journal entries (scoped to the space, read only inside
+ *     the Journal dashboard), and the two period dates of
+ *     `get_partner_cycle_phase_summary`.
+ *   Tier 3, owner only: private journal entries and raw cycle logs. Cycle logs
+ *     are read for the player's own card only. Journal entries (shared or
+ *     private) are never read by the character inspector at all.
  */
 
 import { resolveNb3Presentation } from '@/engine/paperDoll';

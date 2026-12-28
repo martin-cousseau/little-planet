@@ -67,10 +67,10 @@ const DOCK_TABS: TabMeta[] = [
     eyebrow: 'Slatted Timber Nook & Mirror',
     title: 'Wardrobe & Private Vault',
     summary:
-      'Customize your 56-cell studio_64 paper-doll avatar and keep intimate journal & cycle logs strictly private.',
+      'Customize your 56-cell studio_64 paper-doll avatar, write private or opt-in shared journal entries, and keep cycle logs private.',
     items: [
       { label: 'Paper-Doll Wardrobe (56-cell)', meta: 'Phase 1 · Next' },
-      { label: 'Private Journal (Owner-Only RLS)', meta: 'Phase 3 · Planned' },
+      { label: 'Journal (Private by Default, Opt-In Sharing)', meta: 'Phase 3 · Ready' },
       { label: 'Cycle Tracker + Optional Gentle Cue', meta: 'Phase 3 · Planned' },
     ],
   },

@@ -1,11 +1,13 @@
 import type {
   ChecklistItem, CycleLog, DailyCheckin, FlowLevel, GoalStatus, GymExercise, GymSession,
-  JournalEntry, ProjectGoal, Trip, TripStatus,
+  JournalDayStatus, JournalEntry, JournalOverviewRow, ProjectGoal, Trip, TripStatus,
 } from '@/lib/supabase/client';
+import type { JournalHistoryOptions, JournalOverview } from '@/lib/supabase/features';
 
 export type {
   ChecklistItem, CycleLog, DailyCheckin, FlowLevel, GoalStatus, GymExercise, GymSession,
-  JournalEntry, ProjectGoal, Trip, TripStatus,
+  JournalDayStatus, JournalEntry, JournalHistoryOptions, JournalOverview, JournalOverviewRow,
+  ProjectGoal, Trip, TripStatus,
 };
 
 export type CheckinMood = 'radiant' | 'good' | 'calm' | 'tired' | 'low' | 'stressed';
@@ -50,6 +52,17 @@ export type GymInput = Omit<GymSession, Stored>;
 export type GoalInput = Omit<ProjectGoal, Stored>;
 export type TripInput = Omit<Trip, Stored | 'created_by'>;
 export type JournalInput = Omit<JournalEntry, Stored>;
+
+export type JournalMode = 'self' | 'partner';
+
+export type JournalCalendarStatus = 'not_entered' | 'private' | 'shared';
+
+export interface JournalTarget {
+  mode: JournalMode;
+  userId: string;
+  nickname: string;
+}
+
 /** Sharing is one switch for the whole tracker, not a field of one log. */
 export type CycleInput = Omit<CycleLog, Stored | 'share_phase_summary'>;
 
