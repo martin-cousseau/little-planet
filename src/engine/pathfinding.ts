@@ -1,0 +1,232 @@
+import { footprintToAABB, tileToWorldCenter, velocityToDirection8, worldToTile, type WorldPoint } from './isoMath';
+import { MinHeap } from './minHeap';
+import type { FurniturePlacement, StairSlope, WalkTile } from './types';
+
+export { ISO_VERTICAL_SPEED_MULTIPLIER } from './isoMath';
+export const PLAYER_WALK_SPEED_PX_PER_SEC = 96;
+export const PLAYER_WALK_SPEED_TILES_PER_SEC = 3;
+export const WALK_ANIM_FPS = 10.5;
+export const BREATH_CYCLE_SEC = 3.4;
+export const BLINK_INTERVAL_SEC = 4.3;
+export const BLINK_DURATION_SEC = 0.13;
+export const MAX_STEP_HEIGHT = 0.5;
+
+export interface WalkGrid {
+  width: number;
+  height: number;
+  tiles: WalkTile[][];
+}
+
+export function buildWalkGrid(
+  width: number, height: number, floorHeightmap: readonly (readonly number[])[],
+  furniture: readonly FurniturePlacement[] = [], stairs: readonly StairSlope[] = [],
+): WalkGrid {
+  const tiles = Array.from({ length: height }, (_, y) =>
+    Array.from({ length: width }, (_, x): WalkTile => {
+      const elevation = floorHeightmap[y]?.[x] ?? 0;
+      return { x, y, elevation, walkable: Number.isFinite(elevation) };
+    }));
+  for (const slope of stairs) {
+    const tile = tiles[slope.tileY]?.[slope.tileX];
+    if (tile) tile.stairSlope = slope;
+  }
+  for (const item of furniture) {
+    const box = footprintToAABB(item.x, item.y, item.z, item, item.rotation);
+    for (let y = Math.max(0, Math.floor(box.yMin)); y < Math.min(height, box.yMax); y++) {
+      for (let x = Math.max(0, Math.floor(box.xMin)); x < Math.min(width, box.xMax); x++) {
+        const tile = tiles[y]![x]!;
+        if (!item.walkable && item.layer !== 'floor_decal' && item.layer !== 'overlay') tile.walkable = false;
+        if (item.stackableSurfaceZ !== undefined) {
+          tile.surfaceZ = Math.max(tile.surfaceZ ?? -Infinity, item.stackableSurfaceZ);
+        }
+      }
+    }
+  }
+  return { width, height, tiles };
+}
+
+export function getElevationAt(grid: WalkGrid, x: number, y: number): number {
+  const tile = grid.tiles[Math.floor(y)]?.[Math.floor(x)];
+  const slope = tile?.stairSlope;
+  if (!slope) return tile?.elevation ?? 0;
+  const t = slope.axis === 'x' ? x - slope.tileX : y - slope.tileY;
+  return slope.zStart + (slope.zEnd - slope.zStart) * t;
+}
+
+export function isWalkable(grid: WalkGrid, tx: number, ty: number): boolean {
+  return grid.tiles[ty]?.[tx]?.walkable ?? false;
+}
+
+/** Compare the heights at the shared edge. Stairs have closed sides. */
+function connected(a: WalkTile | undefined, b: WalkTile | undefined): boolean {
+  if (!a?.walkable || !b?.walkable) return false;
+  const axis = a.x === b.x ? 'y' : 'x';
+  const up = a[axis] < b[axis];
+  const start = a.stairSlope;
+  const end = b.stairSlope;
+  if ((start && start.axis !== axis) || (end && end.axis !== axis)) return false;
+  const from = start ? (up ? start.zEnd : start.zStart) : a.elevation;
+  const to = end ? (up ? end.zStart : end.zEnd) : b.elevation;
+  return Math.abs(from - to) <= MAX_STEP_HEIGHT;
+}
+
+export function canMoveBetween(grid: WalkGrid, x: number, y: number, tx: number, ty: number): boolean {
+  if (Math.max(Math.abs(x - tx), Math.abs(y - ty)) !== 1) return false;
+  const a = grid.tiles[y]?.[x];
+  const b = grid.tiles[ty]?.[tx];
+  if (x === tx || y === ty) return connected(a, b);
+  const c = grid.tiles[y]?.[tx];
+  const d = grid.tiles[ty]?.[x];
+  return connected(a, c) && connected(a, d) && connected(c, b) && connected(d, b)
+    && Math.abs(a!.elevation - b!.elevation) <= MAX_STEP_HEIGHT;
+}
+
+type TilePoint = Pick<WorldPoint, 'x' | 'y'>;
+
+function octile(x: number, y: number) {
+  return Math.max(x, y) + (Math.SQRT2 - 1) * Math.min(x, y);
+}
+
+interface SearchNode extends TilePoint {
+  cost: number;
+  estimate: number;
+  distance: number;
+  parent?: SearchNode;
+}
+
+/** Returns tile-center waypoints excluding the start. Empty means no movement. */
+export function findPath(
+  grid: WalkGrid, start: TilePoint, goal: TilePoint,
+  { maxIterations = grid.width * grid.height, allowNearestReachable = false } = {},
+): WorldPoint[] {
+  const from = worldToTile(start);
+  const to = worldToTile(goal);
+  if (!isWalkable(grid, from.x, from.y) || (!allowNearestReachable && !isWalkable(grid, to.x, to.y))) return [];
+  const frontier = new MinHeap<SearchNode>((a, b) =>
+    a.estimate - b.estimate || a.distance - b.distance || a.y - b.y || a.x - b.x);
+  const best = new Float64Array(grid.width * grid.height).fill(Infinity);
+  function enqueue(x: number, y: number, cost: number, parent?: SearchNode) {
+    const index = y * grid.width + x;
+    if (cost >= best[index]!) return;
+    best[index] = cost;
+    const distance = octile(Math.abs(x - to.x), Math.abs(y - to.y));
+    frontier.push({ x, y, cost, distance, estimate: cost + distance, parent });
+  }
+  enqueue(from.x, from.y, 0);
+  let nearest: SearchNode | undefined;
+  let iterations = 0;
+  while (iterations < maxIterations) {
+    const node = frontier.pop();
+    if (!node) break;
+    if (node.cost !== best[node.y * grid.width + node.x]) continue;
+    iterations++;
+    if (!nearest || node.distance < nearest.distance ||
+        (node.distance === nearest.distance && node.cost < nearest.cost)) nearest = node;
+    if (!node.distance) break;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const x = node.x + dx;
+        const y = node.y + dy;
+        if (canMoveBetween(grid, node.x, node.y, x, y)) {
+          enqueue(x, y, node.cost + (dx && dy ? Math.SQRT2 : 1), node);
+        }
+      }
+    }
+  }
+  if (!nearest || (nearest.distance && !allowNearestReachable)) return [];
+  const path: WorldPoint[] = [];
+  for (let node: SearchNode = nearest; node.parent; node = node.parent) {
+    const center = tileToWorldCenter(node.x, node.y);
+    center.z = getElevationAt(grid, center.x, center.y);
+    path.push(center);
+  }
+  return path.reverse();
+}
+
+/** Spend a frame's entire movement budget, including across waypoint boundaries. */
+export function stepPathFollower(
+  currentPos: WorldPoint, path: readonly WorldPoint[], dtSeconds: number, grid: WalkGrid,
+  speedTilesPerSec = PLAYER_WALK_SPEED_TILES_PER_SEC,
+) {
+  let { x, y } = currentPos;
+  let budget = Math.max(0, dtSeconds) * Math.max(0, speedTilesPerSec);
+  let index = 0;
+  let vx = 0;
+  let vy = 0;
+  for (const goal of path) {
+    const dx = goal.x - x;
+    const dy = goal.y - y;
+    const distance = Math.hypot(dx, dy);
+    if (distance > 1e-8) {
+      if (budget <= 0) break;
+      vx = dx / distance * speedTilesPerSec;
+      vy = dy / distance * speedTilesPerSec;
+      if (distance > budget + 1e-8) {
+        x += dx * budget / distance;
+        y += dy * budget / distance;
+        break;
+      }
+      budget -= distance;
+    }
+    x = goal.x;
+    y = goal.y;
+    index++;
+  }
+  const arrived = index === path.length;
+  return {
+    position: { x, y, z: getElevationAt(grid, x, y) },
+    velocity: arrived ? { vx: 0, vy: 0 } : { vx, vy },
+    facing: velocityToDirection8(vx, vy), remainingPath: path.slice(index), arrived,
+  };
+}
+
+/** Slide a square footprint along walls. Sweep the leading edge in short steps
+ * so even a long frame cannot skip a solid tile or a stair entrance. */
+export function slideMove(
+  currentPos: WorldPoint, vx: number, vy: number, dtSeconds: number, grid: WalkGrid, radius = 0.2,
+) {
+  const position = { ...currentPos };
+  const dt = Math.max(0, dtSeconds);
+  const steps = Math.max(1, Math.ceil(Math.max(Math.abs(vx), Math.abs(vy)) * dt * 4));
+  const r = Math.max(0, Math.min(0.499, radius));
+  function advance(axis: 'x' | 'y', delta: number) {
+    if (!delta) return false;
+    const cross = axis === 'x' ? position.y : position.x;
+    const sign = Math.sign(delta);
+    const target = position[axis] + delta;
+    const edge = Math.floor(target + sign * r);
+    const center = Math.floor(position[axis]);
+    if (edge !== center) {
+      for (let i = Math.floor(cross - r); i <= Math.floor(cross + r); i++) {
+        const valid = axis === 'x'
+          ? canMoveBetween(grid, center, i, edge, i)
+          : canMoveBetween(grid, i, center, i, edge);
+        if (!valid) {
+          const limit = sign > 0 ? center + 1 - r - 1e-8 : center + r + 1e-8;
+          if ((limit - position[axis]) * sign > 0) position[axis] = limit;
+          return true;
+        }
+      }
+    }
+    position[axis] = target;
+    return false;
+  }
+  let blockedX = false;
+  let blockedY = false;
+  for (let i = 0; i < steps; i++) {
+    blockedX = advance('x', vx * dt / steps) || blockedX;
+    blockedY = advance('y', vy * dt / steps) || blockedY;
+  }
+  position.z = getElevationAt(grid, position.x, position.y);
+  return { position, blockedX, blockedY };
+}
+
+export function sampleLivingMotion(timeSec: number, phaseOffset: number, isMoving: boolean) {
+  const t = timeSec + phaseOffset;
+  const blinkTime = ((t % BLINK_INTERVAL_SEC) + BLINK_INTERVAL_SEC) % BLINK_INTERVAL_SEC;
+  return {
+    walkFrameIndex: isMoving ? ((Math.floor(t * WALK_ANIM_FPS) % 4) + 4) % 4 : 0,
+    breathOffsetPx: Math.round(Math.sin(t * Math.PI * 2 / BREATH_CYCLE_SEC)),
+    isBlinking: blinkTime >= BLINK_INTERVAL_SEC - BLINK_DURATION_SEC,
+  };
+}

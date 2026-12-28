@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   clampIntegerZoom,
+  footprintToAABB, isoToScreen, pickTileAtScreen, projectAABBToScreenBounds, screenDirectionToIsoVelocity,
+  screenToIso, tileToWorldCenter, velocityToDirection8, worldToTile,
   ELEVATION_STEP_PX,
   screenToWorld,
   TILE_HEIGHT,
@@ -55,5 +57,58 @@ describe('isoMath (2:1 isometric projection)', () => {
     expect(clampIntegerZoom(2.4)).toBe(2);
     expect(clampIntegerZoom(2.6)).toBe(3);
     expect(clampIntegerZoom(7)).toBe(4);
+  });
+});
+
+describe('world geometry', () => {
+  const camera = { originX: 100, originY: 50, zoom: 2 } as const;
+
+  it('uses a stable footprint origin during rotation and projects all extremes', () => {
+    const size = { width: 3, depth: 1, height: 2 };
+    const rotated = footprintToAABB(1, 2, 1, size, 90);
+    expect(rotated).toEqual({ xMin: 1, xMax: 2, yMin: 2, yMax: 5, zMin: 1, zMax: 3 });
+    expect(footprintToAABB(1, 2, 1, size, 270)).toEqual(rotated);
+    expect(footprintToAABB(1, 2, 1, size, 180).xMax).toBe(4);
+    expect(projectAABBToScreenBounds(rotated, camera)).toEqual({ left: -28, right: 100, top: 2, bottom: 130 });
+  });
+
+  it('round-trips aliases and floors negative tile coordinates', () => {
+    const point = tileToWorldCenter(-2, 3, 1.5);
+    expect(screenToIso(isoToScreen(point, camera), camera, point.z)).toEqual(point);
+    expect(worldToTile(point)).toEqual({ x: -2, y: 3 });
+  });
+
+  it('picks the mezzanine before the underlying floor, with safe grid clipping', () => {
+    const screen = isoToScreen(tileToWorldCenter(3, 3, 2), camera);
+    const height = (x: number, y: number) => {
+      expect(x >= 0 && x < 4 && y >= 0 && y < 4).toBe(true);
+      return x === 3 && y === 3 ? 2 : 0;
+    };
+    expect(pickTileAtScreen(screen, camera, height, 8, 4, 4)).toEqual({ x: 3, y: 3, z: 2 });
+    expect(pickTileAtScreen(screen, camera, height, 1, 4, 4)).toEqual({ x: 1, y: 1, z: 0 });
+    expect(pickTileAtScreen({ x: 999, y: 0 }, camera, height, 8, 4, 4)).toBeNull();
+  });
+
+  it('visits fractional surfaces between integer ray samples', () => {
+    const screen = isoToScreen({ x: 2.1, y: 3.9, z: 1.5 }, camera);
+    expect(pickTileAtScreen(screen, camera, (x, y) => x === 2 && y === 3 ? 1.5 : 0))
+      .toEqual({ x: 2, y: 3, z: 1.5 });
+  });
+
+  it('preserves joystick strength with 0.72 vertical speed and a stable idle facing', () => {
+    const north = screenDirectionToIsoVelocity(0, -1);
+    expect(Math.hypot(north.vx, north.vy)).toBeCloseTo(0.72);
+    expect(north.vx).toBe(north.vy);
+    const east = screenDirectionToIsoVelocity(0.5, 0);
+    expect(Math.hypot(east.vx, east.vy)).toBeCloseTo(0.5);
+    expect(east.vx).toBe(-east.vy);
+    expect(velocityToDirection8(0, 0, 'W')).toBe('W');
+  });
+
+  it.each([
+    [1, 0, 'SE'], [0, 1, 'SW'], [-1, 0, 'NW'], [0, -1, 'NE'],
+    [1, 1, 'S'], [-1, -1, 'N'], [1, -1, 'E'], [-1, 1, 'W'],
+  ] as const)('faces with world velocity %i, %i', (vx, vy, facing) => {
+    expect(velocityToDirection8(vx, vy)).toBe(facing);
   });
 });

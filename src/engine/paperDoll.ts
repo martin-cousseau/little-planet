@@ -1,0 +1,273 @@
+import type { CharacterAction, Direction8, OutfitConfig, PetEntity } from './types';
+
+export const CELL_SIZE = 64;
+export const SHEET_COLS = 8;
+export const SHEET_ROWS = 7;
+export const SHEET_WIDTH = SHEET_COLS * CELL_SIZE;
+export const SHEET_HEIGHT = SHEET_ROWS * CELL_SIZE;
+export const OUTLINE = '#2E1F33';
+const directions: Direction8[] = ['S', 'SE', 'E', 'NE', 'N', 'NW', 'W', 'SW'];
+const poses: CharacterAction[] = ['sit', 'wave', 'coffee', 'sleep', 'study', 'custom'];
+
+/** Idle and four walk rows in compass order, then front/back action poses. */
+export function sheetCell(facing: Direction8, action: CharacterAction, walkFrame = 0) {
+  const pose = poses.indexOf(action);
+  const col = pose < 0 ? directions.indexOf(facing) : pose;
+  const row = pose >= 0 ? (facing.includes('N') ? 6 : 5)
+    : action === 'walk' ? 1 + ((Math.floor(walkFrame) % 4) + 4) % 4 : 0;
+  return { x: col * CELL_SIZE, y: row * CELL_SIZE };
+}
+
+type Sheet = HTMLCanvasElement | OffscreenCanvas;
+export type PixelContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+export type SpriteImage = HTMLImageElement | ImageBitmap | Sheet;
+export type ImageLoader = (url: string) => Promise<SpriteImage>;
+
+export const loadImage: ImageLoader = (url) => new Promise((resolve, reject) => {
+  if (typeof Image === 'undefined') return reject(new Error('No image decoder'));
+  const image = new Image();
+  image.onload = () => resolve(image);
+  image.onerror = () => reject(new Error('Image unavailable'));
+  image.src = url;
+});
+
+function createCanvas(width: number, height: number): Sheet | null {
+  if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(width, height);
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  return canvas;
+}
+
+const layers = ['body', 'pants', 'shoes', 'top', 'hair', 'hat'] as const;
+function outfitKey(outfit: OutfitConfig) {
+  return JSON.stringify([outfit.skin, ...layers.map(k => outfit[k]), Object.entries(outfit.palette ?? {}).sort()]);
+}
+
+function isImage(value?: string | null): value is string {
+  return !!value && /(?:\.png(?:[?#].*)?$|^data:image\/png|^blob:)/i.test(value);
+}
+
+interface CacheOptions {
+  canvasFactory?: typeof createCanvas;
+  imageLoader?: ImageLoader;
+}
+
+/** Missing or pending sheets return null so the live procedural pose stays visible. */
+export class PaperDollCache {
+  private entries = new Map<string, { sheet: Sheet | null; pending: Promise<Sheet | null> }>();
+
+  constructor(private readonly options: CacheOptions = {}) {}
+
+  private entry(outfit: OutfitConfig) {
+    const key = outfitKey(outfit);
+    const cached = this.entries.get(key);
+    if (cached) return cached;
+    const pending = this.compose(outfit).catch(() => null);
+    const entry = { sheet: null as Sheet | null, pending };
+    this.entries.set(key, entry);
+    pending.then(sheet => { entry.sheet = sheet; });
+    return entry;
+  }
+
+  getSheet(outfit: OutfitConfig) {
+    return this.entry(outfit).sheet;
+  }
+
+  load(outfit: OutfitConfig) {
+    return this.entry(outfit).pending;
+  }
+
+  invalidate(outfit: OutfitConfig) {
+    this.entries.delete(outfitKey(outfit));
+  }
+
+  clear() {
+    this.entries.clear();
+  }
+
+  private async compose(outfit: OutfitConfig) {
+    const base = isImage(outfit.body) ? outfit.body : outfit.skin;
+    if (!isImage(base)) return null;
+    const sheet = (this.options.canvasFactory ?? createCanvas)(SHEET_WIDTH, SHEET_HEIGHT);
+    const ctx = sheet?.getContext('2d');
+    if (!sheet || !ctx) return null;
+    const urls = [base, ...layers.slice(1).map(k => outfit[k]).filter(isImage)];
+    const images = await Promise.all(urls.map(this.options.imageLoader ?? loadImage));
+    ctx.imageSmoothingEnabled = false;
+    for (const image of images) ctx.drawImage(image, 0, 0, SHEET_WIDTH, SHEET_HEIGHT);
+    return sheet;
+  }
+}
+
+/** Draw in native sprite pixels, snapping both edges for fractional preview sizes.
+ * Coordinates are relative to the center of the sprite's feet.
+ */
+function pixelBrush(ctx: PixelContext, x: number, y: number, size: number) {
+  const scale = size / CELL_SIZE;
+  const px = (value: number) => Math.round(value * scale);
+  const ox = Math.round(x);
+  const oy = Math.round(y);
+  function rect(left: number, top: number, w: number, h: number, color: string) {
+    ctx.fillStyle = color;
+    ctx.fillRect(ox + px(left), oy + px(top), px(left + w) - px(left), px(top + h) - px(top));
+  }
+  function round(left: number, top: number, w: number, h: number, color: string, cut: number) {
+    rect(left, top + cut, w, h - 2 * cut, color);
+    for (let i = 0; i < cut; i++) {
+      const inset = cut - i;
+      rect(left + inset, top + i, w - inset * 2, 1, color);
+      rect(left + inset, top + h - i - 1, w - inset * 2, 1, color);
+    }
+  }
+  function shape(left: number, top: number, w: number, h: number, color: string, cut = 1) {
+    round(left, top, w, h, OUTLINE, cut);
+    round(left + 1, top + 1, w - 2, h - 2, color, Math.max(0, cut - 1));
+  }
+  function eye(left: number, top: number, blink: boolean) {
+    if (blink) return rect(left, top + 2, 2, 1, OUTLINE);
+    rect(left, top, 2, 3, OUTLINE);
+    rect(left, top, 1, 1, '#fff8ec');
+    rect(left + 1, top + 2, 1, 1, '#966083');
+  }
+  return { rect, shape, eye };
+}
+
+interface Pose {
+  outfit: OutfitConfig;
+  facing: Direction8;
+  walkFrame: number;
+  breathOffsetPx: number;
+  isBlinking: boolean;
+  action: CharacterAction;
+}
+
+export function drawProceduralStudio64(
+  ctx: PixelContext, x: number, y: number, cellSize: number,
+  { outfit, facing, walkFrame, breathOffsetPx, isBlinking, action }: Pose,
+) {
+  const { rect, shape, eye } = pixelBrush(ctx, x, y, cellSize);
+  const color = (key: 'skin' | typeof layers[number], fallback: string) => {
+    const slot = outfit[key];
+    return outfit.palette?.[key] ?? (slot?.startsWith('#') ? slot : fallback);
+  };
+  const skin = color('skin', '#f6bc92');
+  const pants = color('pants', '#53607c');
+  const top = color('top', '#91bca5');
+  const hair = color('hair', '#774653');
+  const shoes = color('shoes', '#a65344');
+  const back = facing.includes('N');
+  const side = facing.includes('E') ? 1 : facing.includes('W') ? -1 : 0;
+  const sitting = action === 'sit' || action === 'study' || action === 'sleep';
+  const swing = action === 'walk' ? [0, 1, 0, -1][walkFrame % 4] ?? 0 : 0;
+  const lift = Math.round(breathOffsetPx) + (sitting ? 6 : 0) - Math.abs(swing);
+  const head = lift - 48;
+
+  // Ankles, turned-out shoes, and a single pixel of light along each sole.
+  for (const leg of [-1, 1]) {
+    const stride = leg * swing;
+    const left = leg * 4 - 4 + side * stride * 3;
+    const foot = Math.min(0, stride * 2) - (sitting ? 2 : 0);
+    shape(left, -16 + (sitting ? 6 : 0), 8, sitting ? 7 : 14, pants);
+    shape(left + side - 1, foot - 6, 10, 6, shoes, 2);
+    rect(left + side + 1, foot - 2, 6, 1, '#ffe7c0');
+  }
+  for (const arm of [-1, 1]) {
+    const wave = action === 'wave' && arm === 1;
+    const left = arm * 10 - 3 - side * arm * swing * 2;
+    const shoulder = lift - 26 + (wave ? -5 : arm * swing);
+    shape(left, shoulder, 7, 12, top, 2);
+    shape(left + 1, shoulder + (wave ? -3 : 9), 5, 6, skin, 2);
+  }
+  shape(-9, lift - 28, 18, 17, top, 3);
+  rect(-7, lift - 15, 14, 2, '#00000024');
+  rect(-5, lift - 25, 10, 2, '#fff3d4');
+  if (!back) {
+    rect(side * 3 - 1, lift - 21, 2, 4, '#fff3d4');
+    rect(side * 3 - 2, lift - 20, 4, 2, '#fff3d4');
+    if (action === 'coffee') shape(2, lift - 19, 7, 7, '#fff3d4');
+  }
+
+  shape(-12, head, 24, 23, skin, 5);
+  rect(-7, head + 20, 14, 2, '#00000019');
+  if (!back) {
+    const gaze = 2 * side;
+    const blink = isBlinking || action === 'sleep';
+    for (const sign of [-1, 1]) {
+      if ((facing === 'E' || facing === 'W') && sign !== side) continue;
+      eye(gaze + sign * 5 - 1, head + 12, blink);
+      rect(gaze + sign * 5 - 2, head + 16, 3, 1, '#df827e');
+    }
+    rect(gaze - 1, head + 18, 3, 1, OUTLINE);
+    rect(gaze + 2, head + 17, 1, 1, OUTLINE);
+  }
+  if (outfit.hair) {
+    shape(-13, head - 3, 26, back ? 25 : 13, hair, 5);
+    rect(-7, head, 10, 2, '#ffffff35');
+    for (const sign of [-1, 1]) {
+      shape(sign * 11 - 2, head + 5, 5, 9, hair, 2);
+    }
+    if (!back) {
+      rect(-6 + side, head + 7, 5, 4, hair);
+      rect(-6 + side, head + 11, 5, 1, OUTLINE);
+    }
+  }
+  if (outfit.hat) {
+    const hat = color('hat', '#d97556');
+    shape(-11, head - 8, 22, 10, hat, 4);
+    shape(-14, head - 2, 28, 6, hat, 2);
+    rect(-11, head - 1, 22, 1, '#ffffff55');
+    shape(-3, head - 12, 6, 6, '#ffdea4', 2);
+  }
+}
+
+const furColors = { cat: '#b7a1ab', dog: '#bd805e', fox: '#df7140', bunny: '#f5e1d1', shiba: '#e5a159' };
+
+export function drawProceduralPet(
+  ctx: PixelContext, x: number, y: number, size: number, pet: PetEntity,
+  anim: { walkFrameIndex: number; breathOffsetPx: number; isBlinking: boolean },
+) {
+  const { rect, shape, eye } = pixelBrush(ctx, x, y, size);
+  const { species, facing } = pet;
+  const fur = pet.palette.fur ?? furColors[species];
+  const bib = pet.palette.bib ?? '#fff2d6';
+  const side = facing.includes('W') ? -1 : facing.includes('E') ? 1 : 0;
+  const head = side * 6;
+  const top = -27 + anim.breathOffsetPx;
+  const tail = side > 0 ? -16 : 10;
+  const step = anim.walkFrameIndex % 2;
+  if (species === 'bunny') shape(tail, -12, 7, 7, bib, 3);
+  else {
+    shape(tail, -18 + step, species === 'fox' ? 9 : 6, 14, fur, 3);
+    shape(tail - 1, -20 + step, 8, 7, species === 'cat' ? fur : bib, 3);
+  }
+  shape(-12, -16, 24, 14, fur, 5);
+  for (const i of [-10, -5, 1, 6]) {
+    const rear = i === -10 || i === 6;
+    shape(i, -6 - (rear ? 1 : 0) - (i % 2 ? step : 0), 5, 6, rear ? fur : bib, 1);
+  }
+  for (const sign of [-1, 1]) {
+    const ear = head + sign * 7 - 3;
+    const long = species === 'bunny';
+    const drop = species === 'dog';
+    shape(ear, top + (long ? -12 : -5), 6, long ? 18 : 10, fur, 2);
+    rect(ear + 2, top + (long ? -9 : -3), 2, long ? 10 : 4, '#ec9388');
+    if (drop) shape(ear + sign * 4, top, 6, 13, fur, 3);
+  }
+  shape(head - 11, top, 22, 18, fur, 5);
+  if (facing.includes('N')) return;
+  const gaze = head + side * 2;
+  rect(gaze - 5, top + 11, 10, 5, bib);
+  rect(gaze - 3, top + 10, 6, 1, bib);
+  if (species === 'cat') {
+    for (const dx of [-3, 0, 3]) rect(head + dx, top + 1, 1, 3, '#40283766');
+    for (const dx of [-12, 8]) rect(head + dx, top + 12, 4, 1, OUTLINE);
+  }
+  for (const sign of [-1, 1]) {
+    eye(gaze + sign * 5 - 1, top + 7, anim.isBlinking || pet.action === 'sleep');
+    if (species === 'shiba') rect(gaze + sign * 5 - 1, top + 4, 3, 2, bib);
+  }
+  rect(gaze - 1, top + 11, 3, 2, OUTLINE);
+  rect(gaze, top + 13, 1, 1, OUTLINE);
+}
