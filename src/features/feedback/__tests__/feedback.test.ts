@@ -116,7 +116,7 @@ function mockSupabaseAndLinearFetch(options: {
               data: {
                 team: {
                   labels: {
-                    nodes: [{ id: 'lbl-priority-mock', name: 'Priority' }],
+                    nodes: [{ id: 'lbl-priority-mock', name: 'High Priority' }],
                   },
                 },
                 issueLabels: {
@@ -141,7 +141,7 @@ function mockSupabaseAndLinearFetch(options: {
                   success: true,
                   issueLabel: {
                     id: 'lbl-priority-created',
-                    name: 'Priority',
+                    name: 'High Priority',
                   },
                 },
               },
@@ -404,7 +404,7 @@ describe('linearServer bug Priority label behavior', () => {
                 labels: {
                   nodes: [
                     { id: 'lbl-other', name: 'Feedback' },
-                    { id: 'lbl-priority-mock', name: '  priority  ' },
+                    { id: 'lbl-priority-mock', name: '  high priority  ' },
                   ],
                 },
               },
@@ -445,7 +445,7 @@ describe('linearServer bug Priority label behavior', () => {
             data: {
               team: {
                 labels: {
-                  nodes: [{ id: 'lbl-priority-mock', name: 'Priority' }],
+                  nodes: [{ id: 'lbl-priority-mock', name: 'High Priority' }],
                 },
               },
             },
@@ -486,8 +486,8 @@ describe('linearServer bug Priority label behavior', () => {
               team: { labels: { nodes: [] } },
               issueLabels: {
                 nodes: [
-                  { id: 'lbl-other-team', name: 'Priority', team: { id: 'team-other' } },
-                  { id: 'lbl-priority-workspace', name: 'Priority', team: null },
+                  { id: 'lbl-other-team', name: 'High Priority', team: { id: 'team-other' } },
+                  { id: 'lbl-priority-workspace', name: 'High Priority', team: null },
                 ],
               },
             },
@@ -539,7 +539,7 @@ describe('linearServer bug Priority label behavior', () => {
             data: {
               issueLabelCreate: {
                 success: true,
-                issueLabel: { id: 'lbl-priority-created', name: 'Priority' },
+                issueLabel: { id: 'lbl-priority-created', name: 'High Priority' },
               },
             },
           }),
@@ -556,7 +556,7 @@ describe('linearServer bug Priority label behavior', () => {
     expect(calls[0]?.query).toContain('TeamLabels');
     expect(calls[1]?.query).toContain('IssueLabelCreate');
     expect(calls[1]?.variables).toEqual({
-      input: { name: 'Priority', teamId: 'team-abc' },
+      input: { name: 'High Priority', teamId: 'team-abc' },
     });
 
     const createInput = calls[2]?.variables.input as Record<string, unknown>;
@@ -584,7 +584,7 @@ describe('linearServer bug Priority label behavior', () => {
                   nodes:
                     lookupCount === 1
                       ? []
-                      : [{ id: 'lbl-priority-raced', name: 'Priority' }],
+                      : [{ id: 'lbl-priority-raced', name: 'High Priority' }],
                 },
               },
               issueLabels: { nodes: [] },
@@ -764,7 +764,7 @@ describe('linearServer bug Priority label behavior', () => {
             data: {
               team: {
                 labels: {
-                  nodes: [{ id: 'lbl-priority-cached', name: 'Priority' }],
+                  nodes: [{ id: 'lbl-priority-cached', name: 'High Priority' }],
                 },
               },
             },

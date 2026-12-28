@@ -188,7 +188,7 @@ export function formatLinearIssueMarkdown(input: FeedbackInput): string {
 }
 
 export const LINEAR_BUG_PRIORITY = 2; // Linear High priority
-export const PRIORITY_LABEL_NAME = 'Priority';
+export const PRIORITY_LABEL_NAME = 'High Priority';
 const LABEL_REQUEST_TIMEOUT_MS = 6_000;
 const PRIORITY_LABEL_CACHE_MAX = 256;
 
@@ -202,7 +202,7 @@ query TeamLabels($teamId: String!) {
       }
     }
   }
-  issueLabels(filter: { name: { eqIgnoreCase: "Priority" } }) {
+  issueLabels(filter: { name: { eqIgnoreCase: "High Priority" } }) {
     nodes {
       id
       name
