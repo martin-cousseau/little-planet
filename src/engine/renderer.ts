@@ -3,6 +3,9 @@ import {
   FURNITURE_NB3_PRELOAD_URLS, FURNITURE_SPRITE_SPECS, furnitureSpriteLayout,
   variantColorAdjust, variantFilter, type FurnitureSpriteLayout, type VariantColorAdjust,
 } from '@/features/build/nb3Furniture';
+import {
+  drawKissBlush, drawKissGlowBehind, drawKissParticles, sampleKissAnimation,
+} from '@/features/interactions/kissCanvasFx';
 import { sortRenderables } from './depthSort';
 import {
   clampZoom, ELEVATION_STEP_PX, fitZoom, footprintToAABB, MIN_ZOOM, pickTileAtScreen,
@@ -1696,11 +1699,20 @@ export class IsoRenderer {
     const walking = player.action === 'walk';
     const motion = sampleLivingMotion(timeSec, player.animPhaseOffset, walking, this.walkCycles.get(actorKey(player)));
     const p = worldToScreen(player.position, logical);
-    const x = this.snap(p.x);
-    const y = this.snap(p.y - motion.strideLiftPx * AVATAR_SCALE);
+    const kv = player.kissVisual;
+    const leanX = kv?.leanX ?? 0;
+    const leanY = kv?.leanY ?? 0;
+    const bounceY = kv?.bounceY ?? 0;
+    const x = this.snap(p.x + leanX);
+    const y = this.snap(p.y - motion.strideLiftPx * AVATAR_SCALE + leanY - bounceY);
     const footOccluded = this.isFootOccluded(p, player.position.z);
     if (!footOccluded || isSeeThrough(item)) {
-      this.drawShadow(x, this.snap(p.y), motion.strideLiftPx, footOccluded);
+      this.drawShadow(
+        this.snap(p.x + leanX * 0.45),
+        this.snap(p.y + leanY * 0.45),
+        motion.strideLiftPx + bounceY * 0.35,
+        footOccluded,
+      );
     }
 
     const depthResult = this.drawActorWithDepth(item, x, y, p, motion);
@@ -1708,8 +1720,14 @@ export class IsoRenderer {
       this.drawActorSprite(ctx, item, x, y, CELL_SIZE * AVATAR_SCALE, motion);
     }
 
-    // Record player visual bounds so foreground avatars block pet taps behind them.
     const isNb3 = this.playerNb3Sheet(player) !== null;
+    if (kv && kv.blushAlpha > 0.01 && !depthResult.fullyOccluded) {
+      // Verified NB3 cheek anchor sits ~96 sprite px above feet (directly beneath eyes at row ~36).
+      const cheekHeightPx = isNb3 ? 96 * NB3_RENDER_SCALE : 44 * AVATAR_SCALE;
+      drawKissBlush(ctx, x, y - cheekHeightPx, player.facing, kv.blushAlpha);
+    }
+
+    // Record player visual bounds so foreground avatars block pet taps behind them.
     const halfW = isNb3 ? 28 * NB3_RENDER_SCALE : 18 * AVATAR_SCALE;
     const topH = isNb3 ? 128 * NB3_RENDER_SCALE : 56 * AVATAR_SCALE;
     const playerTight: ScreenBounds = {
@@ -1816,15 +1834,46 @@ export class IsoRenderer {
     const overlay = painted && !this.depthMap && this.image(scene.topOverlayUrl);
     for (const player of scene.players) items.push(actorItem(player));
     for (const pet of scene.pets) items.push(actorItem(pet));
+    const kissEffect = scene.kissEffect ?? null;
+    const kissMidScreen = kissEffect ? worldToScreen(kissEffect.midPoint, logical) : null;
+    const kissSample = kissEffect
+      ? sampleKissAnimation(kissEffect.progress, prefersReducedMotion())
+      : null;
+    const kissOcclusionScale =
+      kissEffect && kissMidScreen && this.isFootOccluded(kissMidScreen, kissEffect.midPoint.z)
+        ? 0.45
+        : 1;
+    let kissHaloDrawn = false;
+
     const above: Drawable[] = [];
     for (const item of sortRenderables(items)) {
-      if (overlay && item.aabb.zMin >= (scene.topOverlayElevationBand ?? Infinity)) above.push(item);
-      else this.drawItem(item, timeSec, wallNowMs, frameNowMs);
+      if (overlay && item.aabb.zMin >= (scene.topOverlayElevationBand ?? Infinity)) {
+        above.push(item);
+      } else {
+        if (!kissHaloDrawn && kissMidScreen && kissSample && item.kind === 'player') {
+          drawKissGlowBehind(this.ctx, kissMidScreen.x, kissMidScreen.y, kissSample, kissOcclusionScale);
+          kissHaloDrawn = true;
+        }
+        this.drawItem(item, timeSec, wallNowMs, frameNowMs);
+      }
     }
 
     // 3. Occlusion and the part of the world above it.
     if (overlay) this.drawPlate(overlay);
-    for (const item of [...above, ...foreground]) this.drawItem(item, timeSec, wallNowMs, frameNowMs);
+    for (const item of above) {
+      if (!kissHaloDrawn && kissMidScreen && kissSample && item.kind === 'player') {
+        drawKissGlowBehind(this.ctx, kissMidScreen.x, kissMidScreen.y, kissSample, kissOcclusionScale);
+        kissHaloDrawn = true;
+      }
+      this.drawItem(item, timeSec, wallNowMs, frameNowMs);
+    }
+    if (kissMidScreen && kissSample) {
+      if (!kissHaloDrawn) {
+        drawKissGlowBehind(this.ctx, kissMidScreen.x, kissMidScreen.y, kissSample, kissOcclusionScale);
+      }
+      drawKissParticles(this.ctx, kissMidScreen.x, kissMidScreen.y, kissSample, kissOcclusionScale);
+    }
+    for (const item of foreground) this.drawItem(item, timeSec, wallNowMs, frameNowMs);
 
     const activeScratchCount = scene.players.length + scene.pets.length + scene.furniture.length;
     if (this.depthScratches.size > activeScratchCount) {

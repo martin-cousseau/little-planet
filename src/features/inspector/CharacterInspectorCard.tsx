@@ -4,13 +4,14 @@ import { useEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { CloseIcon, ShirtIcon, SmileIcon } from '@/hud/icons';
 import { Nb3CharacterPreview } from '@/hud/Nb3CharacterPreview';
+import { KissHeartIcon } from '../interactions/icons';
 import { DumbbellIcon, MoonIcon, SproutIcon, TargetIcon } from '../shared/icons';
 import { ICON_BUTTON, PRIMARY_BUTTON, QUIET, QUIET_BUTTON } from '../shared/ui';
 import { formatDay, MoodFace } from '../life/panelKit';
 import { BedIcon, BoltIcon, DropletIcon, NoteIcon } from './icons';
 import type {
   CharacterInspectorViewModel, InspectorCheckin, InspectorCycle, InspectorGoalsSummary,
-  InspectorGymSummary, InspectorIdentity, InspectorTarget,
+  InspectorGymSummary, InspectorIdentity, InspectorMoodBoost, InspectorTarget,
 } from './inspectorData';
 
 export interface CharacterInspectorCardProps {
@@ -97,11 +98,34 @@ function Header({ identity, onClose }: { identity: InspectorIdentity; onClose: (
   );
 }
 
-function CheckinSection({ checkin, target }: { checkin: InspectorCheckin | null; target: InspectorTarget }) {
+function CheckinSection({
+  checkin,
+  moodBoost,
+  target,
+}: {
+  checkin: InspectorCheckin | null;
+  moodBoost?: InspectorMoodBoost | null;
+  target: InspectorTarget;
+}) {
+  const showBoost = Boolean(moodBoost && (moodBoost.badge || moodBoost.kissesReceivedToday > 0));
   return (
     <section aria-label="Check-in">
       <SectionHeading icon={<SmileIcon size={15} />}>
         Check-in
+        {showBoost && moodBoost && (
+          <span
+            data-testid="inspector-mood-boost"
+            className="inline-flex items-center gap-1 rounded-full border border-[#f5a7b3]/45 bg-[#f06a7e]/15 px-2 py-0.5 text-[11px] font-semibold text-[#ffd3dc]"
+          >
+            <KissHeartIcon size={11} className="text-[#ff8fa3]" />
+            <span>{moodBoost.badge ?? 'Happy +1'}</span>
+            {moodBoost.kissesReceivedToday > 0 && (
+              <span className="font-medium text-[#ffd3dc]/85">
+                · {plural(moodBoost.kissesReceivedToday, 'kiss', 'kisses')}
+              </span>
+            )}
+          </span>
+        )}
         {checkin && <span className={`ml-auto text-[11px] font-medium ${QUIET}`}>{formatDay(checkin.date)}</span>}
       </SectionHeading>
       {checkin ? (
@@ -267,7 +291,7 @@ export function CharacterInspectorCard({ viewModel, onClose, onEditAvatar, onOpe
           )}
           {status === 'ready' && (
             <>
-              <CheckinSection checkin={viewModel.checkin} target={target} />
+              <CheckinSection checkin={viewModel.checkin} moodBoost={viewModel.moodBoost} target={target} />
               <section aria-label="Goals and gym">
                 <SectionHeading icon={<TargetIcon size={15} />}>Goals &amp; gym</SectionHeading>
                 <div className="space-y-3">

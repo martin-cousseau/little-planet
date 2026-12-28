@@ -19,10 +19,19 @@ import {
   createLoadingInspectorViewModel,
   loadCharacterInspectorData,
   pickPlayerAtScreenPoint,
+  playerScreenBounds,
+  summarizeLatestCheckin,
   type CharacterInspectorViewModel,
   type HittablePlayer,
   type InspectorTarget,
 } from '@/features/inspector';
+import {
+  KissController,
+  MoodBoostToast,
+  PartnerActionMenu,
+  type KissPhase,
+} from '@/features/interactions';
+import { useLifeStore } from '@/features/life/lifeStore';
 import { useFeatureUi } from '@/features/shared/featureUi';
 import { PetDeathOverlay, type PetDeathOverlayHandle } from '@/features/pets/PetDeathOverlay';
 import { usePetStore } from '@/features/pets/petStore';
@@ -31,10 +40,11 @@ import { EspressoHud } from '@/hud/EspressoHud';
 import { SpeechBubbleOverlay } from '@/hud/SpeechBubbleOverlay';
 import { createCoupleSync } from '@/lib/coupleSync';
 import { audioEngine } from '@/lib/audio';
+import { deviceTimeZone, localDateInTimeZone } from '@/lib/localDate';
 import { toEngineOutfit } from '@/lib/outfitAdapter';
 import { toEngineAction, toEngineFacing, toRealtimeDirection } from '@/lib/poseAdapter';
 import type { EmoteId, PlayerAction } from '@/lib/realtime/interpolation';
-import { MOVE_MIN_INTERVAL_MS } from '@/lib/realtime/presence';
+import { MOVE_MIN_INTERVAL_MS, type InteractionBroadcastPayload } from '@/lib/realtime/presence';
 import { RequestError, type WorldPlacement } from '@/lib/supabase/client';
 import { LOCAL_PLAYER_LABEL, useWorldStore } from '@/store/worldStore';
 import { TouchStickOverlay } from './TouchStickOverlay';
@@ -44,6 +54,8 @@ import { useCoupleRealtime } from './useCoupleRealtime';
 const MAX_STEP_SECONDS = 0.1;
 const EMOTE_POSE_MS = 1600;
 const NOTICE_MS = 5000;
+const CHECKIN_NUDGE_COOLDOWN_MS = 60_000;
+const EMPTY_CHECKINS: readonly never[] = [];
 
 /** The player as simulated on every frame. The store gets a copy at 12 Hz. */
 interface LocalMotion {
@@ -72,6 +84,55 @@ function SpeechLayer({ anchors }: { anchors: StoreApi<Anchors> }) {
   return talking ? <AnchoredBubbles anchors={anchors} /> : null;
 }
 
+/** Tracks the partner head anchor live while the compact action pill is open. */
+function LivePartnerActionMenu({
+  anchors,
+  fallbackAnchor,
+  footY,
+  kissPhase,
+  onKiss,
+  onOpenProfile,
+  onClose,
+}: {
+  anchors: StoreApi<Anchors>;
+  fallbackAnchor: ScreenPoint;
+  footY?: number;
+  kissPhase: KissPhase;
+  onKiss: () => void;
+  onOpenProfile: () => void;
+  onClose: () => void;
+}) {
+  const livePartnerAnchor = useStore(anchors, (state) => state.partner);
+  const partnerName = useWorldStore((state) => state.partnerNickname);
+  const kissBusy = kissPhase !== 'idle';
+  const kissStatusLabel =
+    kissPhase === 'approaching'
+      ? 'Approaching…'
+      : kissPhase === 'kissing'
+        ? 'Kissing…'
+        : undefined;
+
+  return (
+    <PartnerActionMenu
+      partnerName={partnerName}
+      anchor={livePartnerAnchor ?? fallbackAnchor}
+      footY={footY}
+      kissBusy={kissBusy}
+      kissStatusLabel={kissStatusLabel}
+      onKiss={onKiss}
+      onOpenProfile={onOpenProfile}
+      onClose={onClose}
+    />
+  );
+}
+
+/** Subscribes to mood boost toast updates without re-rendering WorldStage. */
+function LiveMoodToast() {
+  const toast = useWorldStore((state) => state.moodToast);
+  const dismiss = useWorldStore((state) => state.dismissMoodToast);
+  return <MoodBoostToast toast={toast} onDismiss={dismiss} />;
+}
+
 /** Keeps an open inspector card synced with live outfit, presentation, name & presence changes. */
 function LiveCharacterInspector({
   target,
@@ -96,10 +157,33 @@ function LiveCharacterInspector({
   const liveOnline = useWorldStore((state) =>
     self ? (state.spaceId ? true : null) : state.partnerUserId ? state.partner.online : null,
   );
+  const liveMoodBoost = useWorldStore((state) => state.moodBoosts[target]);
+  const liveSelfCheckins = useLifeStore((state) => (self ? state.checkins : EMPTY_CHECKINS));
+  const liveOwnerId = useLifeStore((state) => state.ownerId);
 
-  const liveViewModel = useMemo<CharacterInspectorViewModel>(
-    () => ({
+  const liveViewModel = useMemo<CharacterInspectorViewModel>(() => {
+    const today = localDateInTimeZone(deviceTimeZone());
+    const activeBoost =
+      liveMoodBoost.date === today &&
+      (liveMoodBoost.moodBoost > 0 || liveMoodBoost.kissesReceivedToday > 0)
+        ? {
+            moodBoost: liveMoodBoost.moodBoost,
+            kissesReceivedToday: liveMoodBoost.kissesReceivedToday,
+            badge: liveMoodBoost.badge,
+          }
+        : null;
+    const latestOwnCheckin =
+      self && liveSelfCheckins.length > 0
+        ? summarizeLatestCheckin(liveSelfCheckins.filter((row) => row.user_id === liveOwnerId))
+        : null;
+    const mergedCheckin =
+      latestOwnCheckin && (!viewModel.checkin || latestOwnCheckin.date >= viewModel.checkin.date)
+        ? latestOwnCheckin
+        : viewModel.checkin;
+    return {
       ...viewModel,
+      checkin: mergedCheckin,
+      moodBoost: activeBoost,
       identity: {
         ...viewModel.identity,
         displayName: liveDisplayName,
@@ -107,9 +191,8 @@ function LiveCharacterInspector({
         presentation: resolveNb3Presentation(liveOutfit),
         outfit: liveOutfit,
       },
-    }),
-    [liveDisplayName, liveOnline, liveOutfit, viewModel],
-  );
+    };
+  }, [liveDisplayName, liveMoodBoost, liveOnline, liveOutfit, liveOwnerId, liveSelfCheckins, self, viewModel]);
 
   return (
     <div className="pointer-events-auto">
@@ -138,6 +221,9 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
   const deathOverlayRef = useRef<PetDeathOverlayHandle | null>(null);
   const localRef = useRef<LocalMotion | null>(null);
   const partnerPosRef = useRef<WorldPoint | null>(null);
+  const offlinePartnerRef = useRef<OfflinePartnerAi | null>(null);
+  const kissControllerRef = useRef<KissController | null>(null);
+  const lastCheckinNudgeAtRef = useRef(0);
   /** The players as drawn on the last frame, for tap hit testing. */
   const playersRef = useRef<readonly HittablePlayer[]>([]);
   /** Bumped whenever the open card changes, so a late load cannot land on another card. */
@@ -146,12 +232,43 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
     target: InspectorTarget;
     viewModel: CharacterInspectorViewModel;
   } | null>(null);
+  const [partnerMenu, setPartnerMenu] = useState<{
+    fallbackAnchor: ScreenPoint;
+    footY?: number;
+  } | null>(null);
+  const [kissPhase, setKissPhase] = useState<KissPhase>('idle');
   const [world] = useState(() => createAtriumWorld(art));
   const [controller] = useState(() => new UnifiedMovementController());
   const [anchors] = useState(() => createStore<Anchors>(() => ({})));
   const [notice, setNotice] = useState<string | null>(null);
   const signedIn = useWorldStore((state) => state.spaceId !== null);
-  const { manager, motion } = useCoupleRealtime(outfitRev, onSessionExpired);
+
+  const handleRemoteInteraction = useCallback(
+    (payload: InteractionBroadcastPayload) => {
+      const kiss = kissControllerRef.current;
+      if (!kiss) return;
+      const state = useWorldStore.getState();
+      const accepted = kiss.receiveRemoteInteraction(payload, {
+        nowMs: performance.now(),
+        wallNowMs: Date.now(),
+        localUserId: state.userId ?? state.localPlayer.id,
+        partnerUserId: state.partnerUserId ?? state.partner.id,
+      });
+      if (accepted) {
+        controller.cancelPath();
+        offlinePartnerRef.current?.setPaused(true);
+        setPartnerMenu(null);
+        setKissPhase('kissing');
+      }
+    },
+    [controller],
+  );
+
+  const { manager, motion } = useCoupleRealtime(
+    outfitRev,
+    onSessionExpired,
+    handleRemoteInteraction,
+  );
 
   const sync = useMemo(
     () =>
@@ -164,6 +281,39 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       }),
     [manager, onSessionExpired],
   );
+  const syncRef = useRef(sync);
+  useEffect(() => {
+    syncRef.current = sync;
+  }, [sync]);
+
+  // Dismiss the partner action menu (and cancel approach in build mode) when external UI panels open.
+  useEffect(() => {
+    const unsubBuild = useBuildStore.subscribe((state, prev) => {
+      if (state.buildModeActive && !prev.buildModeActive) {
+        setPartnerMenu(null);
+        if (kissControllerRef.current?.cancelApproach()) {
+          controller.cancelPath();
+          offlinePartnerRef.current?.setPaused(false);
+          setKissPhase('idle');
+        }
+      }
+    });
+    const unsubSheet = useWorldStore.subscribe((state, prev) => {
+      if (state.activeSheet !== 'none' && state.activeSheet !== prev.activeSheet) {
+        setPartnerMenu(null);
+      }
+    });
+    const unsubPanel = useFeatureUi.subscribe((state, prev) => {
+      if (state.panel !== 'none' && state.panel !== prev.panel) {
+        setPartnerMenu(null);
+      }
+    });
+    return () => {
+      unsubBuild();
+      unsubSheet();
+      unsubPanel();
+    };
+  }, [controller]);
 
   useEffect(() => {
     if (!notice) return;
@@ -201,7 +351,48 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       position: { x: initialPartner.x, y: initialPartner.y, z: initialPartner.z },
       facing: toEngineFacing(initialPartner.dir),
     });
+    offlinePartnerRef.current = offlinePartner;
     partnerPosRef.current = { x: initialPartner.x, y: initialPartner.y, z: initialPartner.z };
+
+    const kiss = new KissController({
+      onBroadcastKiss: (payload) => {
+        syncRef.current.interactionSent(payload);
+      },
+      onKissStart: (event) => {
+        audioEngine.playSpatial(
+          'reward.giftSparkle',
+          event.at,
+          localRef.current?.position ?? null,
+          { gain: 0.45, zoom: rendererRef.current?.camera.zoom },
+        );
+      },
+      onKissComplete: (event) => {
+        const nowWall = Date.now();
+        const today = localDateInTimeZone(deviceTimeZone(), new Date(nowWall));
+        const recipient = event.initiatedByLocal ? 'partner' : 'self';
+        useWorldStore.getState().recordKissMoodBoost({ recipient, nowMs: nowWall, today });
+        if (nowWall - lastCheckinNudgeAtRef.current >= CHECKIN_NUDGE_COOLDOWN_MS) {
+          lastCheckinNudgeAtRef.current = nowWall;
+          void useLifeStore.getState().nudgeTodayCheckinMood(today);
+        }
+      },
+      onBlocked: (reason) => {
+        if (reason === 'unreachable') setNotice('Can’t reach partner from here.');
+        else if (reason === 'timeout') setNotice('Couldn’t catch up right now.');
+      },
+    });
+    kissControllerRef.current = kiss;
+    let lastKissPhase: KissPhase = 'idle';
+
+    const reducedMotionQuery =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null;
+    let reducedMotion = reducedMotionQuery?.matches ?? false;
+    const onReducedMotionChange = (event: MediaQueryListEvent) => {
+      reducedMotion = event.matches;
+    };
+    reducedMotionQuery?.addEventListener?.('change', onReducedMotionChange);
 
     const initialPetStore = usePetStore.getState();
     const petSim = new PetSimulationController({
@@ -336,20 +527,69 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       const dt = Math.min(MAX_STEP_SECONDS, Math.max(0, now - (previous ?? now)) / 1000);
       previous = now;
 
-      const step = controller.step(local.position, dt, world.grid, local.facing);
       const { source } = controller.input;
       // Pushing against a wall still turns the avatar towards it.
       const steering = source === 'keyboard' || source === 'touch';
-      const moving =
-        step.position.x !== local.position.x || step.position.y !== local.position.y;
-      local.position = step.position;
-      if (moving || steering) local.facing = step.facing;
+      if (steering && kiss.isMovementLocked()) {
+        kiss.interruptByManualMove(now);
+      }
+
+      let moving = false;
+      if (!kiss.isMovementLocked()) {
+        const step = controller.step(local.position, dt, world.grid, local.facing);
+        moving = step.position.x !== local.position.x || step.position.y !== local.position.y;
+        local.position = step.position;
+        if (moving || steering) local.facing = step.facing;
+      }
       if (local.emote && (moving || now >= local.emote.until)) local.emote = null;
-      const action = moving ? 'walk' : (local.emote?.action ?? 'idle');
+      let action: PlayerAction = moving ? 'walk' : (local.emote?.action ?? 'idle');
+
+      offlinePartner.setPaused(kiss.shouldPauseOfflinePartner());
 
       const wallNow = Date.now();
       const partner = partnerEntity(wallNow, dt);
-      const players = [localEntity(action)];
+      const stateNow = store();
+      const kissOut = kiss.step({
+        nowMs: now,
+        wallNowMs: wallNow,
+        localPos: local.position,
+        partnerPos: partner?.position ?? null,
+        localUserId: stateNow.userId ?? stateNow.localPlayer.id,
+        partnerUserId: stateNow.partnerUserId ?? stateNow.partner.id,
+        worldId: stateNow.worldId ?? undefined,
+        grid: world.grid,
+        manualSteering: steering,
+        hasActivePath: controller.hasPath,
+        reducedMotion,
+      });
+
+      if (kissOut.cancelPath) controller.cancelPath();
+      if (kissOut.setPath) controller.setPath(kissOut.setPath);
+      offlinePartner.setPaused(kissOut.pauseOfflinePartner);
+
+      if (kissOut.lockLocalMovement) action = 'idle';
+      if (kissOut.localFacingOverride) local.facing = kissOut.localFacingOverride;
+      if (partner && kissOut.partnerFacingOverride) {
+        partner.facing = kissOut.partnerFacingOverride;
+        partner.action = 'idle';
+        if (!stateNow.partner.online) {
+          offlinePartner.setFacing(kissOut.partnerFacingOverride);
+        }
+      }
+      if (partner && kissOut.partnerVisual) {
+        partner.kissVisual = kissOut.partnerVisual;
+      }
+
+      if (kissOut.phase !== lastKissPhase) {
+        lastKissPhase = kissOut.phase;
+        setKissPhase(kissOut.phase);
+      }
+
+      const localAvatar = localEntity(action);
+      if (kissOut.localVisual) {
+        localAvatar.kissVisual = kissOut.localVisual;
+      }
+      const players = [localAvatar];
       if (partner) players.push(partner);
 
       playersRef.current = players;
@@ -370,7 +610,13 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
         reaperTrigger: petStoreState.reaperTrigger,
       });
 
-      renderer.setScene({ ...world.scene, furniture, players, pets });
+      renderer.setScene({
+        ...world.scene,
+        furniture,
+        players,
+        pets,
+        kissEffect: kissOut.worldEffect,
+      });
       renderer.renderFrame(now);
       publish(action, partner, now);
     }
@@ -390,11 +636,15 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       cancelAnimationFrame(raf);
       observer.disconnect();
       window.removeEventListener('resize', resize);
+      reducedMotionQuery?.removeEventListener?.('change', onReducedMotionChange);
       renderer.destroy();
       rendererRef.current = null;
       usePetStore.getState().registerPositionReader(null);
       petSim.destroy();
       petSimRef.current = null;
+      kiss.reset();
+      kissControllerRef.current = null;
+      offlinePartnerRef.current = null;
       audioEngine.reaper.stopAll();
       localRef.current = null;
       playersRef.current = [];
@@ -444,6 +694,39 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
     useFeatureUi.getState().open('life');
   }, []);
 
+  const closePartnerMenu = useCallback(() => {
+    setPartnerMenu(null);
+  }, []);
+
+  const handleMenuProfile = useCallback(() => {
+    setPartnerMenu(null);
+    openInspector('partner');
+  }, [openInspector]);
+
+  const handleMenuKiss = useCallback(() => {
+    setPartnerMenu(null);
+    const kiss = kissControllerRef.current;
+    const local = localRef.current;
+    if (!kiss || !local) return;
+    const state = useWorldStore.getState();
+    const result = kiss.requestKiss({
+      nowMs: performance.now(),
+      wallNowMs: Date.now(),
+      localPos: local.position,
+      partnerPos: partnerPosRef.current,
+      localUserId: state.userId ?? state.localPlayer.id,
+      partnerUserId: state.partnerUserId ?? state.partner.id,
+      worldId: state.worldId ?? undefined,
+      grid: world.grid,
+    });
+    if (result.started) {
+      offlinePartnerRef.current?.setPaused(true);
+      if (result.cancelPath) controller.cancelPath();
+      if (result.setPath) controller.setPath(result.setPath);
+      setKissPhase(result.phase);
+    }
+  }, [controller, world]);
+
   const handleTap = useCallback(
     (x: number, y: number) => {
       const local = localRef.current;
@@ -457,17 +740,42 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
           if (petSimRef.current?.isDying(hitPetId) || usePetStore.getState().isPetDying(hitPetId)) {
             return;
           }
+          setPartnerMenu(null);
           const pos = petSimRef.current?.getPetPosition(hitPetId);
           usePetStore.getState().petInteraction(hitPetId, pos ?? undefined);
           return;
         }
 
-        // Then the characters: a tap on an avatar opens its profile instead of walking.
+        // Tapping partner opens the compact action pill; tapping yourself opens your profile directly.
         const hitPlayer = pickPlayerAtScreenPoint({ x, y }, playersRef.current, renderer.camera);
         if (hitPlayer) {
           audioEngine.play('ui.inspectorTap');
-          openInspector(hitPlayer);
+          if (hitPlayer === 'partner') {
+            const partnerPlayer = playersRef.current.find((player) => !player.isLocal);
+            const bounds = partnerPlayer
+              ? playerScreenBounds(partnerPlayer, renderer.camera)
+              : null;
+            const fallbackAnchor = anchors.getState().partner ?? {
+              x: bounds ? Math.round((bounds.left + bounds.right) / 2) : Math.round(x),
+              y: bounds ? Math.round(bounds.top) : Math.round(y - 120),
+            };
+            setPartnerMenu({ fallbackAnchor, footY: bounds?.bottom });
+            return;
+          }
+          setPartnerMenu(null);
+          openInspector('self');
           return;
+        }
+      }
+
+      setPartnerMenu(null);
+      const kiss = kissControllerRef.current;
+      if (kiss) {
+        const now = performance.now();
+        if (kiss.isMovementLocked() && !kiss.canInterrupt(now)) return;
+        if (kiss.interruptByManualMove(now)) {
+          offlinePartnerRef.current?.setPaused(false);
+          setKissPhase('idle');
         }
       }
 
@@ -476,7 +784,7 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       if (!world.grid.tiles[Math.floor(goal.y)]?.[Math.floor(goal.x)]) return;
       controller.setPath(findPath(world.grid, local.position, goal, { allowNearestReachable: true }));
     },
-    [controller, openInspector, world],
+    [anchors, controller, openInspector, world],
   );
 
   const handleWrapperPointerMove = useCallback((event: PointerEvent<HTMLDivElement>) => {
@@ -487,10 +795,14 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       return;
     }
     const rect = event.currentTarget.getBoundingClientRect();
-    const hit = renderer.pickPet({ x: event.clientX - rect.left, y: event.clientY - rect.top });
-    const interactiveHit =
-      hit && !petSimRef.current?.isDying(hit) && !usePetStore.getState().isPetDying(hit);
-    const nextCursor = interactiveHit ? 'pointer' : '';
+    const point = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    const hit = renderer.pickPet(point);
+    const interactivePet =
+      Boolean(hit) && !petSimRef.current?.isDying(hit!) && !usePetStore.getState().isPetDying(hit!);
+    const interactivePlayer =
+      !interactivePet &&
+      pickPlayerAtScreenPoint(point, playersRef.current, renderer.camera) !== null;
+    const nextCursor = interactivePet || interactivePlayer ? 'pointer' : '';
     if (event.currentTarget.style.cursor !== nextCursor) {
       event.currentTarget.style.cursor = nextCursor;
     }
@@ -499,6 +811,11 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
   const handleFocusPartner = useCallback(() => {
     const local = localRef.current;
     if (!local) return;
+    setPartnerMenu(null);
+    if (kissControllerRef.current?.cancelApproach()) {
+      offlinePartnerRef.current?.setPaused(false);
+      setKissPhase('idle');
+    }
     const target = partnerPosRef.current ?? useWorldStore.getState().partner;
     // Stop two tiles short. Any closer, one avatar would cover the other.
     controller.setPath(
@@ -537,6 +854,18 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
         <Phase23Layer rendererRef={rendererRef} grid={world.grid} />
       </div>
       <SpeechLayer anchors={anchors} />
+      {partnerMenu && (
+        <LivePartnerActionMenu
+          anchors={anchors}
+          fallbackAnchor={partnerMenu.fallbackAnchor}
+          footY={partnerMenu.footY}
+          kissPhase={kissPhase}
+          onKiss={handleMenuKiss}
+          onOpenProfile={handleMenuProfile}
+          onClose={closePartnerMenu}
+        />
+      )}
+      <LiveMoodToast />
       {inspector && (
         <LiveCharacterInspector
           target={inspector.target}

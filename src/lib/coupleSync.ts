@@ -2,7 +2,7 @@ import { createLatestWriter } from '@/lib/latestWriter';
 import { parseEquipped, toEquipped } from '@/lib/outfitAdapter';
 import { DEFAULT_PARTNER_NICKNAME } from '@/lib/partnerNickname';
 import type { EmoteId, OutfitConfig } from '@/lib/realtime/interpolation';
-import type { CoupleRealtimeManager } from '@/lib/realtime/presence';
+import type { CoupleRealtimeManager, InteractionBroadcastInput } from '@/lib/realtime/presence';
 import {
   RequestError,
   saveWardrobeState,
@@ -14,7 +14,7 @@ import {
 import { useWorldStore, type AvatarTarget } from '@/store/worldStore';
 
 type Channel = Pick<CoupleRealtimeManager, 'sendChat' | 'sendEmote' | 'sendOutfit'> &
-  Partial<Pick<CoupleRealtimeManager, 'seedOutfit'>>;
+  Partial<Pick<CoupleRealtimeManager, 'seedOutfit' | 'sendInteraction'>>;
 
 interface CoupleSyncOptions {
   /** Null while Realtime is connecting or in the local preview. */
@@ -121,6 +121,9 @@ export function createCoupleSync({ channel, onError }: CoupleSyncOptions) {
     },
     emoteSent(emote: EmoteId) {
       channel()?.sendEmote(emote);
+    },
+    interactionSent(interaction: InteractionBroadcastInput) {
+      return channel()?.sendInteraction?.(interaction) ?? null;
     },
   };
 }

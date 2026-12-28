@@ -53,6 +53,7 @@ export class OfflinePartnerAi {
   private timerSec: number;
   private lookTimerSec: number;
   private headingToNap = false;
+  private paused = false;
   private lastStationId: string | null = null;
   private readonly rng: () => number;
   private walkableCache: { grid: WalkGrid; tiles: WorldPoint[] } | null = null;
@@ -69,9 +70,27 @@ export class OfflinePartnerAi {
     return {
       position: { ...this.position },
       facing: this.facing,
-      action: this.currentAction(),
-      mode: this.mode,
+      action: this.paused ? 'idle' : this.currentAction(),
+      mode: this.paused ? 'pause' : this.mode,
     };
+  }
+
+  /** Pauses autonomous wandering/napping during partner interactions (e.g., kiss approach/hold). */
+  setPaused(paused: boolean): void {
+    if (this.paused === paused) return;
+    this.paused = paused;
+    if (paused) {
+      this.mode = 'pause';
+      this.path = [];
+      this.headingToNap = false;
+    } else {
+      this.enterPause(1.8, 3.6);
+    }
+  }
+
+  /** Turns the offline partner immediately (e.g., face-to-face lock during a kiss). */
+  setFacing(facing: Direction8): void {
+    this.facing = facing;
   }
 
   /** Keeps the AI anchored to the partner's live multiplayer pose for seamless disconnect handoff. */
@@ -86,6 +105,7 @@ export class OfflinePartnerAi {
   }
 
   step(dtSeconds: number, grid: WalkGrid): OfflinePartnerPose {
+    if (this.paused) return this.pose;
     const dt = Math.max(0, dtSeconds);
     if (dt === 0) return this.pose;
 

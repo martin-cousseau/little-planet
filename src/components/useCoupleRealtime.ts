@@ -8,7 +8,11 @@ import { loadPartner } from '@/lib/coupleSession';
 import { parseEquipped } from '@/lib/outfitAdapter';
 import type { OutfitConfig } from '@/lib/realtime/interpolation';
 import { PartnerMotion } from '@/lib/realtime/partnerMotion';
-import { CoupleRealtimeManager, type PresenceStatePayload } from '@/lib/realtime/presence';
+import {
+  CoupleRealtimeManager,
+  type InteractionBroadcastPayload,
+  type PresenceStatePayload,
+} from '@/lib/realtime/presence';
 import { fetchRealtimeToken, RequestError, type WardrobeState } from '@/lib/supabase/client';
 import { DEFAULT_OUTFIT, useWorldStore } from '@/store/worldStore';
 
@@ -23,7 +27,11 @@ export interface CoupleRealtime {
 }
 
 /** Keeps the signed-in player connected to `space:<id>:world:<id>` and `space:<id>:wardrobe`. */
-export function useCoupleRealtime(outfitRev: number, onSessionExpired?: () => void): CoupleRealtime {
+export function useCoupleRealtime(
+  outfitRev: number,
+  onSessionExpired?: () => void,
+  onInteraction?: (payload: InteractionBroadcastPayload) => void,
+): CoupleRealtime {
   const spaceId = useWorldStore((state) => state.spaceId);
   const worldId = useWorldStore((state) => state.worldId);
   const userId = useWorldStore((state) => state.userId);
@@ -31,6 +39,11 @@ export function useCoupleRealtime(outfitRev: number, onSessionExpired?: () => vo
   const manager = useRef<CoupleRealtimeManager | null>(null);
   const motion = useRef<PartnerMotion>(null!);
   motion.current ??= new PartnerMotion();
+  const onInteractionRef = useRef(onInteraction);
+
+  useEffect(() => {
+    onInteractionRef.current = onInteraction;
+  }, [onInteraction]);
 
   useEffect(() => {
     manager.current?.setPreferredPartnerUserId(partnerUserId);
@@ -157,6 +170,9 @@ export function useCoupleRealtime(outfitRev: number, onSessionExpired?: () => vo
         if (sender === store().partnerUserId) {
           store().pushEmoteBubble({ id, playerId: sender, emote });
         }
+      },
+      onInteraction: (payload) => {
+        if (active) onInteractionRef.current?.(payload);
       },
       onStatusChange: (status) => {
         if (active) store().setConnectionStatus(status);

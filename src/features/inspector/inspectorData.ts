@@ -100,11 +100,19 @@ export interface InspectorCycle {
   averageCycleDays: number;
 }
 
+export interface InspectorMoodBoost {
+  moodBoost: number;
+  kissesReceivedToday: number;
+  badge: 'Happy +1' | 'Loved' | null;
+}
+
 export interface CharacterInspectorViewModel {
   status: InspectorStatus;
   identity: InspectorIdentity;
   /** Null when there is none, or none the viewer may see. */
   checkin: InspectorCheckin | null;
+  /** Live daily mood boost from kisses, when present. */
+  moodBoost?: InspectorMoodBoost | null;
   goals: InspectorGoalsSummary;
   gym: InspectorGymSummary;
   /** Absent for a male presentation, and for a partner who does not share. */

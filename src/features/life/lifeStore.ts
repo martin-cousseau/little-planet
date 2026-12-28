@@ -7,10 +7,27 @@ import type { LifeTab } from '../shared/featureUi';
 import { createSyncQueue, LOCAL_OWNER, newId, patchRow, revertRow, syncMessage } from '../shared/sync';
 import {
   LIMITS,
-  type CheckinInput, type CycleInput, type CycleLog, type DailyCheckin, type GoalInput,
+  type CheckinInput, type CheckinMood, type CycleInput, type CycleLog, type DailyCheckin, type GoalInput,
   type GymInput, type GymSession, type JournalEntry, type JournalInput, type ProjectGoal,
   type Trip, type TripInput,
 } from './types';
+
+/** Ordered lowest-to-highest mood ladder for gentle, clamped mood boosts. */
+export const MOOD_LADDER: readonly CheckinMood[] = [
+  'stressed',
+  'low',
+  'tired',
+  'calm',
+  'good',
+  'radiant',
+];
+
+/** Nudges a check-in mood up by one level, clamped at `'radiant'`. Unknown moods pass through unchanged. */
+export function nudgeMoodLevel(current: CheckinMood): CheckinMood {
+  const index = MOOD_LADDER.indexOf(current);
+  if (index < 0 || index >= MOOD_LADDER.length - 1) return current;
+  return MOOD_LADDER[index + 1]!;
+}
 
 interface Collections {
   checkins: DailyCheckin[];
@@ -53,6 +70,8 @@ interface LifeActions {
   /** One a day: saving the same day again replaces it. */
   saveCheckin: (input: CheckinInput) => Promise<boolean>;
   updateCheckin: (id: string, patch: Partial<CheckinInput>) => Promise<boolean>;
+  /** Gently nudges the local player's existing today check-in mood up 1 level, clamped at max. Never creates rows. */
+  nudgeTodayCheckinMood: (todayDate: string) => Promise<boolean>;
   deleteCheckin: (id: string) => Promise<boolean>;
   createGymSession: (input: GymInput) => Promise<boolean>;
   updateGymSession: (id: string, patch: Partial<GymInput>) => Promise<boolean>;
@@ -339,6 +358,17 @@ export const useLifeStore = create<LifeStore>()((set, get) => {
       });
     },
     updateCheckin: (id, patch) => updateRow('checkins', id, tidyCheckin(patch)),
+    nudgeTodayCheckinMood(todayDate) {
+      const { checkins, ownerId } = get();
+      const row = checkins.find(
+        (item) => item.user_id === ownerId && item.checkin_date === todayDate,
+      );
+      if (!row) return Promise.resolve(false);
+      const current = row.mood as CheckinMood;
+      const next = nudgeMoodLevel(current);
+      if (next === current) return Promise.resolve(false);
+      return updateRow('checkins', row.id, { mood: next });
+    },
     deleteCheckin: (id) => removeRow('checkins', id),
 
     // --- Gym ----------------------------------------------------------------

@@ -68,6 +68,31 @@ interface Actor {
   animPhaseOffset: number;
 }
 
+export type DiagonalFacing = 'SE' | 'SW' | 'NW' | 'NE';
+
+export interface PlayerKissVisual {
+  /** Horizontal lean offset in world pixels (toward partner). */
+  leanX: number;
+  /** Vertical lean offset in world pixels (toward partner). */
+  leanY: number;
+  /** Upward bounce lift in world pixels on release. */
+  bounceY: number;
+  /** Rosy cheek glow opacity in [0, 1]. */
+  blushAlpha: number;
+  /** Warm golden halo opacity in [0, 1]. */
+  haloAlpha: number;
+}
+
+export interface WorldKissEffect {
+  id: string;
+  /** World-space midpoint between the two kissing characters. */
+  midPoint: WorldPoint;
+  /** Normalized kiss animation progress in [0, 1]. */
+  progress: number;
+  fromFacing: DiagonalFacing;
+  toFacing: DiagonalFacing;
+}
+
 export interface PlayerEntity extends Actor {
   displayName: string;
   isLocal: boolean;
@@ -77,6 +102,8 @@ export interface PlayerEntity extends Actor {
   /** HUD expiry timestamps use Unix milliseconds. */
   speechBubble?: { text: string; expiresAt: number };
   emote?: { icon: string; expiresAt: number };
+  /** Transient Canvas2D kiss animation deltas applied by IsoRenderer. */
+  kissVisual?: PlayerKissVisual;
 }
 
 export type PetSpecies = 'cat' | 'dog' | 'bunny' | 'fox' | 'shiba' | 'owl';
@@ -225,6 +252,8 @@ export interface WorldSceneState {
   furniture: FurniturePlacement[];
   players: PlayerEntity[];
   pets: PetEntity[];
+  /** Active shared kiss visual effect (halo + rising hearts/sparkles), when kissing. */
+  kissEffect?: WorldKissEffect | null;
   timeOfDayTint?: string;
 }
 

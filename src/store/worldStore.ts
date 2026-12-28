@@ -4,6 +4,12 @@
 
 import { create } from 'zustand';
 import { ATRIUM_SPAWNS } from '@/engine/atriumWorld';
+import type {
+  CharacterMoodBoost,
+  MoodBoostBadge,
+  MoodToast,
+} from '@/features/interactions/kissTypes';
+import { deviceTimeZone, localDateInTimeZone } from '@/lib/localDate';
 import { DEFAULT_PARTNER_NICKNAME, normalizePartnerNickname } from '@/lib/partnerNickname';
 import type {
   Direction,
@@ -29,6 +35,26 @@ export type AvatarTarget = 'me' | 'partner';
 export const LOCAL_PLAYER_LABEL = 'Me';
 
 export const BUBBLE_TTL_MS = EPHEMERAL_TTL_MS;
+
+/** Maximum daily mood boost steps awarded from kisses. */
+export const MAX_DAILY_MOOD_BOOST = 5;
+/** Minimum interval between mood boost increments (visual kiss stays replayable). */
+export const MOOD_BOOST_COOLDOWN_MS = 15_000;
+
+export type { CharacterMoodBoost, MoodBoostBadge, MoodToast };
+
+export interface RecordKissMoodBoostInput {
+  recipient: 'self' | 'partner';
+  nowMs?: number;
+  today?: string;
+}
+
+export interface RecordKissMoodBoostResult {
+  boosted: boolean;
+  rateLimited: boolean;
+  recipientBoost: CharacterMoodBoost;
+  giverBoost: CharacterMoodBoost;
+}
 
 export interface HubSummary {
   id: string;
@@ -327,6 +353,8 @@ export interface WorldStoreState {
   bubbles: SpeechBubble[];
   activeSheet: ActiveSheet;
   emoteWheelOpen: boolean;
+  moodBoosts: Record<'self' | 'partner', CharacterMoodBoost>;
+  moodToast: MoodToast | null;
 }
 
 export interface WorldStoreActions {
@@ -375,6 +403,8 @@ export interface WorldStoreActions {
   setEmoteWheelOpen: (open: boolean) => void;
   setCurrentHub: (hubId: string) => void;
   setConnectionStatus: (status: ConnectionStatus) => void;
+  recordKissMoodBoost: (input: RecordKissMoodBoostInput) => RecordKissMoodBoostResult;
+  dismissMoodToast: () => void;
   resetStore: () => void;
 }
 
@@ -462,7 +492,25 @@ function outfitOf(state: WorldStoreState, target: AvatarTarget): OutfitConfig {
   return target === 'me' ? state.localPlayer.outfit : state.partner.outfit;
 }
 
+function emptyMoodBoost(date: string): CharacterMoodBoost {
+  return {
+    date,
+    moodBoost: 0,
+    kissesReceivedToday: 0,
+    kissesGivenToday: 0,
+    lastBoostedAt: null,
+    badge: null,
+  };
+}
+
+function moodBadgeFor(moodBoost: number): MoodBoostBadge | null {
+  if (moodBoost >= 2) return 'Loved';
+  if (moodBoost === 1) return 'Happy +1';
+  return null;
+}
+
 function createInitialState(): WorldStoreState {
+  const today = localDateInTimeZone(deviceTimeZone());
   return {
     spaceId: null,
     worldId: null,
@@ -500,6 +548,11 @@ function createInitialState(): WorldStoreState {
     bubbles: [],
     activeSheet: 'none',
     emoteWheelOpen: false,
+    moodBoosts: {
+      self: emptyMoodBoost(today),
+      partner: emptyMoodBoost(today),
+    },
+    moodToast: null,
   };
 }
 
@@ -824,6 +877,89 @@ export const useWorldStore = create<WorldStore>()((set) => ({
     }),
 
   setConnectionStatus: (status) => set({ connectionStatus: status }),
+
+  recordKissMoodBoost: (input) => {
+    const nowMs = input.nowMs ?? Date.now();
+    const today = input.today ?? localDateInTimeZone(deviceTimeZone(), new Date(nowMs));
+    const recipientKey = input.recipient;
+    const giverKey = recipientKey === 'self' ? 'partner' : 'self';
+
+    let result!: RecordKissMoodBoostResult;
+
+    set((state) => {
+      const prevRecipient =
+        state.moodBoosts[recipientKey].date === today
+          ? state.moodBoosts[recipientKey]
+          : emptyMoodBoost(today);
+      const prevGiver =
+        state.moodBoosts[giverKey].date === today
+          ? state.moodBoosts[giverKey]
+          : emptyMoodBoost(today);
+
+      const lastBoostAt = Math.max(
+        prevRecipient.lastBoostedAt ?? -Infinity,
+        prevGiver.lastBoostedAt ?? -Infinity,
+      );
+      const rateLimited =
+        Number.isFinite(lastBoostAt) && nowMs - lastBoostAt < MOOD_BOOST_COOLDOWN_MS;
+
+      const nextRecipientMood = rateLimited
+        ? prevRecipient.moodBoost
+        : Math.min(MAX_DAILY_MOOD_BOOST, prevRecipient.moodBoost + 1);
+      const nextGiverMood = rateLimited
+        ? prevGiver.moodBoost
+        : Math.min(MAX_DAILY_MOOD_BOOST, prevGiver.moodBoost + 1);
+
+      const boosted =
+        !rateLimited &&
+        (nextRecipientMood > prevRecipient.moodBoost || nextGiverMood > prevGiver.moodBoost);
+
+      const recipientBoost: CharacterMoodBoost = {
+        date: today,
+        moodBoost: nextRecipientMood,
+        kissesReceivedToday: prevRecipient.kissesReceivedToday + 1,
+        kissesGivenToday: prevRecipient.kissesGivenToday,
+        lastBoostedAt: rateLimited ? prevRecipient.lastBoostedAt : nowMs,
+        badge: moodBadgeFor(nextRecipientMood),
+      };
+
+      const giverBoost: CharacterMoodBoost = {
+        date: today,
+        moodBoost: nextGiverMood,
+        kissesReceivedToday: prevGiver.kissesReceivedToday,
+        kissesGivenToday: prevGiver.kissesGivenToday + 1,
+        lastBoostedAt: rateLimited ? prevGiver.lastBoostedAt : nowMs,
+        badge: moodBadgeFor(nextGiverMood),
+      };
+
+      result = { boosted, rateLimited, recipientBoost, giverBoost };
+
+      const nextToast: MoodToast | null = rateLimited
+        ? state.moodToast
+        : {
+            id: nextBubbleId('mood', nowMs),
+            title: boosted ? '+Mood' : 'Mood boosted',
+            subtitle:
+              recipientBoost.badge === 'Loved'
+                ? 'Loved · Mood boosted'
+                : 'Happy +1 · Mood boosted',
+            createdAt: nowMs,
+          };
+
+      return {
+        moodBoosts: {
+          ...state.moodBoosts,
+          [recipientKey]: recipientBoost,
+          [giverKey]: giverBoost,
+        },
+        moodToast: nextToast,
+      };
+    });
+
+    return result;
+  },
+
+  dismissMoodToast: () => set((state) => (state.moodToast ? { moodToast: null } : state)),
 
   resetStore: () => {
     clearBubbleExpiryTimer();

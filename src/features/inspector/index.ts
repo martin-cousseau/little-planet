@@ -22,6 +22,7 @@ export {
   type InspectorGymSession,
   type InspectorGymSummary,
   type InspectorIdentity,
+  type InspectorMoodBoost,
   type InspectorOutfit,
   type InspectorRawData,
   type InspectorStatus,

@@ -79,6 +79,29 @@ export interface EmoteBroadcastPayload {
   expiresAt: number;
 }
 
+export interface KissInteractionBroadcastPayload {
+  kind: 'kiss';
+  id: string;
+  fromUserId: string;
+  toUserId: string;
+  atTileX: number;
+  atTileY: number;
+  startedAt: number;
+  worldId?: string;
+}
+
+export type InteractionBroadcastPayload = KissInteractionBroadcastPayload;
+
+export interface InteractionBroadcastInput {
+  kind: 'kiss';
+  id?: string;
+  toUserId: string;
+  atTileX: number;
+  atTileY: number;
+  startedAt?: number;
+  worldId?: string;
+}
+
 export interface WardrobeChangePayload {
   userId: string;
   spaceId: string | null;
@@ -93,6 +116,8 @@ export interface CoupleRealtimeCallbacks {
   onPartnerMove?: (sample: PositionSample) => void;
   onChat?: (payload: ChatBroadcastPayload) => void;
   onEmote?: (payload: EmoteBroadcastPayload) => void;
+  /** Synchronized partner interaction (e.g., kiss) over the room Realtime channel. */
+  onInteraction?: (payload: InteractionBroadcastPayload) => void;
   /** The partner dressed themselves, or dressed the local player. */
   onOutfit?: (payload: OutfitBroadcastPayload) => void;
   /** Durable DB backup from `postgres_changes` on `public.wardrobe_state`. */
@@ -148,6 +173,60 @@ function isMoveUnchanged(a: MoveBroadcastInput | null, b: MoveBroadcastInput): b
 
 function makeEphemeralId(prefix: string, userId: string, timestamp: number, counter: number): string {
   return `${prefix}-${userId}-${timestamp}-${counter}`;
+}
+
+const INTERACTION_TILE_MIN = 0;
+const INTERACTION_TILE_MAX = 64;
+const INTERACTION_ID_MAX_LENGTH = 128;
+
+function isNonEmptyBoundedString(value: unknown, maxLen = INTERACTION_ID_MAX_LENGTH): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= maxLen;
+}
+
+/** Strict runtime validator for incoming `'interaction'` Realtime broadcasts. */
+export function parseInteractionPayload(raw: unknown): InteractionBroadcastPayload | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const candidate = raw as Record<string, unknown>;
+  if (candidate.kind !== 'kiss') return null;
+  if (
+    !isNonEmptyBoundedString(candidate.id) ||
+    !isNonEmptyBoundedString(candidate.fromUserId) ||
+    !isNonEmptyBoundedString(candidate.toUserId)
+  ) {
+    return null;
+  }
+  if (
+    typeof candidate.atTileX !== 'number' ||
+    !Number.isFinite(candidate.atTileX) ||
+    candidate.atTileX < INTERACTION_TILE_MIN ||
+    candidate.atTileX > INTERACTION_TILE_MAX ||
+    typeof candidate.atTileY !== 'number' ||
+    !Number.isFinite(candidate.atTileY) ||
+    candidate.atTileY < INTERACTION_TILE_MIN ||
+    candidate.atTileY > INTERACTION_TILE_MAX
+  ) {
+    return null;
+  }
+  if (
+    typeof candidate.startedAt !== 'number' ||
+    !Number.isFinite(candidate.startedAt) ||
+    candidate.startedAt < 0
+  ) {
+    return null;
+  }
+  if (candidate.worldId !== undefined && !isNonEmptyBoundedString(candidate.worldId)) {
+    return null;
+  }
+  return {
+    kind: 'kiss',
+    id: candidate.id,
+    fromUserId: candidate.fromUserId,
+    toUserId: candidate.toUserId,
+    atTileX: candidate.atTileX,
+    atTileY: candidate.atTileY,
+    startedAt: candidate.startedAt,
+    ...(candidate.worldId !== undefined ? { worldId: candidate.worldId } : {}),
+  };
 }
 
 function isPresencePayload(value: unknown): value is PresenceStatePayload {
@@ -291,6 +370,7 @@ export class CoupleRealtimeManager {
       onPartnerMove: options.onPartnerMove,
       onChat: options.onChat,
       onEmote: options.onEmote,
+      onInteraction: options.onInteraction,
       onOutfit: options.onOutfit,
       onWardrobeChange: options.onWardrobeChange,
       onStatusChange: options.onStatusChange,
@@ -527,6 +607,14 @@ export class CoupleRealtimeManager {
           expiresAt: emote.expiresAt,
         });
       }
+    });
+
+    channel.on('broadcast', { event: 'interaction' }, ({ payload }) => {
+      const parsed = parseInteractionPayload(payload);
+      if (!parsed) return;
+      if (parsed.fromUserId === this.userId) return;
+      if (parsed.worldId !== undefined && parsed.worldId !== this.worldId) return;
+      this.callbacks.onInteraction?.(parsed);
     });
 
     this.channel = channel;
@@ -852,6 +940,37 @@ export class CoupleRealtimeManager {
     }
 
     this.callbacks.onEmote?.(payload);
+    return payload;
+  }
+
+  /**
+   * Broadcast a partner interaction (e.g., kiss) over the active room Realtime channel.
+   * Does not echo locally because the initiator already started the local sequence.
+   */
+  sendInteraction(input: InteractionBroadcastInput): InteractionBroadcastPayload | null {
+    const startedAt = input.startedAt ?? this.now();
+    this.messageCounter += 1;
+    const raw: InteractionBroadcastPayload = {
+      kind: input.kind,
+      id: input.id ?? makeEphemeralId(input.kind, this.userId, startedAt, this.messageCounter),
+      fromUserId: this.userId,
+      toUserId: input.toUserId,
+      atTileX: input.atTileX,
+      atTileY: input.atTileY,
+      startedAt,
+      worldId: input.worldId ?? this.worldId,
+    };
+    const payload = parseInteractionPayload(raw);
+    if (!payload) return null;
+
+    if (this.channel && this.status === 'connected') {
+      void this.channel.send({
+        type: 'broadcast',
+        event: 'interaction',
+        payload,
+      });
+    }
+
     return payload;
   }
 
