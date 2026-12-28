@@ -1,8 +1,10 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it } from 'vitest';
+import { resolveNb3Presentation } from '@/engine/paperDoll';
 import { useWorldStore } from '@/store/worldStore';
 import { EspressoHud } from '../EspressoHud';
+import { Nb3CharacterPreview } from '../Nb3CharacterPreview';
 import { WardrobeSheet } from '../WardrobeSheet';
 
 afterEach(() => {
@@ -17,11 +19,33 @@ describe('couple controls', () => {
     expect(html).toContain('aria-label="Rename Partner"');
   });
 
-  it('opens the wardrobe on Me, with the partner one tap away', () => {
+  it('opens the wardrobe on Me, with the partner one tap away, and renders a crisp NB3 character preview', () => {
     const html = renderToStaticMarkup(createElement(WardrobeSheet, { onClose: () => {} }));
     expect(html).toMatch(/aria-pressed="true" aria-label="Dress Me"/);
     expect(html).toMatch(/aria-pressed="false" aria-label="Dress Partner"/);
     expect(html).toContain('aria-label="Rename Partner"');
+    // Uses crisp NB3 character sprite preview (not pixelated procedural PaperDoll canvas).
+    expect(html).toContain('role="img"');
+    expect(html).toContain('aria-label="Live avatar outfit preview"');
+    expect(html).toContain('/assets/characters/male_nb3_4x3.png');
+    expect(html).not.toContain('<canvas');
+    expect(html).not.toContain('pixelated');
+
+    // Resolves female NB3 sheet for store outfits with wavy-long hair, pleated-skirt, or explicit presentation.
+    const femalePres = resolveNb3Presentation({ hairStyle: 'wavy-long', bottom: 'charcoal-trousers' });
+    expect(femalePres).toBe('female');
+    expect(resolveNb3Presentation({ hairStyle: 'soft-bob', bottom: 'pleated-skirt' })).toBe('female');
+    const femaleHtml = renderToStaticMarkup(
+      createElement(Nb3CharacterPreview, {
+        presentation: femalePres,
+        variant: 'full',
+        ariaLabel: 'Live avatar outfit preview',
+      }),
+    );
+    expect(femaleHtml).toContain('/assets/characters/female_nb3_4x3.png');
+    expect(femaleHtml).toContain('data-nb3-character="female"');
+    expect(femaleHtml).toContain('background-size:300% 400%');
+    expect(femaleHtml).toContain('background-position:0% 0%');
   });
 
   it('collapses chat into a single bottom-right icon and omits the top-right emote button', () => {

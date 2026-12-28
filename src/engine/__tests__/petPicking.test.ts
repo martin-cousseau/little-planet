@@ -297,7 +297,7 @@ describe('IsoRenderer.pickPet & PetAnchor emission', () => {
       expect(anchor.groundScreenY).toBeCloseTo(expectedGround.y, 0);
       expect(anchor.screenY).toBeLessThan(anchor.groundScreenY); // Airborne body sits above ground shadow
       expect(anchor.zoom).toBeCloseTo(renderer.camera.zoom, 4);
-      expect(PET_NB3_CELL_WIDTH).toBe(64);
+      expect(PET_NB3_CELL_WIDTH).toBe(128);
     }
     expect(emitted.length).toBeGreaterThanOrEqual(3);
     renderer.destroy();

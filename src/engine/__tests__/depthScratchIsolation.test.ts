@@ -48,7 +48,7 @@ function makePixelCanvasFactory(mezzFootRow = 0) {
           }
         }
       },
-      drawImage: vi.fn((image: { src?: string }) => {
+      drawImage: vi.fn((image: { src?: string }, _sx?: number, _sy?: number, _sw?: number, _sh?: number, dx?: number, dy?: number, dw?: number, dh?: number) => {
         if (image.src === HALF_WALL_URL) {
           // Depth lives in R and B. A wall in front of everyone fills the left half.
           for (let o = 0; o < pixels.length; o += 4) {
@@ -70,6 +70,21 @@ function makePixelCanvasFactory(mezzFootRow = 0) {
           const b = d & 0xff;
           for (let o = 0; o < pixels.length; o += 4) {
             pixels.set([r, 0, b, 255], o);
+          }
+        } else if (image.src?.startsWith('/assets/pets/') && dx !== undefined && dy !== undefined && dw !== undefined && dh !== undefined) {
+          // Paint opaque pixels inside the NB3 pet sprite bounds so depth-compositing sees the pet.
+          const x0 = Math.max(0, Math.floor(dx + dw * 0.25));
+          const y0 = Math.max(0, Math.floor(dy + dh * 0.25));
+          const x1 = Math.min(width, Math.ceil(dx + dw * 0.75));
+          const y1 = Math.min(height, Math.ceil(dy + dh * 0.9));
+          for (let py = y0; py < y1; py++) {
+            for (let px = x0; px < x1; px++) {
+              const o = (py * width + px) * 4;
+              pixels[o] = 200;
+              pixels[o + 1] = 150;
+              pixels[o + 2] = 120;
+              pixels[o + 3] = 255;
+            }
           }
         }
       }),
@@ -161,12 +176,12 @@ describe('see-through silhouette', () => {
       hubId: 'silhouette', renderMode: 'shell_hybrid', gridWidth: 6, gridHeight: 6,
       floorHeightmap: [], stairs: [], furniture: [], cleanPlateUrl: 'plate.png', depthMapUrl: HALF_WALL_URL,
       plate: {
-        width: 128, height: 128, originX: 63, originY: 20, scale: 1,
-        building: { left: 0, top: 0, right: 128, bottom: 128 },
+        width: 160, height: 160, originX: 79, originY: 20, scale: 1,
+        building: { left: 0, top: 0, right: 160, bottom: 160 },
       },
       ...actors,
     }, {
-      imageLoader: async (src) => ({ src, width: 128, height: 128 }) as HTMLImageElement,
+      imageLoader: async (src) => ({ src, width: 160, height: 160 }) as HTMLImageElement,
       canvasFactory: makePixelCanvasFactory(),
     });
     renderer.renderFrame(0);
@@ -244,12 +259,12 @@ describe('IsoRenderer depth scratch isolation & sleep Zzz', () => {
       cleanPlateUrl: 'plate.png',
       depthMapUrl: HALF_WALL_URL,
       plate: {
-        width: 128,
-        height: 128,
-        originX: 63,
+        width: 160,
+        height: 160,
+        originX: 79,
         originY: 20,
         scale: 1,
-        building: { left: 0, top: 0, right: 128, bottom: 128 },
+        building: { left: 0, top: 0, right: 160, bottom: 160 },
       },
       players: [
         {
@@ -282,7 +297,7 @@ describe('IsoRenderer depth scratch isolation & sleep Zzz', () => {
       ],
     };
 
-    const imageLoader = vi.fn(async (src: string) => ({ src, width: 128, height: 128 }) as HTMLImageElement);
+    const imageLoader = vi.fn(async (src: string) => ({ src, width: 160, height: 160 }) as HTMLImageElement);
     const renderer = new IsoRenderer(canvas, scene, {
       imageLoader,
       canvasFactory: makePixelCanvasFactory(),

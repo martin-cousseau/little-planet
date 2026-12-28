@@ -3,6 +3,7 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { CloseIcon, ShirtIcon, SmileIcon } from '@/hud/icons';
+import { Nb3CharacterPreview } from '@/hud/Nb3CharacterPreview';
 import { DumbbellIcon, MoonIcon, SproutIcon, TargetIcon } from '../shared/icons';
 import { ICON_BUTTON, PRIMARY_BUTTON, QUIET, QUIET_BUTTON } from '../shared/ui';
 import { formatDay, MoodFace } from '../life/panelKit';
@@ -48,14 +49,19 @@ function Stat({ icon, label, value }: { icon: ReactNode; label: string; value: s
 }
 
 function Header({ identity, onClose }: { identity: InspectorIdentity; onClose: () => void }) {
-  const initial = identity.displayName.trim().charAt(0).toUpperCase() || '?';
   return (
     <div className="flex shrink-0 items-center gap-3 pb-2 pl-5 pr-3 pt-4">
       <div
         aria-hidden="true"
-        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[var(--lp-glass-border)] bg-[var(--lp-glass-wash)] text-[17px] font-semibold"
+        data-testid="inspector-avatar"
+        data-presentation={identity.presentation}
+        className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-full border border-[var(--lp-glass-border)] bg-[var(--lp-glass-wash)]"
       >
-        {initial}
+        <Nb3CharacterPreview
+          presentation={identity.presentation}
+          variant="avatar"
+          className="h-full w-full"
+        />
       </div>
       <div className="min-w-0 flex-1">
         <h2 className="truncate text-[17px] font-semibold tracking-[-0.015em]">

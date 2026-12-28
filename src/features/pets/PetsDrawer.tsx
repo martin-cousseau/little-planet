@@ -9,9 +9,9 @@ import {
   DrawerBody, Empty, Field, GlassDrawer, Group, ICON_BUTTON, Notice, PRIMARY_BUTTON,
   QUIET, QUIET_BUTTON, Tabs, TextInput,
 } from '../shared/ui';
+import { Nb3PetPreview } from './Nb3PetPreview';
 import { computePetLifePct } from './petLife';
 import { PET_NAME_MAX, usePetStore } from './petStore';
-import { PetSprite } from './PetSprite';
 import { findCoat, MOOD_LABELS, PET_SPECIES, speciesInfo } from './species';
 
 function Coats({
@@ -66,10 +66,11 @@ function PetCard({ pet, nowMs, onClose }: { pet: Pet; nowMs: number; onClose: ()
   return (
     <li className="lp-card p-3">
       <div className="flex items-center gap-3">
-        <PetSprite
-          species={pet.species} variant={pet.variant}
-          pose={pet.mood === 'loved' ? 'happy' : pet.mood === 'sleepy' ? 'rest' : 'idle'}
-          className="h-14 w-[70px] shrink-0"
+        <Nb3PetPreview
+          species={pet.species}
+          variant={pet.variant}
+          pose={pet.mood === 'sleepy' ? 'rest' : 'idle'}
+          className="h-14 w-14 shrink-0"
         />
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-semibold">{pet.name}</p>
@@ -220,9 +221,11 @@ function AdoptForm({ onAdopted }: { onAdopted: () => void }) {
                 chosen ? 'bg-[var(--lp-glass-ink)]/14' : `${QUIET} hover:bg-[var(--lp-glass-wash)]`
               }`}
             >
-              <PetSprite
-                species={option.id} variant={chosen ? coat : option.coats[0].id}
-                pose={chosen ? 'happy' : 'idle'} className="h-14 w-[70px]"
+              <Nb3PetPreview
+                species={option.id}
+                variant={chosen ? coat : option.coats[0].id}
+                pose="idle"
+                className="h-14 w-14"
               />
               {option.label}
             </button>
