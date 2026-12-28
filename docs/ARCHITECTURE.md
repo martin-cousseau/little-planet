@@ -42,3 +42,15 @@ All Supabase API calls flow through a server-side HttpOnly cookie proxy (`app/ap
 - **Tier 1 — Shared Space World:** Worlds, furniture placements, shared lists, pets, and quests readable/writable by members of the same Space.
 - **Tier 2 — Opt-In Shared:** Mood check-ins, project goals, journal entries explicitly marked `is_shared = true` within a Space, safe journal calendar day-status metadata via `get_member_journal_overview`, or gentle cycle cues shared only when toggled by the author.
 - **Tier 3 — Strictly Owner-Only Private:** Private journal entries (`is_shared = false` and legacy unbound entries), private check-in notes, and raw cycle logs enforced at the PostgreSQL RLS layer (`auth.uid() = user_id`) so non-owners receive zero rows.
+
+## 5. Multi-Horizon Analytics (`src/features/analytics/`, `app/api/analytics/route.ts`)
+
+Analytics opens from the Life Hub drawer header as a fullscreen native `<dialog>` portal without modifying top-bar HUD controls or adding external chart dependencies.
+
+- **Read-Only Authenticated Proxy:** `POST /api/analytics` validates strict Zod requests, verifies identity with `requireUser(token)` and active space membership against `space_members`, and runs fixed-projection, keyset-paginated (`id > afterId`) reads under the player's own RLS token (`Cache-Control: private, no-store`, no service-role keys, no database migration required).
+- **Strict Privacy Boundaries:**
+  - Personal feeds (`checkins`, `journal`, `workouts`, `sets`) always filter by the verified authenticated owner and never invoke `get_member_journal_overview` or read `cycle_logs`.
+  - Journal metadata omits `title` and `body`. Word counts are computed server-side from owner-only batches of up to 50 entry IDs, discarding body text immediately so journal text never enters client state or rendered DOM.
+  - The Weekly Room Digest uses an isolated loader querying only shared space sources (`gym_sessions`, positive `space_currency_ledger` credits, `space_gifts`), keeping manual shared sessions separate from rewarded tracker workouts and excluding all private journal, cycle, note, or member-identity fields.
+- **Deterministic Horizons & Calendar Semantics:** Windows use half-open `[start, endExclusive)` ranges in the device's IANA timezone (Monday-first weeks, UTC date-only math, future dates excluded): `7D` (7 days), `30D` (30 days), `90D` (90 days, weekly), `1Y` (trailing 365 days, monthly), and `ALL` (from earliest eligible historical day, adaptive day/week/month buckets).
+- **Not-Tracked Sources:** Bodyweight weigh-ins, focus blocks, and daily Top-3 check-ins are not present in the current schema. Their pure aggregators and chart views are implemented and tested behind explicit `not-tracked` adapters without probing unmigrated tables.

@@ -2,7 +2,7 @@
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useWorldStore } from '@/store/worldStore';
-import { mount } from '../../shared/__tests__/dom';
+import { byLabel, click, mount, press } from '../../shared/__tests__/dom';
 import { useFeatureUi } from '../../shared/featureUi';
 import { LifeModulesDrawer } from '../LifeModulesDrawer';
 import { useLifeStore } from '../lifeStore';
@@ -60,6 +60,43 @@ describe('LifeModulesDrawer Cycle Tracker visibility', () => {
     try {
       expect(document.querySelector('[aria-label^="Shared Planet Balance"]')).toBeNull();
       expect(document.querySelector('[data-testid="coin-hud-pill"]')).toBeNull();
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it('exposes Analytics from every visible Life tab, preserves tab/draft, handles Escape order, and restores focus', async () => {
+    useWorldStore.getState().setLocalOutfit({ ...initialOutfit, presentation: 'female' });
+    useFeatureUi.getState().open('life', 'goals');
+    useLifeStore.getState().setDraft('goals', { title: 'Unsaved goal draft' });
+
+    const onClose = vi.fn();
+    const view = await mount(createElement(LifeModulesDrawer, { onClose }));
+    try {
+      for (const tabId of ['checkin', 'gym', 'goals', 'trips', 'journal', 'cycle'] as const) {
+        useFeatureUi.getState().setLifeTab(tabId);
+        expect(byLabel('Open analytics')).not.toBeNull();
+      }
+
+      useFeatureUi.getState().setLifeTab('goals');
+      const analyticsBtn = byLabel('Open analytics')!;
+      analyticsBtn.focus();
+      await click(analyticsBtn);
+
+      expect(document.querySelector('[data-testid="analytics-dashboard"]')).not.toBeNull();
+      // Underlying tab and draft remain preserved
+      expect(useFeatureUi.getState().lifeTab).toBe('goals');
+      expect(useLifeStore.getState().drafts.goals).toEqual({ title: 'Unsaved goal draft' });
+
+      // First Escape closes Analytics without closing GlassDrawer and restores focus
+      await press('Escape');
+      expect(document.querySelector('[data-testid="analytics-dashboard"]')).toBeNull();
+      expect(onClose).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(analyticsBtn);
+
+      // Second Escape closes the Life Hub drawer
+      await press('Escape');
+      expect(onClose).toHaveBeenCalledTimes(1);
     } finally {
       await view.unmount();
     }

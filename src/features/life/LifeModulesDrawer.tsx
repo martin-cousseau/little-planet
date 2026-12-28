@@ -1,8 +1,10 @@
 'use client';
 
-import { useEffect, useMemo, type ComponentType } from 'react';
+import { useEffect, useMemo, useState, type ComponentType } from 'react';
 import { resolveNb3Presentation } from '@/engine/paperDoll';
 import { useWorldStore } from '@/store/worldStore';
+import { AnalyticsDashboard } from '../analytics/AnalyticsDashboard';
+import { AnalyticsIcon } from '../analytics/AnalyticsPrimitives';
 import { useFeatureUi, type LifeTab } from '../shared/featureUi';
 import { BookIcon, DumbbellIcon, MoonIcon, PlaneIcon, SunIcon, TargetIcon } from '../shared/icons';
 import { DrawerBody, GlassDrawer, Notice, Tabs, type TabItem } from '../shared/ui';
@@ -24,6 +26,7 @@ const TABS: readonly (TabItem<LifeTab> & { title: string; Panel: ComponentType }
 ];
 
 export function LifeModulesDrawer({ onClose }: { onClose: () => void }) {
+  const [analyticsOpen, setAnalyticsOpen] = useState(false);
   const tab = useFeatureUi((state) => state.lifeTab);
   const setTab = useFeatureUi((state) => state.setLifeTab);
   const localOutfit = useWorldStore((state) => state.localPlayer.outfit);
@@ -52,6 +55,23 @@ export function LifeModulesDrawer({ onClose }: { onClose: () => void }) {
       title={title}
       placement="side"
       onClose={onClose}
+      onEscape={() => {
+        if (!analyticsOpen) return false;
+        setAnalyticsOpen(false);
+        return true;
+      }}
+      actions={
+        <button
+          type="button"
+          aria-label="Open analytics"
+          aria-haspopup="dialog"
+          onClick={() => setAnalyticsOpen(true)}
+          className="lp-glass-pill inline-flex min-h-11 items-center gap-1.5 rounded-full px-3 text-xs font-semibold"
+        >
+          <AnalyticsIcon />
+          Analytics
+        </button>
+      }
     >
       <Tabs label="Life modules" idPrefix="lp-life" items={visibleTabs} value={activeTab} onChange={setTab} />
       <Notice text={notice} onDismiss={() => useLifeStore.getState().setNotice(null)} />
@@ -60,6 +80,9 @@ export function LifeModulesDrawer({ onClose }: { onClose: () => void }) {
           ? <p role="status" className="py-6 text-center text-[13px] text-[var(--lp-glass-muted)]">Loading…</p>
           : <Panel />}
       </DrawerBody>
+      {analyticsOpen && (
+        <AnalyticsDashboard onClose={() => setAnalyticsOpen(false)} />
+      )}
     </GlassDrawer>
   );
 }

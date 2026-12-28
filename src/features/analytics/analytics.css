@@ -1,0 +1,168 @@
+/* Sunlit Conservatory Analytics Dashboard — namespaced styles reusing app/globals.css tokens. */
+
+@layer components {
+  .lp-analytics-dialog {
+    --lp-analytics-pr: var(--lp-coin-depth);
+    --lp-analytics-secondary: #7b6ea8;
+    --lp-analytics-tertiary: #b86f52;
+    --lp-analytics-quaternary: #4d7c8a;
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    width: 100%;
+    height: 100dvh;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    overflow: hidden;
+    pointer-events: auto;
+    color: var(--lp-sheet-ink);
+    background: var(--lp-sheet-bg);
+    user-select: text;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    .lp-analytics-dialog {
+      --lp-analytics-pr: var(--lp-coin-light);
+    }
+  }
+
+  .lp-analytics-dialog::backdrop {
+    background: rgba(18, 13, 11, 0.56);
+  }
+
+  .lp-analytics-layout {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+  }
+
+  .lp-analytics-header {
+    flex-shrink: 0;
+    border-radius: 0;
+    border-top: 0;
+    border-left: 0;
+    border-right: 0;
+    padding-top: calc(var(--safe-top) + 10px);
+    padding-bottom: 10px;
+    padding-left: calc(var(--safe-left) + 16px);
+    padding-right: calc(var(--safe-right) + 16px);
+  }
+
+  .lp-analytics-nav-shell {
+    flex-shrink: 0;
+    border-bottom: 1px solid var(--lp-sheet-border);
+    background: var(--lp-sheet-bg);
+    padding-left: calc(var(--safe-left) + 16px);
+    padding-right: calc(var(--safe-right) + 16px);
+    padding-top: 10px;
+    padding-bottom: 10px;
+  }
+
+  .lp-analytics-scroll {
+    min-height: 0;
+    flex: 1;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    touch-action: pan-y;
+    -webkit-overflow-scrolling: touch;
+    padding-top: 16px;
+    padding-inline-start: calc(var(--safe-left) + 16px);
+    padding-inline-end: calc(var(--safe-right) + 16px);
+    padding-bottom: calc(var(--safe-bottom) + 24px);
+  }
+
+  @media (min-width: 640px) {
+    .lp-analytics-header,
+    .lp-analytics-nav-shell {
+      padding-left: calc(var(--safe-left) + 24px);
+      padding-right: calc(var(--safe-right) + 24px);
+    }
+
+    .lp-analytics-scroll {
+      padding-inline-start: calc(var(--safe-left) + 24px);
+      padding-inline-end: calc(var(--safe-right) + 24px);
+    }
+  }
+
+  .lp-analytics-container {
+    margin-inline: auto;
+    width: 100%;
+    max-width: 1120px;
+    min-width: 0;
+  }
+
+  .lp-analytics-card {
+    min-width: 0;
+    border: 1px solid var(--lp-sheet-border);
+    border-radius: 20px;
+    background: var(--lp-sheet-raised);
+    color: var(--lp-sheet-ink);
+  }
+
+  .lp-analytics-subcard {
+    min-width: 0;
+    border: 1px solid var(--lp-sheet-border);
+    border-radius: 16px;
+    background: var(--lp-sheet-card);
+    color: var(--lp-sheet-ink);
+  }
+
+  .lp-analytics-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 9999px;
+    border: 1px solid var(--lp-sheet-border);
+    background: var(--lp-sheet-raised);
+    color: var(--lp-sheet-ink);
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  }
+
+  .lp-analytics-chip[aria-pressed='true'],
+  .lp-analytics-chip[aria-selected='true'] {
+    border-color: var(--lp-accent-sage);
+    background: var(--lp-accent-sage);
+    color: #ffffff;
+  }
+
+  .lp-analytics-tabs {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .lp-analytics-tabs > button:nth-child(1),
+  .lp-analytics-tabs > button:nth-child(2),
+  .lp-analytics-tabs > button:nth-child(3) {
+    grid-column: span 2;
+  }
+
+  .lp-analytics-tabs > button:nth-child(4),
+  .lp-analytics-tabs > button:nth-child(5) {
+    grid-column: span 3;
+  }
+
+  @media (min-width: 640px) {
+    .lp-analytics-tabs {
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+    }
+
+    .lp-analytics-tabs > button:nth-child(n) {
+      grid-column: span 1;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lp-analytics-dialog *,
+  .lp-analytics-dialog *::before,
+  .lp-analytics-dialog *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
