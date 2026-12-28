@@ -18,10 +18,17 @@ export interface PetCall {
   id: number;
 }
 
+export interface ReaperTrigger {
+  petId: string;
+  id: number;
+}
+
 interface PetState {
   pets: Pet[];
   /** The latest call. The layer that moves the pets acts on it. */
   call: PetCall | null;
+  /** Internal test/dev hook to preview the Grim Reaper sequence on a pet. */
+  reaperTrigger: ReaperTrigger | null;
   notice: string | null;
 }
 
@@ -36,9 +43,11 @@ interface PetActions {
   renamePet: (id: string, name: string) => boolean;
   customizePet: (id: string, variant: string) => boolean;
   removePet: (id: string) => void;
-  /** A pat. `at` is where the pet is on this screen. */
+  /** A pat. `at` is where the pet is on this screen. Restores life to 100% via last_petted_at. */
   petInteraction: (id: string, at?: { x: number; y: number }) => Pet | null;
   callPet: (id: string, to: { x: number; y: number }) => void;
+  /** Dev/test hook: triggers the Lightning + Grim Reaper death sequence on a pet. */
+  triggerReaperForTest: (id: string) => void;
   /** Mood and energy as they drift while roaming. Stays on this device. */
   setVitals: (id: string, vitals: { mood: PetMood; energy: number }) => void;
   setNotice: (notice: string | null) => void;
@@ -47,7 +56,7 @@ interface PetActions {
 
 export type PetStore = PetState & PetActions;
 
-const initialState = (): PetState => ({ pets: [], call: null, notice: null });
+const initialState = (): PetState => ({ pets: [], call: null, reaperTrigger: null, notice: null });
 
 function cleanName(name: string): string {
   return name.trim().replace(/\s+/g, ' ').slice(0, PET_NAME_MAX).trim();
@@ -59,6 +68,7 @@ export const usePetStore = create<PetStore>()((set, get) => {
   let session = 0;
   let revision = 0;
   let calls = 0;
+  let reaperTriggers = 0;
 
   function edit(before: Pet, patch: Partial<Pet>, request: (target: FeatureScope) => Promise<unknown>) {
     const mine = session;
@@ -135,7 +145,7 @@ export const usePetStore = create<PetStore>()((set, get) => {
         if (mine === session) {
           set((state) => ({
             pets: state.pets.filter((row) => row.id !== pet.id),
-            notice: syncMessage(error, `${pet.name} couldn’t move in.`),
+            notice: syncMessage(error, pet.name + ' couldn’t move in.'),
           }));
         }
         return null;
@@ -170,7 +180,7 @@ export const usePetStore = create<PetStore>()((set, get) => {
         if (mine !== session) return;
         set((state) => ({
           pets: [...state.pets, pet],
-          notice: syncMessage(error, `${pet.name} is still here.`),
+          notice: syncMessage(error, pet.name + ' is still here.'),
         }));
       });
     },
@@ -188,6 +198,10 @@ export const usePetStore = create<PetStore>()((set, get) => {
 
     callPet(id, { x, y }) {
       if (find(id)) set({ call: { petId: id, x, y, id: ++calls } });
+    },
+
+    triggerReaperForTest(id) {
+      if (find(id)) set({ reaperTrigger: { petId: id, id: ++reaperTriggers } });
     },
 
     setVitals: (id, { mood, energy }) =>

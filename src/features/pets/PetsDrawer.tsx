@@ -9,6 +9,7 @@ import {
   DeleteButton, DrawerBody, Empty, Field, GlassDrawer, Group, ICON_BUTTON, Notice, PRIMARY_BUTTON,
   QUIET, QUIET_BUTTON, Tabs, TextInput,
 } from '../shared/ui';
+import { computePetLifePct } from './petLife';
 import { PET_NAME_MAX, usePetStore } from './petStore';
 import { PetSprite } from './PetSprite';
 import { findCoat, MOOD_LABELS, PET_SPECIES, speciesInfo } from './species';
@@ -43,10 +44,11 @@ function Coats({
   );
 }
 
-function PetCard({ pet }: { pet: Pet }) {
+function PetCard({ pet, nowMs }: { pet: Pet; nowMs: number }) {
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(pet.name);
   const { petInteraction, callPet, customizePet, renamePet, removePet } = usePetStore.getState();
+  const lifePct = computePetLifePct(pet, nowMs);
 
   function finish() {
     renamePet(pet.id, name);
@@ -67,13 +69,16 @@ function PetCard({ pet }: { pet: Pet }) {
             {findCoat(pet.species, pet.variant).label} {speciesInfo(pet.species).label.toLowerCase()} · {MOOD_LABELS[pet.mood]}
           </p>
           <div
-            role="meter" aria-label={`Energy of ${pet.name}`}
-            aria-valuemin={0} aria-valuemax={100} aria-valuenow={pet.energy}
-            className="mt-2 h-1 overflow-hidden rounded-full bg-[var(--lp-glass-ink)]/14"
+            role="meter" aria-label={`Life of ${pet.name}`}
+            aria-valuemin={0} aria-valuemax={100} aria-valuenow={lifePct}
+            className="mt-2 h-1.5 overflow-hidden rounded-full bg-[#3b1215]/75 ring-1 ring-[#1a0d0a]/60"
           >
             <div
-              className="h-full rounded-full bg-[var(--lp-live)] transition-[width] duration-500"
-              style={{ width: `${pet.energy}%` }}
+              className="h-full rounded-full transition-[width] duration-500"
+              style={{
+                width: `${lifePct}%`,
+                background: 'linear-gradient(90deg, #dc2626 0%, #ef4444 65%, #f87171 100%)',
+              }}
             />
           </div>
         </div>
@@ -206,9 +211,15 @@ export function PetsDrawer({ onClose }: { onClose: () => void }) {
   const pets = usePetStore((state) => state.pets);
   const notice = usePetStore((state) => state.notice);
   const [tab, setTab] = useState<PetsTab>(pets.length > 0 ? 'home' : 'adopt');
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   useEffect(() => {
     void usePetStore.getState().refresh();
+  }, []);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(id);
   }, []);
 
   return (
@@ -228,7 +239,7 @@ export function PetsDrawer({ onClose }: { onClose: () => void }) {
           <Empty>Nobody lives here yet. Adopt a pet and it will roam the conservatory.</Empty>
         ) : (
           <ul className="space-y-2.5">
-            {pets.map((pet) => <PetCard key={pet.id} pet={pet} />)}
+            {pets.map((pet) => <PetCard key={pet.id} pet={pet} nowMs={nowMs} />)}
           </ul>
         )}
       </DrawerBody>
