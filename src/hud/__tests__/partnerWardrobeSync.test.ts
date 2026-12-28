@@ -515,8 +515,8 @@ describe('WardrobeSheet partner reactivity & Avatar style toggle', () => {
       const wavyUrl = '/assets/characters/hair/male_wavy_long_nb3_4x3.png';
       const expectedWavyData = `data:image/png;base64,${Buffer.from(wavyUrl).toString('base64')}`;
 
-      // While wavy-long sheet is still pending, falls back gracefully to male base sheet.
-      expect(preview()?.style.backgroundImage).toContain('/assets/characters/male_nb3_4x3.png');
+      // While wavy-long sheet is still pending, the raw fallback already points at the wavy-long sheet.
+      expect(preview()?.style.backgroundImage).toContain(wavyUrl);
       expect(pendingLoads.has(wavyUrl)).toBe(true);
 
       // Once wavy-long finishes decoding, preview re-renders automatically with wavy-long.

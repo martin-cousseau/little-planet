@@ -27,7 +27,7 @@ describe('couple controls', () => {
     // Uses crisp NB3 character sprite preview (not pixelated procedural PaperDoll canvas).
     expect(html).toContain('role="img"');
     expect(html).toContain('aria-label="Live avatar outfit preview"');
-    expect(html).toContain('/assets/characters/male_nb3_4x3.png');
+    expect(html).toContain('/assets/characters/hair/male_soft_bob_nb3_4x3.png');
     expect(html).not.toContain('<canvas');
     expect(html).not.toContain('pixelated');
 
