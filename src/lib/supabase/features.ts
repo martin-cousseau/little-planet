@@ -49,7 +49,6 @@ type FeatureTable =
   | 'world_placements'
   | 'pets'
   | 'daily_checkins'
-  | 'gym_sessions'
   | 'project_goals'
   | 'trips'
   | 'journal_entries'
@@ -289,13 +288,19 @@ export const checkinsApi: FeatureApi<Tables['daily_checkins']> = {
   },
 };
 
-export const gymApi = defineFeature('gym_sessions', {
-  owned: ({ spaceId }) => [{ column: 'space_id', op: 'eq', value: spaceId }],
-  order: [{ column: 'session_date', ascending: false }],
-  insertable: ['id', 'session_date', 'title', 'exercises', 'duration_min', 'notes'],
-  updatable: ['session_date', 'title', 'exercises', 'duration_min', 'notes'],
-  stamp: ({ spaceId, userId }) => ({ space_id: spaceId, user_id: userId }),
-});
+/**
+ * Read-only access to historical `gym_sessions` rows (e.g. character inspector summaries).
+ * Workout creation and tracking live exclusively in the dedicated fullscreen Gym app.
+ */
+export const gymApi = {
+  list: (scope: FeatureScope): Promise<Tables['gym_sessions'][]> =>
+    whenLive(scope, [], (live) =>
+      selectRows('gym_sessions', {
+        filters: [{ column: 'space_id', op: 'eq', value: live.spaceId }],
+        order: [{ column: 'session_date', ascending: false }],
+      }),
+    ),
+};
 
 export const goalsApi = defineFeature('project_goals', {
   owned: ({ spaceId }) => [{ column: 'space_id', op: 'eq', value: spaceId }],

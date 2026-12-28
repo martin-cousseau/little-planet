@@ -8,17 +8,14 @@ import {
   summarizeCycle,
 } from '../cycleMath';
 import { filterJournal } from '../journalFilter';
+import { gymApi } from '@/lib/supabase/features';
 import { isCycleShared, useLifeStore } from '../lifeStore';
-import type { CheckinInput, CycleInput, GoalInput, GymInput, JournalInput, TripInput } from '../types';
+import type { CheckinInput, CycleInput, GoalInput, JournalInput, TripInput } from '../types';
 
 const store = useLifeStore.getState;
 
 const checkin = (change: Partial<CheckinInput> = {}): CheckinInput => ({
   checkin_date: '2026-03-10', mood: 'calm', energy: 3, sleep_hours: 7.5, note: null, shared_with_partner: true, ...change,
-});
-const gym = (change: Partial<GymInput> = {}): GymInput => ({
-  session_date: '2026-03-10', title: 'Leg day', duration_min: 45, notes: null,
-  exercises: [{ id: 'e1', name: 'Squat', sets: 3, reps: 8, weight_kg: 60 }], ...change,
 });
 const goal = (change: Partial<GoalInput> = {}): GoalInput => ({
   title: 'Thesis', category: 'study', status: 'active', progress_pct: 20, target_date: null, shared_with_partner: true, ...change,
@@ -59,21 +56,12 @@ describe('daily check-in', () => {
   });
 });
 
-describe('gym sessions', () => {
-  it('creates, updates and deletes', async () => {
-    const blank = { id: 'e2', name: ' ', sets: 1, reps: 1, weight_kg: null };
-    await store().createGymSession(gym({ exercises: [...gym().exercises, blank] }));
-    const { id, exercises } = store().gymSessions[0]!;
-    expect(exercises.map((item) => item.name)).toEqual(['Squat']);
-    await store().updateGymSession(id, { title: 'Push day', duration_min: 9000 });
-    expect(store().gymSessions[0]).toMatchObject({ title: 'Push day', duration_min: 600 });
-    await store().deleteGymSession(id);
-    expect(store().gymSessions).toEqual([]);
-  });
-
-  it('needs a title', async () => {
-    expect(await store().createGymSession(gym({ title: ' ' }))).toBe(false);
-    expect(store()).toMatchObject({ gymSessions: [], notice: 'Give the session a title.' });
+describe('gym deduplication', () => {
+  it('does not fetch gym_sessions in lifeStore and keeps gymApi read-only', async () => {
+    const calls = mockProxy();
+    await store().hydrate(SCOPE);
+    expect(calls.filter((call) => call.table === 'gym_sessions')).toEqual([]);
+    expect(Object.keys(gymApi)).toEqual(['list']);
   });
 });
 

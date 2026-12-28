@@ -73,7 +73,7 @@ describe('LifeModulesDrawer Cycle Tracker visibility', () => {
     const onClose = vi.fn();
     const view = await mount(createElement(LifeModulesDrawer, { onClose }));
     try {
-      for (const tabId of ['checkin', 'gym', 'goals', 'trips', 'journal', 'cycle'] as const) {
+      for (const tabId of ['checkin', 'health', 'goals', 'trips', 'journal', 'cycle'] as const) {
         useFeatureUi.getState().setLifeTab(tabId);
         expect(byLabel('Open analytics')).not.toBeNull();
       }
@@ -97,6 +97,44 @@ describe('LifeModulesDrawer Cycle Tracker visibility', () => {
       // Second Escape closes the Life Hub drawer
       await press('Escape');
       expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      await view.unmount();
+    }
+  });
+});
+
+describe('LifeModulesDrawer Health placeholder tab', () => {
+  it('shows Health instead of Gym, renders Coming soon, and has no duplicate gym session creation controls', async () => {
+    useFeatureUi.getState().open('life', 'checkin');
+    const view = await mount(createElement(LifeModulesDrawer, { onClose: vi.fn() }));
+    try {
+      const labels = tabLabels();
+      expect(labels).toContain('Health');
+      expect(labels).not.toContain('Gym');
+
+      const healthTab = [...document.querySelectorAll('[role="tab"]')].find(
+        (el) => el.textContent?.trim() === 'Health',
+      ) as HTMLButtonElement | undefined;
+      expect(healthTab).toBeDefined();
+      await click(healthTab!);
+
+      expect(useFeatureUi.getState().lifeTab).toBe('health');
+      expect(document.querySelector('h2')?.textContent).toBe('Health');
+
+      const panel = document.querySelector('[role="tabpanel"]');
+      expect(panel).not.toBeNull();
+      expect(panel?.textContent).toContain('Coming soon');
+      expect(panel?.querySelector('form')).toBeNull();
+      expect(panel?.querySelector('input')).toBeNull();
+      expect(panel?.querySelector('textarea')).toBeNull();
+      expect(panel?.querySelector('button')).toBeNull();
+      expect(panel?.textContent).not.toMatch(/log a session|log session|add exercise/i);
+
+      const lifeStore = useLifeStore.getState() as unknown as Record<string, unknown>;
+      expect(lifeStore.gymSessions).toBeUndefined();
+      expect(lifeStore.createGymSession).toBeUndefined();
+      expect(lifeStore.updateGymSession).toBeUndefined();
+      expect(lifeStore.deleteGymSession).toBeUndefined();
     } finally {
       await view.unmount();
     }

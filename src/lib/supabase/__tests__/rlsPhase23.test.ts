@@ -180,8 +180,14 @@ describe('get_partner_cycle_phase_summary', () => {
 });
 
 describe('proxy', () => {
-  it.each([...LIFE_TABLES, 'pets', 'world_placements'])('lists %s with all four operations', (table) => {
+  const WRITABLE_LIFE_TABLES = LIFE_TABLES.filter((table) => table !== 'gym_sessions');
+
+  it.each([...WRITABLE_LIFE_TABLES, 'pets', 'world_placements'])('lists %s with all four operations', (table) => {
     expect(route).toContain(`${table}: ['select', 'insert', 'update', 'delete'],`);
+  });
+
+  it('keeps gym_sessions read-only in the generic life proxy', () => {
+    expect(route).toContain("gym_sessions: ['select'],");
   });
 
   it('forwards the cycle summary for one space only', () => {

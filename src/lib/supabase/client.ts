@@ -254,7 +254,6 @@ export type Tables = {
 
 type LifeTable =
   | 'daily_checkins'
-  | 'gym_sessions'
   | 'project_goals'
   | 'trips'
   | 'journal_entries'

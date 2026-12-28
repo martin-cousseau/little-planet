@@ -33,7 +33,7 @@ const TABLES = {
   pets: ['select', 'insert', 'update', 'delete'],
   coin_ledger: ['select'],
   daily_checkins: ['select', 'insert', 'update', 'delete'],
-  gym_sessions: ['select', 'insert', 'update', 'delete'],
+  gym_sessions: ['select'],
   project_goals: ['select', 'insert', 'update', 'delete'],
   trips: ['select', 'insert', 'update', 'delete'],
   journal_entries: ['select', 'insert', 'update', 'delete'],

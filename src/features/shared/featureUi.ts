@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 
 export type FeaturePanel = 'none' | 'build' | 'pets' | 'life';
-export type LifeTab = 'checkin' | 'gym' | 'goals' | 'trips' | 'journal' | 'cycle';
+export type LifeTab = 'checkin' | 'health' | 'goals' | 'trips' | 'journal' | 'cycle';
 
 interface FeatureUiState {
   /** One drawer at a time. */

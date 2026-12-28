@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import {
-  checkinsApi, cycleApi, goalsApi, gymApi, journalApi, tripsApi, type FeatureApi, type FeatureScope,
+  checkinsApi, cycleApi, goalsApi, journalApi, tripsApi, type FeatureApi, type FeatureScope,
 } from '@/lib/supabase/features';
 import { usePlanetRewardsStore } from '../rewards/checkinRewards';
 import type { LifeTab } from '../shared/featureUi';
@@ -8,7 +8,7 @@ import { createSyncQueue, LOCAL_OWNER, newId, patchRow, revertRow, syncMessage }
 import {
   LIMITS,
   type CheckinInput, type CheckinMood, type CycleInput, type CycleLog, type DailyCheckin, type GoalInput,
-  type GymInput, type GymSession, type JournalEntry, type JournalInput, type ProjectGoal,
+  type JournalEntry, type JournalInput, type ProjectGoal,
   type Trip, type TripInput,
 } from './types';
 
@@ -31,7 +31,6 @@ export function nudgeMoodLevel(current: CheckinMood): CheckinMood {
 
 interface Collections {
   checkins: DailyCheckin[];
-  gymSessions: GymSession[];
   goals: ProjectGoal[];
   trips: Trip[];
   /** Owner-only in-memory collection for local preview and optimistic writes. Dropped on sign-out. */
@@ -45,7 +44,6 @@ type RowOf<K extends Kind> = Collections[K][number];
 
 const APIS: { [K in Kind]: FeatureApi<RowOf<K>> } = {
   checkins: checkinsApi,
-  gymSessions: gymApi,
   goals: goalsApi,
   trips: tripsApi,
   journal: journalApi,
@@ -75,9 +73,6 @@ interface LifeActions {
   /** Gently nudges the local player's existing today check-in mood up 1 level, clamped at max. Never creates rows. */
   nudgeTodayCheckinMood: (todayDate: string) => Promise<boolean>;
   deleteCheckin: (id: string) => Promise<boolean>;
-  createGymSession: (input: GymInput) => Promise<boolean>;
-  updateGymSession: (id: string, patch: Partial<GymInput>) => Promise<boolean>;
-  deleteGymSession: (id: string) => Promise<boolean>;
   createGoal: (input: GoalInput) => Promise<boolean>;
   updateGoal: (id: string, patch: Partial<GoalInput>) => Promise<boolean>;
   deleteGoal: (id: string) => Promise<boolean>;
@@ -106,7 +101,7 @@ const NO_SCOPE: FeatureScope = { spaceId: null, userId: null, worldId: null };
 
 function initialState(): LifeState {
   return {
-    checkins: [], gymSessions: [], goals: [], trips: [], journal: [], cycleLogs: [],
+    checkins: [], goals: [], trips: [], journal: [], cycleLogs: [],
     ownerId: LOCAL_OWNER, status: 'idle', partnerCycle: null, notice: null, drafts: {},
   };
 }
@@ -114,7 +109,6 @@ function initialState(): LifeState {
 /** Newest first, as the server sends them. */
 const SORT_DATE: { [K in Kind]: (row: RowOf<K>) => string } = {
   checkins: (row) => row.checkin_date,
-  gymSessions: (row) => row.session_date,
   goals: (row) => row.created_at,
   trips: (row) => row.created_at,
   journal: (row) => row.entry_date,
@@ -156,17 +150,6 @@ const tidyCheckin = <T extends Partial<CheckinInput>>(input: T): T => {
   if (result.energy !== undefined) result.energy = clamp(result.energy, 1, 5);
   if (typeof result.sleep_hours === 'number') {
     result.sleep_hours = Math.min(24, Math.max(0, Math.round(result.sleep_hours * 100) / 100));
-  }
-  return result;
-};
-
-const tidyGym = <T extends Partial<GymInput>>(input: T): T => {
-  const result = tidy(input, { title: [LIMITS.title, 'keep'], notes: [LIMITS.notes, 'null'] } as never);
-  if (typeof result.duration_min === 'number') result.duration_min = clamp(result.duration_min, 1, 600);
-  if (result.exercises) {
-    result.exercises = result.exercises
-      .map((exercise) => ({ ...exercise, name: exercise.name.trim().slice(0, 80) }))
-      .filter((exercise) => exercise.name);
   }
   return result;
 };
@@ -376,17 +359,6 @@ export const useLifeStore = create<LifeStore>()((set, get) => {
       return updateRow('checkins', row.id, { mood: next });
     },
     deleteCheckin: (id) => removeRow('checkins', id),
-
-    // --- Gym ----------------------------------------------------------------
-    createGymSession(input) {
-      const row = tidyGym(input);
-      return row.title ? createRow('gymSessions', { ...owned(), ...row }) : refuse('Give the session a title.');
-    },
-    updateGymSession(id, patch) {
-      const row = tidyGym(patch);
-      return row.title === '' ? refuse('Give the session a title.') : updateRow('gymSessions', id, row);
-    },
-    deleteGymSession: (id) => removeRow('gymSessions', id),
 
     // --- Goals --------------------------------------------------------------
     createGoal(input) {

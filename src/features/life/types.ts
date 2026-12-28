@@ -1,11 +1,11 @@
 import type {
-  ChecklistItem, CycleLog, DailyCheckin, FlowLevel, GoalStatus, GymExercise, GymSession,
+  ChecklistItem, CycleLog, DailyCheckin, FlowLevel, GoalStatus, GymSession,
   JournalDayStatus, JournalEntry, JournalOverviewRow, ProjectGoal, Trip, TripStatus,
 } from '@/lib/supabase/client';
 import type { JournalHistoryOptions, JournalOverview } from '@/lib/supabase/features';
 
 export type {
-  ChecklistItem, CycleLog, DailyCheckin, FlowLevel, GoalStatus, GymExercise, GymSession,
+  ChecklistItem, CycleLog, DailyCheckin, FlowLevel, GoalStatus, GymSession,
   JournalDayStatus, JournalEntry, JournalHistoryOptions, JournalOverview, JournalOverviewRow,
   ProjectGoal, Trip, TripStatus,
 };
@@ -48,7 +48,6 @@ export const SYMPTOMS = [
 type Stored = 'id' | 'user_id' | 'space_id' | 'created_at' | 'updated_at';
 
 export type CheckinInput = Omit<DailyCheckin, Stored>;
-export type GymInput = Omit<GymSession, Stored>;
 export type GoalInput = Omit<ProjectGoal, Stored>;
 export type TripInput = Omit<Trip, Stored | 'created_by'>;
 export type JournalInput = Omit<JournalEntry, Stored>;
