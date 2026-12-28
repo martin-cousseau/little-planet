@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type PointerEvent } from 'react';
 import {
-  STICK_MAX_RADIUS_PX, type StickVisual, type UnifiedMovementController,
+  STICK_DEADZONE_PX, STICK_MAX_RADIUS_PX, type StickVisual, type UnifiedMovementController,
 } from '@/engine/input/stickController';
 
 interface TouchStickOverlayProps {
@@ -24,6 +24,64 @@ function localSample(event: PointerEvent<HTMLDivElement>) {
 function editable(target: EventTarget | null) {
   return target instanceof HTMLElement &&
     (target.isContentEditable || !!target.closest('input, textarea, select, [role="textbox"]'));
+}
+
+/** The upward chevron, turned clockwise into each screen direction. */
+const CHEVRONS = [
+  { x: 0, y: -1, turn: 0 },
+  { x: 1, y: 0, turn: 90 },
+  { x: 0, y: 1, turn: 180 },
+  { x: -1, y: 0, turn: 270 },
+];
+
+/** cos 67.5°. A straight push lights one chevron, a diagonal push the two beside it. */
+const LIT_COSINE = Math.cos((3 * Math.PI) / 8);
+
+/**
+ * The floating stick, drawn as clear glass so that the art under the thumb stays visible.
+ * The ring must not blur what is behind it. Only the knob does.
+ */
+export function StickGhost({ stick }: { stick: Readonly<StickVisual> }) {
+  const push = Math.hypot(stick.offsetX, stick.offsetY);
+  return (
+    <div style={{
+      pointerEvents: 'none', position: 'absolute', borderRadius: '50%', boxSizing: 'border-box',
+      left: stick.originX, top: stick.originY, transform: 'translate(-50%, -50%)',
+      width: 2 * STICK_MAX_RADIUS_PX, height: 2 * STICK_MAX_RADIUS_PX,
+      background: 'rgba(28, 21, 19, 0.10)', border: '1px solid rgba(255, 248, 238, 0.16)',
+    }}>
+      <div style={{
+        position: 'absolute', left: '50%', top: '50%', width: 42, height: 42, borderRadius: '50%',
+        boxSizing: 'border-box',
+        transform: `translate(-50%, -50%) translate(${stick.offsetX}px, ${stick.offsetY}px)`,
+        background: 'rgba(255, 248, 238, 0.18)', border: '1px solid rgba(255, 248, 238, 0.28)',
+        WebkitBackdropFilter: 'blur(4px)', backdropFilter: 'blur(4px)',
+      }} />
+      {/* Just outside the ring, where a full push carries the knob up to them. Drawn after
+          the knob, so that its blur never smears the one it covers. */}
+      <svg
+        viewBox="-56 -56 112 112"
+        style={{
+          position: 'absolute', inset: -1, overflow: 'visible',
+          // A hairline of shade, or the arrows disappear against a cream wall.
+          filter: 'drop-shadow(0 0 1px rgba(28, 21, 19, 0.35))',
+        }}
+        fill="none" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"
+      >
+        {CHEVRONS.map(({ x, y, turn }) => {
+          const lit = push > STICK_DEADZONE_PX &&
+            (stick.offsetX * x + stick.offsetY * y) / push > LIT_COSINE;
+          return (
+            <path
+              key={turn} d="m-6 -64 6 -6 6 6" transform={`rotate(${turn})`}
+              stroke={`rgba(255, 248, 238, ${lit ? 0.45 : 0.22})`}
+              style={{ transition: 'stroke 140ms ease-out' }}
+            />
+          );
+        })}
+      </svg>
+    </div>
+  );
 }
 
 /** Position over the canvas inside the renderer's gestureTarget, below interactive HUD controls. */
@@ -82,21 +140,7 @@ export function TouchStickOverlay({ controller, onTap, allowMouse = false, class
       onPointerCancel={cancel}
       onLostPointerCapture={cancel}
     >
-      {stick && (
-        <div style={{
-          pointerEvents: 'none', position: 'absolute', borderRadius: '50%',
-          left: stick.originX, top: stick.originY, transform: 'translate(-50%, -50%)',
-          width: 2 * STICK_MAX_RADIUS_PX, height: 2 * STICK_MAX_RADIUS_PX,
-          background: 'rgba(29,22,19,0.28)', backdropFilter: 'blur(6px)',
-          boxShadow: 'inset 0 0 0 1px #fff3dc66, 0 4px 18px #24161322',
-        }}>
-          <div style={{
-            position: 'absolute', left: '50%', top: '50%', width: 42, height: 42, borderRadius: '50%',
-            transform: `translate(-50%, -50%) translate(${stick.offsetX}px, ${stick.offsetY}px)`,
-            background: 'rgba(29,22,19,0.78)', boxShadow: 'inset 0 0 0 2px #fff3dc99, 0 3px 8px #23181244',
-          }} />
-        </div>
-      )}
+      {stick && <StickGhost stick={stick} />}
     </div>
   );
 }

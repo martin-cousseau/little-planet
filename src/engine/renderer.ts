@@ -1,25 +1,41 @@
 import { sortRenderables } from './depthSort';
-import { drawProceduralFurniture } from './furnitureArt';
 import {
-  clampIntegerZoom, ELEVATION_STEP_PX, footprintToAABB, pickTileAtScreen,
+  clampZoom, ELEVATION_STEP_PX, fitZoom, footprintToAABB, MIN_ZOOM, pickTileAtScreen,
   projectAABBToScreenBounds, screenToWorld, TILE_HEIGHT, TILE_WIDTH, worldToScreen,
   type CameraState, type ScreenPoint, type WorldPoint,
 } from './isoMath';
 import {
-  CELL_SIZE, drawProceduralPet, drawProceduralStudio64, loadImage, PaperDollCache,
-  sheetCell, type ImageLoader, type PixelContext, type SpriteImage,
+  AVATAR_SCALE, avatarView, CELL_SIZE, createCanvas, drawAvatar, drawProceduralPet,
+  drawProceduralStudio64, loadImage, PaperDollCache, PARTNER_SHEET_URL, sheetCell, SPRITE_FOOT,
+  SPRITE_HEIGHT, SPRITE_WIDTH, STUDENT_SHEET_URL,
+  type AvatarView, type ImageLoader, type PixelContext, type SpriteImage,
 } from './paperDoll';
 import { sampleLivingMotion } from './pathfinding';
-import { block, logical, projected } from './pixelBlock';
+import { block, logical } from './pixelBlock';
 import type {
-  FurniturePlacement, PetEntity, PlayerEntity, RenderableItem, SpeechAnchor, WorldSceneState,
+  FurniturePlacement, PetEntity, PlatePlacement, PlayerEntity, RenderableItem, ScreenBounds, SpeechAnchor,
+  WorldSceneState,
 } from './types';
 
+/** Behind everything until the plate has loaded and shows the color of its own backdrop. */
+const FALLBACK_BACKDROP = '#201815';
+/** Share of the viewport that the opening view may fill. The rest is margin for the HUD. */
+const OPENING_FILL = 0.92;
+/** The chat bar covers the bottom edge, so the room sits a little above the middle. */
+const ROOM_MIDDLE_Y = 0.465;
+/** How fast the camera closes in on its target, per second. */
+const ZOOM_RATE = 14;
+const FOLLOW_RATE = 9;
+/** One notch of a mouse wheel is about 100 pixels. */
+const WHEEL_ZOOM_PER_PX = 0.0015;
+/** In sprite pixels, a little wider than the shoes. */
+const SHADOW_RADIUS = 14;
+
 interface RendererOptions {
-  camera?: CameraState;
   /** A shared wrapper can receive gestures from both the canvas and stick overlay. */
   gestureTarget?: HTMLElement;
   imageLoader?: ImageLoader;
+  canvasFactory?: typeof createCanvas;
   onSpeechAnchors?: (anchors: SpeechAnchor[]) => void;
 }
 
@@ -44,15 +60,25 @@ function furnitureItem(entity: FurniturePlacement, sprite?: SpriteImage | null):
 
 function actorItem(entity: PlayerEntity | PetEntity): Drawable {
   const { x, y, z } = entity.position;
-  const p = projected(x, y, z);
+  const p = worldToScreen(entity.position, logical);
   // Same footprint as slideMove. A wider box would overlap furniture the actor
   // is leaning on, which leaves the depth sort without an answer.
   const aabb = footprintToAABB(x - 0.2, y - 0.2, z,
     { width: 0.4, depth: 0.4, height: 'species' in entity ? 1 : 1.8 });
-  const screenBounds = { left: p.x - 32, right: p.x + 32, top: p.y - 64, bottom: p.y };
+  const left = p.x - SPRITE_FOOT.x * AVATAR_SCALE;
+  const top = p.y - SPRITE_FOOT.y * AVATAR_SCALE;
+  const screenBounds = {
+    left, top, right: left + SPRITE_WIDTH * AVATAR_SCALE, bottom: top + SPRITE_HEIGHT * AVATAR_SCALE,
+  };
   return 'species' in entity
     ? { kind: 'pet', id: 'pet/' + entity.id, entity, aabb, screenBounds }
     : { kind: 'player', id: 'player/' + entity.id, entity, aabb, screenBounds };
+}
+
+/** Lowest and highest walking surface, counting the ground. */
+function elevations({ floorHeightmap, stairs }: WorldSceneState) {
+  const all = [0, ...floorHeightmap.flat().filter(Number.isFinite), ...stairs.flatMap(s => [s.zStart, s.zEnd])];
+  return { min: Math.min(...all), max: Math.max(...all) };
 }
 
 function drawFloor(ctx: PixelContext, scene: WorldSceneState) {
@@ -77,25 +103,101 @@ function drawFloor(ctx: PixelContext, scene: WorldSceneState) {
   }
 }
 
+/** The color of an image's top-left pixel, or null if that is see-through or cannot be read. */
+function cornerColor(image: SpriteImage, canvasFactory: typeof createCanvas) {
+  const ctx = canvasFactory(1, 1)?.getContext('2d');
+  if (!ctx) return null;
+  ctx.drawImage(image, 0, 0, 1, 1, 0, 0, 1, 1);
+  try {
+    const [r, g, b, alpha] = ctx.getImageData(0, 0, 1, 1).data;
+    if (alpha !== 255) return null;
+    return '#' + [r!, g!, b!].map(value => value.toString(16).padStart(2, '0')).join('');
+  } catch {
+    // Browsers do not reveal the pixels of an image from another origin.
+    return null;
+  }
+}
+
+/**
+ * The painting with everything around the building faded into the backdrop.
+ * A painted surround is never quite one color, so its outline would show.
+ */
+function blendSurround(
+  image: SpriteImage, { width, height, building }: PlatePlacement, backdrop: string,
+  canvasFactory: typeof createCanvas,
+) {
+  const canvas = canvasFactory(image.width, image.height);
+  const ctx = canvas?.getContext('2d');
+  if (!canvas || !ctx) return image;
+  ctx.drawImage(image, 0, 0);
+  ctx.scale(image.width / width, image.height / height);
+  for (const [x, y, toX, toY] of [
+    [0, 0, building.left, 0], [width, 0, building.right, 0],
+    [0, 0, 0, building.top], [0, height, 0, building.bottom],
+  ] as const) {
+    const fade = ctx.createLinearGradient(x, y, toX, toY);
+    fade.addColorStop(0, backdrop);
+    fade.addColorStop(1, backdrop + '00');
+    ctx.fillStyle = fade;
+    ctx.fillRect(0, 0, width, height);
+  }
+  return canvas;
+}
+
+function clamp(value: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, value));
+}
+
+/** Share of the remaining way to go in `dt` seconds. Looks the same at any frame rate. */
+function ease(rate: number, dt: number) {
+  return 1 - Math.exp(-rate * dt);
+}
+
+/** Limits a camera origin so that a room spanning from..to fills the view. A smaller room stays centered. */
+function cover(origin: number, from: number, to: number, size: number, centered: number) {
+  return to - from < size ? centered : clamp(origin, size - to, -from);
+}
+
+/** Wheel travel in pixels. Firefox may count lines, and a trackpad pinch arrives as tiny Ctrl + wheel steps. */
+function wheelTravel({ deltaY, deltaMode, ctrlKey }: WheelEvent) {
+  const travel = deltaMode === 1 ? deltaY * 33 : deltaMode === 2 ? deltaY * 400 : deltaY;
+  return ctrlKey ? clamp(travel, -15, 15) * 10 : travel;
+}
+
 export class IsoRenderer {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly cache: PaperDollCache;
-  private readonly images = new Map<string, SpriteImage | null>();
-  /** Procedural furniture, rasterized once. Replace a placement object to edit it. */
-  private props = new WeakMap<FurniturePlacement, { canvas: HTMLCanvasElement; x: number; y: number }>();
+  /** Undefined while an image loads, null once that has failed. */
+  private readonly images = new Map<string, SpriteImage | null | undefined>();
   private readonly gestures: HTMLElement;
-  private readonly view: CameraState;
+  private readonly avatarViews = new Map<string, AvatarView>();
   private anchors: SpeechAnchor[] = [];
+  /** The loaded plate and the version of it that melts into the backdrop. */
+  private plate?: { source: SpriteImage; art: SpriteImage };
+  private backdrop = FALLBACK_BACKDROP;
+  private shadow?: CanvasGradient;
+  private floor?: { scene: WorldSceneState; canvas: SpriteImage; x: number; y: number };
   private width = 0;
   private height = 0;
   private dpr = 1;
-  private followX = 0;
-  private followY = 0;
+
+  /** The camera as drawn. Its origin lies on whole device pixels, x and y are the exact ones. */
+  private readonly view: CameraState = { originX: 0, originY: 0, zoom: 1 };
+  private x = 0;
+  private y = 0;
+  private targetZoom = 1;
+  /** The point on screen that the zoom is centered on. */
+  private pivot: ScreenPoint = { x: 0, y: 0 };
+  private pinch?: { distance: number; zoom: number; middle: ScreenPoint };
+  /** Shows the whole room. Held through every resize until the first zoom gesture. */
+  private openingZoom = 1;
+  private opening = true;
+  /** A zoom gesture leaves the camera where it was pointed. Walking makes it follow again. */
+  private following = true;
+
   private lastFrame?: number;
   private raf?: number;
   private destroyed = false;
-  private pinch?: { distance: number; zoom: number };
-  private floor?: { scene: WorldSceneState; canvas: HTMLCanvasElement; x: number; y: number };
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -105,12 +207,9 @@ export class IsoRenderer {
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas2D is unavailable');
     this.ctx = ctx;
-    this.view = { originX: 0, originY: 0, zoom: clampIntegerZoom(options.camera?.zoom ?? 2) };
-    this.cache = new PaperDollCache({ imageLoader: options.imageLoader });
+    this.cache = new PaperDollCache({ imageLoader: options.imageLoader, canvasFactory: options.canvasFactory });
+    this.loadScene();
     this.resize();
-    const focus = this.focus();
-    this.setOrigin(options.camera?.originX ?? this.width / 2 - focus.x * this.view.zoom,
-      options.camera?.originY ?? this.height / 2 - focus.y * this.view.zoom);
     this.gestures = options.gestureTarget ?? canvas;
     this.gestures.addEventListener('wheel', this.wheel, { passive: false });
     this.gestures.addEventListener('touchstart', this.touch, { passive: false });
@@ -127,25 +226,22 @@ export class IsoRenderer {
   setScene(scene: WorldSceneState) {
     const changedHub = this.scene.hubId !== scene.hubId;
     this.scene = scene;
-    if (changedHub) {
-      this.images.clear();
-      this.floor = undefined;
-      const focus = this.focus();
-      this.setOrigin(this.width / 2 - focus.x * this.view.zoom, this.height / 2 - focus.y * this.view.zoom);
-    }
+    if (!changedHub) return;
+    this.images.clear();
+    this.avatarViews.clear();
+    this.floor = undefined;
+    this.plate = undefined;
+    this.backdrop = FALLBACK_BACKDROP;
+    this.opening = true;
+    this.following = true;
+    this.loadScene();
+    this.resize(this.width, this.height, this.dpr);
   }
 
-  private focus() {
-    const local = this.scene.players.find(p => p.isLocal);
-    const center = { x: this.scene.gridWidth / 2, y: this.scene.gridHeight / 2, z: 0 };
-    return worldToScreen(local?.position ?? center, logical);
-  }
-
-  private setOrigin(x: number, y: number) {
-    this.followX = x;
-    this.followY = y;
-    this.view.originX = Math.round(x);
-    this.view.originY = Math.round(y);
+  /** The small avatar sheets go first, so that they are there before the large plate is. */
+  private loadScene() {
+    const { cleanPlateUrl, topOverlayUrl } = this.scene;
+    for (const url of [STUDENT_SHEET_URL, PARTNER_SHEET_URL, cleanPlateUrl, topOverlayUrl]) this.image(url);
   }
 
   resize(
@@ -153,20 +249,81 @@ export class IsoRenderer {
     height = this.canvas.clientHeight || this.canvas.height / this.dpr,
     dpr = globalThis.devicePixelRatio || 1,
   ) {
-    this.setOrigin(this.followX + (width - this.width) / 2, this.followY + (height - this.height) / 2);
+    // There is nothing to fit the room into while the canvas is hidden.
+    if (!width || !height) return;
+    // Whatever is in the middle of the view stays there.
+    this.x += (width - this.width) / 2;
+    this.y += (height - this.height) / 2;
     this.width = width;
     this.height = height;
-    this.dpr = Math.max(1, Math.round(dpr));
-    this.canvas.width = Math.round(width * this.dpr);
-    this.canvas.height = Math.round(height * this.dpr);
-    this.ctx.imageSmoothingEnabled = false;
+    this.dpr = dpr;
+    this.canvas.width = Math.round(width * dpr);
+    this.canvas.height = Math.round(height * dpr);
+
+    const zoom = fitZoom(this.room(), width, height) * OPENING_FILL;
+    // Art drawn at a whole number of device pixels is at its crispest, if one is close enough.
+    const artPixel = (this.scene.plate?.scale ?? 1) * dpr;
+    const crisp = Math.floor(zoom * artPixel) / artPixel;
+    this.openingZoom = crisp > zoom * 0.87 ? crisp : zoom;
+    if (this.opening) this.view.zoom = this.targetZoom = this.openingZoom;
+    else this.targetZoom = this.clampZoom(this.targetZoom);
+    this.moveCamera(0);
   }
 
+  /** What the camera keeps in view, in world pixels around tile (0, 0). */
+  private room(): ScreenBounds {
+    const { plate, gridWidth, gridHeight } = this.scene;
+    if (!plate) {
+      return projectAABBToScreenBounds({
+        xMin: 0, xMax: gridWidth, yMin: 0, yMax: gridHeight, zMin: 0, zMax: elevations(this.scene).max + 2,
+      }, logical);
+    }
+    const { building, originX, originY, scale } = plate;
+    return {
+      left: (building.left - originX) * scale, right: (building.right - originX) * scale,
+      top: (building.top - originY) * scale, bottom: (building.bottom - originY) * scale,
+    };
+  }
+
+  /** On a phone the whole room only fits below MIN_ZOOM. Zooming out must get back to it. */
+  private clampZoom(value: number) {
+    return clampZoom(value, Math.min(MIN_ZOOM, this.openingZoom));
+  }
+
+  /** Eases to a zoom level, centered on a point of the canvas. */
   setZoom(value: number, pivot: ScreenPoint = { x: this.width / 2, y: this.height / 2 }) {
-    const zoom = clampIntegerZoom(value);
-    const ratio = zoom / this.view.zoom;
-    this.setOrigin(pivot.x + (this.followX - pivot.x) * ratio, pivot.y + (this.followY - pivot.y) * ratio);
-    this.view.zoom = zoom;
+    this.targetZoom = this.clampZoom(value);
+    this.pivot = pivot;
+    this.opening = false;
+    this.following = false;
+  }
+
+  private moveCamera(dt: number) {
+    const { view, pivot, width, height, dpr } = this;
+    const gap = this.targetZoom - view.zoom;
+    const zoom = Math.abs(gap) < 0.001 ? this.targetZoom : view.zoom + gap * ease(ZOOM_RATE, dt);
+    this.x = pivot.x + (this.x - pivot.x) * zoom / view.zoom;
+    this.y = pivot.y + (this.y - pivot.y) * zoom / view.zoom;
+    view.zoom = zoom;
+
+    const { left, right, top, bottom } = this.room();
+    const centerX = (width - (left + right) * zoom) / 2;
+    const centerY = height * ROOM_MIDDLE_Y - (top + bottom) * zoom / 2;
+    const local = this.scene.players.find(player => player.isLocal);
+    if (local?.action === 'walk') this.following = true;
+    if (local && this.following) {
+      const p = worldToScreen(local.position, logical);
+      const step = ease(FOLLOW_RATE, dt);
+      this.x += (cover(width / 2 - p.x * zoom, left * zoom, right * zoom, width, centerX) - this.x) * step;
+      this.y += (cover(height / 2 - p.y * zoom, top * zoom, bottom * zoom, height, centerY) - this.y) * step;
+    }
+    // The room may leave the middle only as far as it has outgrown the opening view.
+    // That never moves the point under the cursor on the way in, and recenters the room on the way out.
+    const slack = Math.max(0, zoom - this.openingZoom) / 2;
+    this.x = clamp(this.x, centerX - (right - left) * slack, centerX + (right - left) * slack);
+    this.y = clamp(this.y, centerY - (bottom - top) * slack, centerY + (bottom - top) * slack);
+    view.originX = Math.round(this.x * dpr) / dpr;
+    view.originY = Math.round(this.y * dpr) / dpr;
   }
 
   private localPoint(x: number, y: number) {
@@ -176,21 +333,25 @@ export class IsoRenderer {
 
   private wheel = (event: WheelEvent) => {
     event.preventDefault();
-    this.setZoom(this.view.zoom - Math.sign(event.deltaY), this.localPoint(event.clientX, event.clientY));
+    this.setZoom(this.targetZoom - wheelTravel(event) * WHEEL_ZOOM_PER_PX,
+      this.localPoint(event.clientX, event.clientY));
   };
 
   private touch = (event: TouchEvent) => {
+    // Adding or lifting a finger starts over from the current view.
+    if (event.type !== 'touchmove') this.pinch = undefined;
     const a = event.touches[0];
     const b = event.touches[1];
-    if (!a || !b) {
-      this.pinch = undefined;
-      return;
-    }
+    if (!a || !b) return;
     if (event.cancelable) event.preventDefault();
-    const distance = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
-    this.pinch ??= { distance: Math.max(distance, 1), zoom: this.view.zoom };
-    this.setZoom(this.pinch.zoom * distance / this.pinch.distance,
-      this.localPoint((a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2));
+    const distance = Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY));
+    const middle = this.localPoint((a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2);
+    const pinch = this.pinch ??= { distance, zoom: this.view.zoom, middle };
+    // The room stays under the fingers when they move together.
+    this.x += middle.x - pinch.middle.x;
+    this.y += middle.y - pinch.middle.y;
+    pinch.middle = middle;
+    this.setZoom(pinch.zoom * distance / pinch.distance, middle);
   };
 
   screenToWorld(screen: ScreenPoint, z = 0): WorldPoint {
@@ -200,11 +361,6 @@ export class IsoRenderer {
   pickTile(screen: ScreenPoint) {
     const { gridWidth, gridHeight, floorHeightmap, stairs } = this.scene;
     const base = this.screenToWorld(screen);
-    let max = 0;
-    for (const row of floorHeightmap) {
-      for (const z of row) if (Number.isFinite(z)) max = Math.max(max, z);
-    }
-    for (const s of stairs) max = Math.max(max, s.zStart, s.zEnd);
     return pickTileAtScreen(screen, this.view, (x, y) => {
       const slope = stairs.find(s => s.tileX === x && s.tileY === y);
       if (!slope) return floorHeightmap[y]?.[x] ?? 0;
@@ -216,7 +372,7 @@ export class IsoRenderer {
         return Math.abs(slope.zStart + offset) < 1e-8 ? slope.zStart + 0.5 : NaN;
       }
       return (slope.zStart + rise * offset) / (1 - rise);
-    }, max, gridWidth, gridHeight);
+    }, elevations(this.scene).max, gridWidth, gridHeight);
   }
 
   getSpeechAnchors() {
@@ -226,17 +382,20 @@ export class IsoRenderer {
   private image(url?: string) {
     if (!url) return null;
     if (!this.images.has(url)) {
-      this.images.set(url, null);
-      (this.options.imageLoader ?? loadImage)(url).then(image => {
+      this.images.set(url, undefined);
+      const settle = (image: SpriteImage | null) => {
         if (this.images.has(url)) this.images.set(url, image);
-      }).catch(() => { /* Keep using the procedural asset. */ });
+      };
+      (this.options.imageLoader ?? loadImage)(url).then(settle, () => settle(null));
     }
     return this.images.get(url);
   }
 
   private drawPlate(image: SpriteImage) {
-    const center = projected(this.scene.gridWidth / 2, this.scene.gridHeight / 2, 0);
-    this.ctx.drawImage(image, Math.round(center.x - image.width / 2), Math.round(center.y - image.height / 2));
+    const { plate } = this.scene;
+    if (!plate) return;
+    const { width, height, originX, originY, scale } = plate;
+    this.ctx.drawImage(image, -originX * scale, -originY * scale, width * scale, height * scale);
   }
 
   private modularFloor() {
@@ -245,93 +404,88 @@ export class IsoRenderer {
     if (!old || old.floorHeightmap !== floorHeightmap || old.stairs !== stairs ||
         old.gridWidth !== gridWidth || old.gridHeight !== gridHeight) {
       this.floor = undefined;
-      const canvas = this.canvas.ownerDocument?.createElement('canvas');
-      if (canvas) {
-        let max = 0;
-        let min = 0;
-        for (const row of floorHeightmap) {
-          for (const z of row) {
-            if (!Number.isFinite(z)) continue;
-            max = Math.max(max, z);
-            min = Math.min(min, z);
-          }
-        }
-        for (const s of stairs) {
-          max = Math.max(max, s.zStart, s.zEnd);
-          min = Math.min(min, s.zStart, s.zEnd);
-        }
-        const x = -gridHeight * TILE_WIDTH / 2;
-        const y = -Math.ceil(max * ELEVATION_STEP_PX);
-        canvas.width = (gridWidth + gridHeight) * TILE_WIDTH / 2;
-        canvas.height = (gridWidth + gridHeight) * TILE_HEIGHT / 2 - y + Math.ceil((1 - min) * ELEVATION_STEP_PX);
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.translate(-x, -y);
-          drawFloor(ctx, this.scene);
-          this.floor = { scene: this.scene, canvas, x, y };
-        }
+      const { min, max } = elevations(this.scene);
+      const x = -gridHeight * TILE_WIDTH / 2;
+      const y = -Math.ceil(max * ELEVATION_STEP_PX);
+      const canvas = (this.options.canvasFactory ?? createCanvas)(
+        (gridWidth + gridHeight) * TILE_WIDTH / 2,
+        (gridWidth + gridHeight) * TILE_HEIGHT / 2 - y + Math.ceil((1 - min) * ELEVATION_STEP_PX));
+      const ctx = canvas?.getContext('2d');
+      if (canvas && ctx) {
+        ctx.translate(-x, -y);
+        drawFloor(ctx, this.scene);
+        this.floor = { scene: this.scene, canvas, x, y };
       }
     }
     if (this.floor) this.ctx.drawImage(this.floor.canvas, this.floor.x, this.floor.y);
     else drawFloor(this.ctx, this.scene);
   }
 
-  private drawFurniture(item: Drawable & { kind: 'furniture' }) {
-    const sprite = item.sprite;
-    const bounds = item.screenBounds!;
-    if (sprite) {
-      this.ctx.drawImage(sprite, bounds.left, bounds.top);
-      return;
+  /** The nearest world coordinate on a whole device pixel. A sprite that moves in between shimmers. */
+  private snap(value: number) {
+    const scale = this.view.zoom * this.dpr;
+    return Math.round(value * scale) / scale;
+  }
+
+  private drawShadow(x: number, y: number) {
+    const { ctx } = this;
+    if (!this.shadow) {
+      this.shadow = ctx.createRadialGradient(0, 0, 0, 0, 0, SHADOW_RADIUS);
+      this.shadow.addColorStop(0, 'rgba(24, 14, 10, 0.30)');
+      this.shadow.addColorStop(0.55, 'rgba(24, 14, 10, 0.30)');
+      this.shadow.addColorStop(1, 'rgba(24, 14, 10, 0)');
     }
-    let prop = this.props.get(item.entity);
-    if (!prop) {
-      const canvas = this.canvas.ownerDocument?.createElement('canvas');
-      const ctx = canvas?.getContext('2d');
-      if (!canvas || !ctx) {
-        drawProceduralFurniture(this.ctx, item.entity, item.aabb);
-        return;
-      }
-      // The margin holds the one-pixel minimum thickness of very thin props.
-      const x = Math.floor(bounds.left) - 4;
-      const y = Math.floor(bounds.top) - 4;
-      canvas.width = Math.ceil(bounds.right) + 4 - x;
-      canvas.height = Math.ceil(bounds.bottom) + 4 - y;
-      ctx.translate(-x, -y);
-      drawProceduralFurniture(ctx, item.entity, item.aabb);
-      prop = { canvas, x, y };
-      this.props.set(item.entity, prop);
-    }
-    this.ctx.drawImage(prop.canvas, prop.x, prop.y);
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(AVATAR_SCALE, AVATAR_SCALE / 2);
+    ctx.fillStyle = this.shadow;
+    ctx.beginPath();
+    ctx.arc(0, 0, SHADOW_RADIUS, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
   }
 
   private drawItem(item: Drawable, timeSec: number, now: number) {
-    if (item.kind === 'furniture') return this.drawFurniture(item);
-    const actor = item.entity;
-    const { x, y, z } = actor.position;
-    const p = projected(x, y, z);
-    this.ctx.fillStyle = '#40283733';
-    this.ctx.fillRect(p.x - 12, p.y - 2, 24, 3);
-    this.ctx.fillRect(p.x - 8, p.y + 1, 16, 1);
-    const motion = sampleLivingMotion(timeSec, actor.animPhaseOffset, actor.action === 'walk');
-    if (item.kind === 'pet') {
-      drawProceduralPet(this.ctx, p.x, p.y, CELL_SIZE, item.entity, motion);
+    const { ctx } = this;
+    if (item.kind === 'furniture') {
+      if (item.sprite) ctx.drawImage(item.sprite, item.screenBounds!.left, item.screenBounds!.top);
+      // Placeholder blocks are for modular rooms only, never on top of a painting.
+      else if (this.scene.renderMode === 'modular_grid') block(ctx, item.aabb, item.entity.color ?? '#cc9268');
       return;
     }
+    const actor = item.entity;
+    const walking = actor.action === 'walk';
+    const motion = sampleLivingMotion(timeSec, actor.animPhaseOffset, walking);
+    const p = worldToScreen(actor.position, logical);
+    const x = this.snap(p.x);
+    const y = this.snap(p.y - motion.strideLiftPx * AVATAR_SCALE);
+    this.drawShadow(x, this.snap(p.y));
+    if (item.kind === 'pet') {
+      drawProceduralPet(ctx, x, y, CELL_SIZE * AVATAR_SCALE, item.entity, motion);
+      return;
+    }
+
     const player = item.entity;
-    const sheet = this.cache.getSheet(player.outfit);
-    if (sheet) {
+    const outfit = this.cache.getSheet(player.outfit);
+    const sheet = this.image(player.isLocal ? STUDENT_SHEET_URL : PARTNER_SHEET_URL);
+    if (outfit) {
+      const size = CELL_SIZE * AVATAR_SCALE;
       const cell = sheetCell(player.facing, player.action, motion.walkFrameIndex);
-      this.ctx.drawImage(sheet, cell.x, cell.y, CELL_SIZE, CELL_SIZE,
-        p.x - CELL_SIZE / 2, p.y - CELL_SIZE + motion.breathOffsetPx, CELL_SIZE, CELL_SIZE);
+      ctx.drawImage(outfit, cell.x, cell.y, CELL_SIZE, CELL_SIZE, x - size / 2, y - size, size, size);
+    } else if (sheet) {
+      const view = avatarView(player.facing, this.avatarViews.get(player.id));
+      this.avatarViews.set(player.id, view);
+      drawAvatar(ctx, sheet, view, x, y, walking ? 0 : motion.breathOffsetPx * this.snap(AVATAR_SCALE));
     } else {
-      drawProceduralStudio64(this.ctx, p.x, p.y, CELL_SIZE, {
+      drawProceduralStudio64(ctx, x, y, CELL_SIZE * AVATAR_SCALE, {
         ...motion, walkFrame: motion.walkFrameIndex, outfit: player.outfit, action: player.action, facing: player.facing,
       });
     }
     const { originX, originY, zoom } = this.view;
     this.anchors.push({
       entityId: player.id, displayName: player.displayName, isLocal: player.isLocal,
-      screenX: originX + p.x * zoom, screenY: originY + (p.y - CELL_SIZE) * zoom,
+      // The top of the hair. Standing still or walking, speech does not bob along.
+      screenX: originX + p.x * zoom, screenY: originY + (p.y - CELL_SIZE * AVATAR_SCALE) * zoom,
       text: player.speechBubble && player.speechBubble.expiresAt > now ? player.speechBubble.text : undefined,
       emote: player.emote && player.emote.expiresAt > now ? player.emote.icon : undefined,
     });
@@ -341,57 +495,64 @@ export class IsoRenderer {
     if (this.destroyed) return;
     const dt = Math.max(0, nowMs - (this.lastFrame ?? nowMs)) / 1000;
     this.lastFrame = nowMs;
+    this.moveCamera(dt);
     const { ctx, scene, view, dpr } = this;
-    if (scene.players.some(p => p.isLocal)) {
-      const target = this.focus();
-      const f = 1 - Math.exp(-9 * dt);
-      this.setOrigin(this.followX + (this.width / 2 - target.x * view.zoom - this.followX) * f,
-        this.followY + (this.height / 2 - target.y * view.zoom - this.followY) * f);
+    const source = scene.renderMode === 'shell_hybrid' ? this.image(scene.cleanPlateUrl) : null;
+    if (source && scene.plate && source !== this.plate?.source) {
+      const canvasFactory = this.options.canvasFactory ?? createCanvas;
+      this.backdrop = cornerColor(source, canvasFactory) ?? FALLBACK_BACKDROP;
+      this.plate = { source, art: blendSurround(source, scene.plate, this.backdrop, canvasFactory) };
     }
-    ctx.imageSmoothingEnabled = false;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, this.width, this.height);
-    ctx.translate(view.originX, view.originY);
-    ctx.scale(view.zoom, view.zoom);
 
-    // 1. Stationary shell or cached slabs, followed by ground decals.
-    const shell = scene.renderMode === 'shell_hybrid';
-    const plate = shell && this.image(scene.cleanPlateUrl);
-    if (plate) this.drawPlate(plate);
-    else this.modularFloor();
+    ctx.imageSmoothingEnabled = false;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = this.backdrop;
+    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    const scale = view.zoom * dpr;
+    ctx.setTransform(scale, 0, 0, scale, view.originX * dpr, view.originY * dpr);
+    this.anchors = [];
+    // Nobody stands in a room that is not there yet.
+    if (source !== undefined) this.drawWorld(nowMs / 1000);
+
+    // Tint only the world. The HUD receives untinted CSS-pixel anchors.
+    if (scene.timeOfDayTint) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = scene.timeOfDayTint;
+      ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    }
+    this.options.onSpeechAnchors?.(this.anchors);
+  }
+
+  private drawWorld(timeSec: number) {
+    const { scene } = this;
+    const painted = scene.renderMode === 'shell_hybrid';
+    const now = Date.now();
+
+    // 1. The painted room or cached slabs, followed by ground decals.
+    if (!painted) this.modularFloor();
+    else if (this.plate) this.drawPlate(this.plate.art);
     const items: Drawable[] = [];
     const foreground: Drawable[] = [];
     for (const prop of scene.furniture) {
       const item = furnitureItem(prop, this.image(prop.spriteUrl));
-      if (prop.layer === 'floor_decal') this.drawItem(item, 0, 0);
+      if (prop.layer === 'floor_decal') this.drawItem(item, timeSec, now);
       else if (prop.layer === 'overlay') foreground.push(item);
       else items.push(item);
     }
 
     // 2. World geometry and actors. Split at the railing's elevation when present.
-    this.anchors = [];
-    const now = Date.now();
-    const overlay = shell && this.image(scene.topOverlayUrl);
+    const overlay = painted && this.image(scene.topOverlayUrl);
     for (const player of scene.players) items.push(actorItem(player));
     for (const pet of scene.pets) items.push(actorItem(pet));
     const above: Drawable[] = [];
     for (const item of sortRenderables(items)) {
       if (overlay && item.aabb.zMin >= (scene.topOverlayElevationBand ?? Infinity)) above.push(item);
-      else this.drawItem(item, nowMs / 1000, now);
+      else this.drawItem(item, timeSec, now);
     }
 
     // 3. Occlusion and the part of the world above it.
     if (overlay) this.drawPlate(overlay);
-    for (const item of above) this.drawItem(item, nowMs / 1000, now);
-    for (const item of foreground) this.drawItem(item, nowMs / 1000, now);
-
-    // 4. Tint only the world. The HUD receives untinted CSS-pixel anchors.
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    if (scene.timeOfDayTint) {
-      ctx.fillStyle = scene.timeOfDayTint;
-      ctx.fillRect(0, 0, this.width, this.height);
-    }
-    this.options.onSpeechAnchors?.(this.anchors);
+    for (const item of [...above, ...foreground]) this.drawItem(item, timeSec, now);
   }
 
   private tick = (now: number) => {
@@ -417,7 +578,6 @@ export class IsoRenderer {
       this.gestures.removeEventListener(type, this.touch);
     }
     this.images.clear();
-    this.props = new WeakMap();
     this.cache.clear();
     this.floor = undefined;
     this.anchors = [];

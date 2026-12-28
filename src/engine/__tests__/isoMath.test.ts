@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  clampIntegerZoom,
+  clampZoom, MAX_ZOOM, MIN_ZOOM,
   footprintToAABB, isoToScreen, pickTileAtScreen, projectAABBToScreenBounds, screenDirectionToIsoVelocity,
   screenToIso, tileToWorldCenter, velocityToDirection8, worldToTile,
   ELEVATION_STEP_PX,
@@ -52,11 +52,12 @@ describe('isoMath (2:1 isometric projection)', () => {
     }
   });
 
-  it('clamps arbitrary zoom values to supported integer scales (1..4)', () => {
-    expect(clampIntegerZoom(0.2)).toBe(1);
-    expect(clampIntegerZoom(2.4)).toBe(2);
-    expect(clampIntegerZoom(2.6)).toBe(3);
-    expect(clampIntegerZoom(7)).toBe(4);
+  it('clamps arbitrary continuous linear zoom values to [MIN_ZOOM, MAX_ZOOM]', () => {
+    expect(clampZoom(0.2)).toBe(MIN_ZOOM);
+    expect(clampZoom(1.37)).toBeCloseTo(1.37, 8);
+    expect(clampZoom(2.4)).toBeCloseTo(2.4, 8);
+    expect(clampZoom(7)).toBe(MAX_ZOOM);
+    expect(clampZoom(Number.NaN)).toBe(MIN_ZOOM);
   });
 });
 
@@ -69,7 +70,7 @@ describe('world geometry', () => {
     expect(rotated).toEqual({ xMin: 1, xMax: 2, yMin: 2, yMax: 5, zMin: 1, zMax: 3 });
     expect(footprintToAABB(1, 2, 1, size, 270)).toEqual(rotated);
     expect(footprintToAABB(1, 2, 1, size, 180).xMax).toBe(4);
-    expect(projectAABBToScreenBounds(rotated, camera)).toEqual({ left: -28, right: 100, top: 2, bottom: 130 });
+    expect(projectAABBToScreenBounds(rotated, camera)).toEqual({ left: -156, right: 100, top: -46, bottom: 210 });
   });
 
   it('round-trips aliases and floors negative tile coordinates', () => {

@@ -1,5 +1,6 @@
 'use client';
 
+import Image from 'next/image';
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import {
   notifyAuthChange,
@@ -15,17 +16,21 @@ import {
   runPasskey,
   type PasskeyOptions,
 } from '@/lib/supabase/passkeys';
+import { FaceIcon } from './icons';
 
 type View = 'email' | 'code' | 'enroll';
 
-const FOCUS =
-  'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lp-accent-honey)]';
-const PRIMARY = `flex min-h-12 w-full items-center justify-center gap-2.5 rounded-2xl bg-[var(--lp-accent-sage)] px-5 text-[15px] font-semibold text-[var(--lp-outline-plum)] transition-transform active:scale-[0.98] disabled:opacity-50 ${FOCUS}`;
-const SECONDARY = `lp-sheet-card flex min-h-12 w-full items-center justify-center rounded-2xl px-5 text-[15px] font-semibold transition-transform active:scale-[0.98] disabled:opacity-50 ${FOCUS}`;
-const QUIET = `min-h-11 rounded-xl px-3 text-sm font-medium text-[var(--lp-sheet-muted)] disabled:opacity-50 ${FOCUS}`;
-// 16px keeps iOS from zooming in when the field takes focus.
+const BUTTON =
+  'flex h-12 w-full items-center justify-center gap-2.5 rounded-full text-[15px] font-semibold transition-[scale,background-color,color] enabled:active:scale-[0.98]';
+// Lights up once it can be used, like the send button of the chat bar.
+const PRIMARY = `${BUTTON} bg-[var(--lp-cream)] text-[var(--lp-espresso)] enabled:hover:bg-white disabled:bg-[var(--lp-glass-wash)] disabled:text-[var(--lp-glass-muted)]`;
+const SECONDARY = `${BUTTON} border border-[var(--lp-glass-border)] enabled:hover:bg-[var(--lp-glass-wash)] disabled:opacity-45`;
+const QUIET =
+  'min-h-11 rounded-full text-sm font-medium text-[var(--lp-glass-muted)] transition-colors enabled:hover:text-[var(--lp-glass-ink)] disabled:opacity-45';
+// The chat bar's shape. 16px keeps iOS from zooming in when the field takes focus.
 const INPUT =
-  'lp-sheet-card mt-2 min-h-12 w-full rounded-2xl px-4 text-base outline-none focus:border-[var(--lp-accent-sage)] focus:ring-2 focus:ring-[var(--lp-accent-sage)]/40';
+  'mt-2 h-12 w-full rounded-full border border-[var(--lp-glass-border)] bg-[var(--lp-glass-wash)] px-5 text-base text-[var(--lp-glass-ink)] caret-[var(--lp-accent-honey)] outline-none transition-colors placeholder:text-[rgba(250,245,238,0.42)] focus:border-[var(--lp-glass-border-focus)]';
+const LABEL = 'block text-[13px] font-medium text-[var(--lp-glass-muted)]';
 
 /**
  * Keeps unexpired ceremony options ready, because Safari needs the Face ID
@@ -60,22 +65,22 @@ function usePasskeyOptions(mode: 'login' | 'register', enabled: boolean) {
   return { options, renew };
 }
 
-function FaceIdIcon() {
+/** The atrium itself, so that signing in already feels like standing at its door. */
+function Backdrop() {
+  const [loaded, setLoaded] = useState(false);
   return (
-    <svg
-      width="22"
-      height="22"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden
-    >
-      <path d="M3 8V6a3 3 0 0 1 3-3h2M16 3h2a3 3 0 0 1 3 3v2M21 16v2a3 3 0 0 1-3 3h-2M8 21H6a3 3 0 0 1-3-3v-2" />
-      <path d="M8.5 9v1.5M15.5 9v1.5M12 9v4h-1M9 16c1.8 1.3 4.2 1.3 6 0" />
-    </svg>
+    <Image
+      src="/assets/hubs/university-coffee-atrium.webp"
+      alt=""
+      fill
+      // The original file, so that the browser can reuse it for the world.
+      unoptimized
+      loading="eager"
+      onLoad={() => setLoaded(true)}
+      className={`pointer-events-none select-none object-cover object-[60%_50%] transition-opacity duration-700 ease-out motion-reduce:transition-none [@media(min-resolution:2dppx)]:[image-rendering:pixelated] ${
+        loaded ? '' : 'opacity-0'
+      }`}
+    />
   );
 }
 
@@ -202,14 +207,14 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
     title = 'Sign in faster next time';
     intro = 'Add Face ID on this device and skip the email code.';
     body = (
-      <div className="space-y-2">
+      <div className="space-y-1.5">
         <button
           type="button"
           className={PRIMARY}
           disabled={busy || !enrollment.options}
           onClick={enrollFace}
         >
-          <FaceIdIcon />
+          <FaceIcon size={20} />
           {busy ? 'Waiting for Face ID…' : 'Add Face ID'}
         </button>
         <button
@@ -227,17 +232,18 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
     intro = (
       <>
         Check your email — click the sign-in link, or enter the 6-digit code below. We sent it to{' '}
-        <span className="font-semibold break-words text-[var(--lp-sheet-ink)]">{email}</span> if it
+        <span className="font-semibold break-words text-[var(--lp-glass-ink)]">{email}</span> if it
         has an invitation.
       </>
     );
     body = (
       <form className="space-y-4" onSubmit={submit}>
-        <label className="block text-sm font-semibold">
+        <label className={LABEL}>
           6-digit code
           <input
             key="code"
-            className={`${INPUT} lp-tabular text-center font-mono text-xl tracking-[0.35em]`}
+            // The indent balances the space after the last digit.
+            className={`${INPUT} lp-tabular text-center indent-[0.4em] text-xl font-medium tracking-[0.4em]`}
             autoFocus
             autoComplete="one-time-code"
             inputMode="numeric"
@@ -277,18 +283,16 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
         {login.options && (
           <>
             <button type="button" className={PRIMARY} disabled={busy} onClick={signInWithFace}>
-              <FaceIdIcon />
+              <FaceIcon size={20} />
               Sign in with Face ID
             </button>
-            <div className="my-5 flex items-center gap-3 text-xs text-[var(--lp-sheet-muted)]">
-              <span className="h-px flex-1 bg-[var(--lp-sheet-border)]" />
+            <p className="mb-5 mt-4 text-center text-[13px] text-[var(--lp-glass-muted)]">
               or use an email code
-              <span className="h-px flex-1 bg-[var(--lp-sheet-border)]" />
-            </div>
+            </p>
           </>
         )}
         <form className="space-y-4" onSubmit={submit}>
-          <label className="block text-sm font-semibold">
+          <label className={LABEL}>
             Email
             <input
               key="email"
@@ -313,26 +317,28 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
   return (
     <section
       aria-labelledby="auth-gate-title"
-      className="fixed inset-0 z-50 overflow-y-auto bg-[radial-gradient(circle_at_50%_18%,#4a352a_0%,#2a1f1a_45%,#1d1613_100%)] font-sans"
+      className="fixed inset-0 z-50 bg-[var(--lp-void)] font-sans text-[var(--lp-glass-ink)]"
     >
-      <div className="flex min-h-full flex-col items-center justify-center gap-6 pt-[max(24px,var(--safe-top))] pr-[max(20px,var(--safe-right))] pb-[max(24px,var(--safe-bottom))] pl-[max(20px,var(--safe-left))]">
-        <div className="lp-glass-pill flex items-center gap-2.5 rounded-full px-4 py-2 text-sm font-semibold">
-          <span className="size-2 rounded-full bg-[var(--lp-accent-honey)]" aria-hidden />
-          Little Planet
-        </div>
-        <div className="lp-sheet w-full max-w-sm rounded-[28px] p-6 shadow-[0_24px_60px_rgba(0,0,0,0.35)]">
-          <h1 id="auth-gate-title" className="text-2xl font-bold tracking-tight text-balance">
-            {title}
-          </h1>
-          <p className="mt-2 mb-6 text-[15px] leading-relaxed text-[var(--lp-sheet-muted)]">
-            {intro}
-          </p>
-          {body}
-          {error && (
-            <p role="alert" className="lp-sheet-card mt-4 rounded-2xl px-4 py-3 text-sm">
-              {error}
+      <Backdrop />
+      <div className="absolute inset-0 overflow-y-auto">
+        <div className="flex min-h-full flex-col items-center justify-end pt-[max(16px,var(--safe-top))] pr-[max(14px,var(--safe-right))] pb-[max(14px,var(--safe-bottom))] pl-[max(14px,var(--safe-left))] landscape:items-end landscape:justify-center landscape:pr-[max(6vw,var(--safe-right))]">
+          <div className="lp-glass-panel w-full max-w-[380px] rounded-[26px] p-6 sm:p-7">
+            <h1
+              id="auth-gate-title"
+              className="text-[22px] font-semibold leading-tight tracking-[-0.02em] text-balance"
+            >
+              {title}
+            </h1>
+            <p className="mb-6 mt-2 text-sm leading-relaxed text-[var(--lp-glass-muted)] text-pretty">
+              {intro}
             </p>
-          )}
+            {body}
+            {error && (
+              <p role="alert" className="mt-4 text-sm leading-relaxed text-[#f3b99d]">
+                {error}
+              </p>
+            )}
+          </div>
         </div>
       </div>
     </section>

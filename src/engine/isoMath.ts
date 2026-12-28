@@ -2,16 +2,19 @@ import type { AABB3D, Direction8, Footprint, ScreenBounds } from './types';
 
 /**
  * Little Planet v2 — 2:1 Isometric Projection Math
- * Aligned with the studio_64 / nb3-pixel-craft spatial ruler:
- * - 32 logical px = 1 meter (1 tile width = 32px, 1 tile height = 16px)
+ * - A tile is 64 × 32 world pixels, and one elevation step is as tall as a tile
  * - 45° azimuth, 30° orthographic elevation
- * - Integer display zoom levels (1x, 2x, 3x, 4x) for zero-mixel rendering
+ * - Continuous zoom, drawn without smoothing
  */
 
-export const TILE_WIDTH = 32;
-export const TILE_HEIGHT = 16;
-export const ELEVATION_STEP_PX = 16;
+export const TILE_WIDTH = 64;
+export const TILE_HEIGHT = 32;
+export const ELEVATION_STEP_PX = 32;
 
+export const MIN_ZOOM = 0.55;
+export const MAX_ZOOM = 3;
+
+/** Only the retired PhaseZeroShell still zooms in whole steps. */
 export type IntegerZoom = 1 | 2 | 3 | 4;
 
 export interface WorldPoint {
@@ -28,17 +31,17 @@ export interface ScreenPoint {
 export interface CameraState {
   originX: number;
   originY: number;
-  zoom: IntegerZoom;
+  zoom: number;
 }
 
-/**
- * Clamp any numeric zoom value to the nearest supported integer zoom (1..4).
- */
-export function clampIntegerZoom(value: number): IntegerZoom {
-  const rounded = Math.round(value);
-  if (Number.isNaN(rounded) || rounded <= 1) return 1;
-  if (rounded >= 4) return 4;
-  return rounded as IntegerZoom;
+/** Pass a lower `min` where the whole room only fits below MIN_ZOOM, as on a phone. */
+export function clampZoom(value: number, min = MIN_ZOOM): number {
+  return Number.isNaN(value) ? min : Math.min(MAX_ZOOM, Math.max(min, value));
+}
+
+/** The largest zoom that shows all of `bounds` in a viewport. */
+export function fitZoom({ left, right, top, bottom }: ScreenBounds, width: number, height: number): number {
+  return clampZoom(Math.min(width / (right - left), height / (bottom - top)), 0);
 }
 
 /**

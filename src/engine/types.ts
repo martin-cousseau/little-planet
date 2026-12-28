@@ -113,6 +113,19 @@ export interface WalkTile {
   surfaceZ?: number;
 }
 
+/** Where a painted room sits in the world, measured in pixels of the painting. */
+export interface PlatePlacement {
+  width: number;
+  height: number;
+  /** The pixel under the back corner of tile (0, 0). */
+  originX: number;
+  originY: number;
+  /** World pixels per pixel of the painting. */
+  scale: number;
+  /** The building without the flat backdrop around it. The opening view shows all of it. */
+  building: ScreenBounds;
+}
+
 export interface WorldSceneState {
   hubId: string;
   renderMode: RenderMode;
@@ -123,6 +136,8 @@ export interface WorldSceneState {
   stairs: StairSlope[];
   cleanPlateUrl?: string;
   topOverlayUrl?: string;
+  /** Where both images go. Required for shell_hybrid. */
+  plate?: PlatePlacement;
   /** Actors and props at or above this elevation appear in front of the overlay. */
   topOverlayElevationBand?: number;
   furniture: FurniturePlacement[];

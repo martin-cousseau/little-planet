@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, type CSSProperties } from 'react';
 import {
   worldToScreen,
   type CameraState,
@@ -60,8 +60,8 @@ function resolveAnchor(
 
   return {
     style: {
-      left: `${fallbackPercent.left}%`,
-      top: `${fallbackPercent.top}%`,
+      left: `${fallbackPercent.left}vw`,
+      top: `${fallbackPercent.top}vh`,
     },
   };
 }
@@ -71,6 +71,33 @@ interface PlayerBubbleStackProps {
   anchor: AnchorResolution;
   bubbles: SpeechBubble[];
   isPartner: boolean;
+  /** Set while both speak: where the other one is. */
+  other: AnchorResolution | null;
+}
+
+/** Your partner speaks in cream, you in espresso, so neither bubble needs a name on it. */
+const TONES = {
+  partner: 'border-[#2a1d18]/12 bg-[#fdf7ec] text-[var(--lp-espresso)]',
+  me: 'border-[#fff6e8]/18 bg-[#2a1f1a] text-[var(--lp-glass-ink)]',
+};
+
+/** CSS leaves the spare width of a wrapped line in the box. This closes the bubble around its words. */
+function hugWords(words: HTMLElement | null) {
+  if (!words?.offsetWidth) return;
+  const range = document.createRange();
+  range.selectNodeContents(words);
+  // The bubble may still be growing into place, which scales every measurement.
+  const scale = words.getBoundingClientRect().width / words.offsetWidth;
+  words.style.width = `${Math.ceil(range.getBoundingClientRect().width / scale)}px`;
+}
+
+function Tail() {
+  return (
+    <span
+      aria-hidden="true"
+      className="lp-bubble-tail absolute -bottom-[5px] h-[9px] w-[9px] rounded-br-[2px] border-b border-r border-inherit bg-inherit"
+    />
+  );
 }
 
 function PlayerBubbleStack({
@@ -78,75 +105,58 @@ function PlayerBubbleStack({
   anchor,
   bubbles,
   isPartner,
+  other,
 }: PlayerBubbleStackProps) {
   if (bubbles.length === 0) return null;
 
   const chatBubbles = bubbles.filter((item) => item.kind === 'chat' && item.text);
   const emoteBubbles = bubbles.filter((item) => item.kind === 'emote' && item.emote);
   const latestEmote = emoteBubbles[emoteBubbles.length - 1];
+  const bubbleClass = `lp-bubble lp-arrive relative origin-bottom border shadow-[0_3px_14px_rgba(0,0,0,0.22)] ${
+    isPartner ? TONES.partner : TONES.me
+  }`;
+
+  const { left } = anchor.style;
+  const isLeft = other && (parseFloat(left) - parseFloat(other.style.left) || (isPartner ? 1 : -1)) < 0;
 
   return (
     <div
-      className="pointer-events-none absolute -translate-x-1/2 -translate-y-full"
-      style={anchor.style}
+      // Its own width, or an avatar at the right edge would squeeze its words into a column.
+      className="lp-bubbles absolute flex w-max -translate-y-full flex-col items-start gap-1 pb-2"
+      data-side={other ? (isLeft ? 'left' : 'right') : undefined}
+      style={{ ...anchor.style, '--x': left, '--other': other?.style.left } as CSSProperties}
     >
-      <div className="flex flex-col items-center gap-1.5">
-        {/* Stacked Habbo-style crisp ivory chat pills (oldest higher, newest closest to avatar) */}
-        {chatBubbles.map((bubble, idx) => {
-          const distanceFromNewest = chatBubbles.length - 1 - idx;
-          const opacity = Math.max(0.55, 1 - distanceFromNewest * 0.16);
-          const scale = Math.max(0.92, 1 - distanceFromNewest * 0.03);
-          const isNewest = distanceFromNewest === 0;
-
-          return (
-            <div
-              key={bubble.id}
-              className="relative max-w-[230px] rounded-2xl border border-[#2B1D20]/20 bg-[#FAF6EF]/96 px-3 py-1.5 text-center shadow-lg transition-all duration-200"
-              style={{
-                opacity,
-                transform: `scale(${scale})`,
-                transformOrigin: 'bottom center',
-              }}
-            >
-              <p className="break-words text-xs font-medium leading-snug text-[#231A17]">
-                <span className="mr-1 font-semibold text-[#6F5849]">
-                  {speakerName}:
-                </span>
-                <span>{bubble.text}</span>
-              </p>
-
-              {/* Speech tail on the bottom-most bubble */}
-              {isNewest && !latestEmote && (
-                <span
-                  aria-hidden="true"
-                  className="absolute -bottom-1.5 left-1/2 h-2.5 w-2.5 -translate-x-1/2 rotate-45 border-b border-r border-[#2B1D20]/20 bg-[#FAF6EF]"
-                />
-              )}
-            </div>
-          );
-        })}
-
-        {/* Compact animated floating emote badge */}
-        {latestEmote?.emote && (
+      {/* Oldest on top, newest closest to the avatar */}
+      {chatBubbles.map((bubble, idx) => {
+        const distanceFromNewest = chatBubbles.length - 1 - idx;
+        return (
           <div
-            key={latestEmote.id}
-            className="inline-flex animate-bounce items-center gap-1 rounded-full border border-[#2B1D20]/20 bg-[#FAF6EF]/96 px-2.5 py-1 text-xs font-semibold text-[#231A17] shadow-lg"
-            style={{
-              animationDuration: '1.6s',
-              borderColor: isPartner
-                ? 'rgba(91, 158, 141, 0.55)'
-                : 'rgba(216, 155, 98, 0.55)',
-            }}
+            key={bubble.id}
+            className={`${bubbleClass} rounded-[14px] px-3 py-[7px]`}
+            style={{ opacity: Math.max(0.55, 1 - distanceFromNewest * 0.16) }}
           >
-            <span aria-hidden="true" className="text-sm leading-none">
-              {EMOTE_META[latestEmote.emote].emoji}
-            </span>
-            <span className="text-[11px] font-medium tracking-tight">
-              {EMOTE_META[latestEmote.emote].label}
-            </span>
+            <p className="text-[13px] font-medium leading-[18px]">
+              <span className="sr-only">{speakerName}: </span>
+              <span ref={hugWords} className="block text-balance [overflow-wrap:anywhere]">
+                {bubble.text}
+              </span>
+            </p>
+            {distanceFromNewest === 0 && !latestEmote && <Tail />}
           </div>
-        )}
-      </div>
+        );
+      })}
+
+      {latestEmote?.emote && (
+        <div key={latestEmote.id} className={`${bubbleClass} rounded-full p-[7px]`}>
+          <span aria-hidden="true" className="block text-[20px] leading-none">
+            {EMOTE_META[latestEmote.emote].emoji}
+          </span>
+          <span className="sr-only">
+            {speakerName}: {EMOTE_META[latestEmote.emote].label}
+          </span>
+          <Tail />
+        </div>
+      )}
     </div>
   );
 }
@@ -211,6 +221,8 @@ export function SpeechBubbleOverlay({
     { left: 56, top: 40 },
   );
 
+  const bothSpeak = localBubbles.length > 0 && partnerBubbles.length > 0;
+
   return (
     <div
       aria-live="polite"
@@ -221,6 +233,7 @@ export function SpeechBubbleOverlay({
         anchor={localAnchor}
         bubbles={localBubbles}
         isPartner={false}
+        other={bothSpeak ? partnerAnchor : null}
       />
 
       <PlayerBubbleStack
@@ -228,6 +241,7 @@ export function SpeechBubbleOverlay({
         anchor={partnerAnchor}
         bubbles={partnerBubbles}
         isPartner={true}
+        other={bothSpeak ? localAnchor : null}
       />
     </div>
   );

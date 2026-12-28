@@ -18,4 +18,14 @@ describe('couple controls', () => {
     expect(html).toMatch(/aria-pressed="false" aria-label="Dress Partner"/);
     expect(html).toContain('aria-label="Rename Partner"');
   });
+
+  it('keeps the chat bar and both emote triggers on screen, closed', () => {
+    const html = renderToStaticMarkup(createElement(EspressoHud));
+    expect(html).toContain('aria-label="Chat bubble message"');
+    expect(html).toContain('aria-expanded="false" aria-label="Open chat bubble composer"');
+    expect(html).toContain('aria-expanded="false" aria-label="Open wardrobe"');
+    expect(html).toContain('aria-expanded="false" aria-label="Open emote picker"');
+    expect(html).toContain('aria-expanded="false" aria-label="Send an emote"');
+    expect(html).not.toContain('role="dialog"');
+  });
 });

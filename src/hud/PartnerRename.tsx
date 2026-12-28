@@ -7,24 +7,10 @@ import {
   PARTNER_NICKNAME_MAX,
 } from '@/lib/partnerNickname';
 import { useWorldStore } from '@/store/worldStore';
+import { CheckIcon, CloseIcon } from './icons';
 
-export function PencilIcon() {
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 20 20"
-      fill="none"
-      className="h-3.5 w-3.5"
-      stroke="currentColor"
-      strokeWidth="1.7"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="m4 16 .8-3.4 8.4-8.4a1.6 1.6 0 0 1 2.3 0l.3.3a1.6 1.6 0 0 1 0 2.3l-8.4 8.4L4 16Z" />
-      <path d="m11.8 5.6 2.6 2.6" />
-    </svg>
-  );
-}
+const ACTION =
+  'flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-current/10';
 
 export interface PartnerRenameFormProps {
   /** Runs after the new name is in the store. */
@@ -32,7 +18,7 @@ export interface PartnerRenameFormProps {
   onClose: () => void;
 }
 
-/** Inline rename field. It takes its colors from the pill or sheet around it. */
+/** Inline rename field. It takes its color, height and focus border from the pill around it. */
 export function PartnerRenameForm({ onRenamed, onClose }: PartnerRenameFormProps) {
   const current = useWorldStore((state) => state.partnerNickname);
   const setPartnerNickname = useWorldStore((state) => state.setPartnerNickname);
@@ -49,7 +35,7 @@ export function PartnerRenameForm({ onRenamed, onClose }: PartnerRenameFormProps
   };
 
   return (
-    <form onSubmit={handleSubmit} className="flex min-w-0 flex-1 items-center gap-1">
+    <form onSubmit={handleSubmit} className="flex h-full min-w-0 flex-1 items-center">
       <input
         type="text"
         autoFocus
@@ -67,20 +53,20 @@ export function PartnerRenameForm({ onRenamed, onClose }: PartnerRenameFormProps
           event.stopPropagation();
           onClose();
         }}
-        className="w-32 min-w-0 flex-1 rounded-lg bg-current/10 px-2 py-1 text-[13px] text-inherit placeholder:text-current/50 focus:outline-2 focus:outline-[var(--lp-accent-honey)]"
+        // 16px keeps iOS from zooming in when the field takes focus.
+        className="h-full w-0 min-w-0 flex-1 bg-transparent px-3 text-base font-medium text-inherit outline-none placeholder:text-current/45 sm:text-[13px]"
       />
-      <button
-        type="submit"
-        className="shrink-0 rounded-full bg-[var(--lp-accent-sage)] px-2.5 py-1 text-[11px] font-semibold text-[#FAF5EE]"
-      >
-        Save
+      <button type="submit" aria-label="Save" title="Save" className={ACTION}>
+        <CheckIcon size={16} />
       </button>
       <button
         type="button"
         onClick={onClose}
-        className="shrink-0 rounded-full px-1.5 py-1 text-[11px] font-medium opacity-70 hover:opacity-100"
+        aria-label="Cancel"
+        title="Cancel"
+        className={`${ACTION} opacity-60 hover:opacity-100`}
       >
-        Cancel
+        <CloseIcon size={16} />
       </button>
     </form>
   );

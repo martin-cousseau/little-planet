@@ -1,21 +1,34 @@
 @import "tailwindcss";
 
 :root {
-  /* World Floating Chrome — Warm Espresso Glass */
-  --lp-glass-bg: rgba(29, 22, 19, 0.78);
-  --lp-glass-bg-hover: rgba(41, 31, 27, 0.88);
-  --lp-glass-border: rgba(246, 237, 224, 0.14);
+  /* World chrome: espresso glass, light enough for the pixel art to read through */
+  --lp-glass-bg: rgba(26, 19, 16, 0.58);
+  --lp-glass-bg-hover: rgba(43, 32, 27, 0.68);
+  /* For small text over any art: popovers, and the chat bar while typing */
+  --lp-glass-bg-dense: rgba(26, 19, 16, 0.78);
+  --lp-glass-border: rgba(255, 246, 232, 0.15);
+  --lp-glass-border-focus: rgba(255, 246, 232, 0.34);
+  --lp-glass-wash: rgba(255, 246, 232, 0.08);
+  --lp-glass-shadow: 0 4px 20px rgba(0, 0, 0, 0.28);
   --lp-glass-ink: #faf5ee;
-  --lp-glass-muted: rgba(250, 245, 238, 0.68);
+  --lp-glass-muted: rgba(250, 245, 238, 0.82);
+
+  /* What shows until a painted hub has loaded */
+  --lp-void: #201815;
+  --lp-cream: #f6ecdd;
+  --lp-espresso: #2a1d18;
 
   /* Brand Accents */
   --lp-accent-sage: #5b9e8d;
   --lp-accent-honey: #d89b62;
   --lp-outline-plum: #2b1d20;
+  /* Sage as a light on dark glass: your partner is here */
+  --lp-live: #8fd0b8;
 
   /* Life-Module Sheets — Warm Linen (Light) */
   --lp-sheet-bg: #fbf8f3;
   --lp-sheet-card: #f2ece2;
+  --lp-sheet-raised: #ffffff;
   --lp-sheet-border: rgba(35, 26, 23, 0.1);
   --lp-sheet-ink: #231a17;
   --lp-sheet-muted: #786960;
@@ -34,6 +47,7 @@
   :root {
     --lp-sheet-bg: #1b1513;
     --lp-sheet-card: #261e1b;
+    --lp-sheet-raised: #3a2f2a;
     --lp-sheet-border: rgba(245, 237, 228, 0.12);
     --lp-sheet-ink: #f5ede4;
     --lp-sheet-muted: #a99a90;
@@ -59,31 +73,129 @@ body {
   touch-action: none;
 }
 
-.lp-glass-pill {
-  background: var(--lp-glass-bg);
-  border: 1px solid var(--lp-glass-border);
-  color: var(--lp-glass-ink);
-  backdrop-filter: blur(18px) saturate(140%);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
-  transition: transform 140ms var(--lp-ease-spring), background-color 140ms ease;
+@layer base {
+  /* Plus Jakarta Sans has a narrow space, and small text runs together without this. */
+  body,
+  button,
+  input {
+    word-spacing: 0.06em;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--lp-accent-honey);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background-color: rgba(216, 155, 98, 0.4);
+  }
 }
 
-.lp-glass-pill:active {
-  transform: scale(0.97);
+/* In a layer, so that a utility on the element (hover:bg-*, rounded-*) wins. */
+@layer components {
+  .lp-glass-pill,
+  .lp-glass-panel {
+    color: var(--lp-glass-ink);
+    background-color: var(--lp-glass-bg);
+    border: 1px solid var(--lp-glass-border);
+    box-shadow: var(--lp-glass-shadow);
+    /* Dimmed, or a sunlit hub turns the espresso to khaki and drowns the small text. */
+    -webkit-backdrop-filter: blur(16px) saturate(1.2) brightness(0.7);
+    backdrop-filter: blur(16px) saturate(1.2) brightness(0.7);
+  }
+
+  .lp-glass-pill {
+    transition: transform 160ms var(--lp-ease-spring), background-color 160ms ease,
+      border-color 160ms ease;
+  }
+
+  /* Only a pill that is itself a button gives way. A bar of controls stays put. */
+  button.lp-glass-pill:active {
+    transform: scale(0.95);
+  }
+
+  .lp-glass-panel {
+    background-color: var(--lp-glass-bg-dense);
+  }
+
+  .lp-sheet {
+    background: var(--lp-sheet-bg);
+    color: var(--lp-sheet-ink);
+    border: 1px solid var(--lp-sheet-border);
+    user-select: text;
+  }
+
+  .lp-sheet-card {
+    background: var(--lp-sheet-card);
+    border: 1px solid var(--lp-sheet-border);
+  }
+
+  .lp-tabular {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /*
+   * What one speaker says, over --x. It may use the screen from --from to --to.
+   * When someone else (at --other) speaks too, each keeps to their own side, so
+   * that two people standing together never talk over each other.
+   */
+  .lp-bubbles {
+    --split: clamp(128px, (var(--x) + var(--other, 0px)) / 2, 100vw - 128px);
+    --from: 8px;
+    --to: calc(100vw - 8px);
+    max-width: min(240px, var(--to) - var(--from));
+  }
+
+  .lp-bubbles[data-side='left'] {
+    --to: calc(var(--split) - 3px);
+  }
+
+  .lp-bubbles[data-side='right'] {
+    --from: calc(var(--split) + 3px);
+  }
+
+  .lp-bubble {
+    translate: clamp(var(--from) - var(--x), -50%, var(--to) - var(--x) - 100%);
+  }
+
+  /* Points at --x, as far as the rounded corners allow. */
+  .lp-bubble-tail {
+    left: clamp(
+      16px,
+      clamp(100% - var(--to) + var(--x), 50%, var(--x) - var(--from)),
+      100% - 16px
+    );
+    translate: -50%;
+    rotate: 45deg;
+  }
+
+  /* One short arrival for whatever a tap brings up. Nothing loops. */
+  .lp-arrive {
+    animation: lp-arrive 200ms var(--lp-ease-spring);
+  }
+
+  /* The exception: the presence light, while the connection is being made. */
+  .lp-connecting {
+    animation: lp-connecting 1.8s ease-in-out infinite;
+  }
 }
 
-.lp-sheet {
-  background: var(--lp-sheet-bg);
-  color: var(--lp-sheet-ink);
-  border: 1px solid var(--lp-sheet-border);
-  user-select: text;
+@keyframes lp-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.97);
+  }
 }
 
-.lp-sheet-card {
-  background: var(--lp-sheet-card);
-  border: 1px solid var(--lp-sheet-border);
+@keyframes lp-connecting {
+  50% {
+    opacity: 0.35;
+  }
 }
 
-.lp-tabular {
-  font-variant-numeric: tabular-nums;
+@media (prefers-reduced-motion: reduce) {
+  .lp-arrive,
+  .lp-connecting {
+    animation: none;
+  }
 }

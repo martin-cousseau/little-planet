@@ -109,7 +109,7 @@ export interface EmoteMeta {
 export const DEFAULT_HUBS: HubSummary[] = [
   {
     id: 'university-atrium',
-    name: 'University Atrium',
+    name: 'Sunlit Conservatory',
     icon: '☕',
     subtitle: 'Cozy study & espresso hub',
     available: true,

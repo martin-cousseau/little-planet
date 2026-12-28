@@ -1,0 +1,1086 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Little Planet v2 — Sunlit Conservatory & Coffee Loft (Cayden 7-Pass 2:1 Iso Greybox)</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #141218; color: #ece4d8; font-family: ui-monospace, monospace; overflow: hidden; }
+  canvas { display: block; image-rendering: pixelated; }
+</style>
+</head>
+<body>
+<script type="module">
+import * as THREE from './vendor/three.module.min.js';
+
+// ============================================================================
+// CANONICAL CAYDEN nb3-pixel-scene-craft 2:1 ORTHOGRAPHIC CAMERA CONTRACT
+// - Logical resolution: 1280 x 720 (16:9)
+// - Scale: 32.0 ortho-px/m (57.0 px character height for 1.78m figure)
+// - Azimuth: 45 deg, Elevation: 30.000 deg (1 / sin(30 deg) === 2.000000)
+// - Position: target + (d, d * sqrt(2/3), d)
+// ============================================================================
+const LOGICAL_W = 1280;
+const LOGICAL_H = 720;
+const ORTHO_PX_PER_M = 32.0;
+const HALF_W = (LOGICAL_W / 2) / ORTHO_PX_PER_M; // 20.0 m
+const HALF_H = (LOGICAL_H / 2) / ORTHO_PX_PER_M; // 11.25 m
+
+const renderer = new THREE.WebGLRenderer({
+  antialias: false,
+  alpha: true,
+  preserveDrawingBuffer: true,
+});
+renderer.setSize(LOGICAL_W, LOGICAL_H, false);
+renderer.setPixelRatio(1);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.BasicShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+const TARGET = new THREE.Vector3(-0.2, 1.35, 0.3);
+const CAM_DIST = 65;
+const camera = new THREE.OrthographicCamera(-HALF_W, HALF_W, HALF_H, -HALF_H, 0.1, 300);
+camera.position.set(
+  TARGET.x + CAM_DIST,
+  TARGET.y + CAM_DIST * Math.sqrt(2 / 3),
+  TARGET.z + CAM_DIST
+);
+camera.lookAt(TARGET);
+camera.updateProjectionMatrix();
+camera.updateMatrixWorld(true);
+
+const scene = new THREE.Scene();
+const BG_COLOR = new THREE.Color(0x4c6650); // deep botanical garden backdrop
+scene.background = BG_COLOR;
+
+// Hue-shifted morning daylight (sun from upper-left ~34 deg elevation, cool lavender-slate shadows)
+const sun = new THREE.DirectionalLight(0xfff5df, 1.75);
+sun.position.set(-22, 27, 6);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.near = 2;
+sun.shadow.camera.far = 90;
+sun.shadow.camera.left = -22;
+sun.shadow.camera.right = 22;
+sun.shadow.camera.top = 22;
+sun.shadow.camera.bottom = -22;
+sun.shadow.bias = -0.0005;
+scene.add(sun);
+
+// Cool sky + plum-slate ground bounce
+const hemi = new THREE.HemisphereLight(0xe6f4ff, 0x625370, 0.92);
+scene.add(hemi);
+
+// Subtle warm interior fill from coffee bar & conservatory windows
+const fillLight = new THREE.DirectionalLight(0xfff0d4, 0.45);
+fillLight.position.set(16, 12, -14);
+scene.add(fillLight);
+
+// ============================================================================
+// MATERIAL PALETTE (Grounded Daylight Albedo — Warm Wood, Sage-Teal, Cream, Terracotta)
+// ============================================================================
+const MAT = {
+  // Floors & ground
+  honeyOak:      new THREE.MeshLambertMaterial({ color: 0xcf9b63 }),
+  honeyOakAlt:   new THREE.MeshLambertMaterial({ color: 0xc48e57 }),
+  walnutFloor:   new THREE.MeshLambertMaterial({ color: 0x8a5a38 }),
+  tileCream:     new THREE.MeshLambertMaterial({ color: 0xe6dfd0 }),
+  tileSage:      new THREE.MeshLambertMaterial({ color: 0xa8beaa }),
+  limestone:     new THREE.MeshLambertMaterial({ color: 0xb2afa9 }), // cool-neutral grey pavers!
+  limestoneDark: new THREE.MeshLambertMaterial({ color: 0x8f8c86 }),
+  gardenGrass:   new THREE.MeshLambertMaterial({ color: 0x6f8f4f }),
+  soil:          new THREE.MeshLambertMaterial({ color: 0x5c4230 }),
+
+  // Architecture
+  wallCream:     new THREE.MeshLambertMaterial({ color: 0xeee4d2 }),
+  wallWarm:      new THREE.MeshLambertMaterial({ color: 0xe3d4bc }),
+  wainscotSage:  new THREE.MeshLambertMaterial({ color: 0x5f8578 }), // heritage sage-teal!
+  trimSageDark:  new THREE.MeshLambertMaterial({ color: 0x436359 }),
+  walnut:        new THREE.MeshLambertMaterial({ color: 0x6d462e }),
+  walnutDark:    new THREE.MeshLambertMaterial({ color: 0x4e3120 }),
+  oakBeam:       new THREE.MeshLambertMaterial({ color: 0x9b6b42 }),
+  stoneCap:      new THREE.MeshLambertMaterial({ color: 0xc4beb2 }),
+  ironDark:      new THREE.MeshLambertMaterial({ color: 0x383a42 }),
+  brass:         new THREE.MeshLambertMaterial({ color: 0xd4a448 }),
+  sunbeam:       new THREE.MeshBasicMaterial({ color: 0xfff5d6, transparent: true, opacity: 0.14, depthWrite: false }),
+
+  // Cozy fabrics & props
+  rugCream:      new THREE.MeshLambertMaterial({ color: 0xdccbb0 }),
+  rugTerracotta: new THREE.MeshLambertMaterial({ color: 0xb86248 }),
+  rugSage:       new THREE.MeshLambertMaterial({ color: 0x739481 }),
+  sofaCream:     new THREE.MeshLambertMaterial({ color: 0xe8dcc8 }),
+  cushionTerra:  new THREE.MeshLambertMaterial({ color: 0xc46b4c }),
+  cushionSage:   new THREE.MeshLambertMaterial({ color: 0x6e917d }),
+  armchairSage:  new THREE.MeshLambertMaterial({ color: 0x648875 }),
+  terracotta:    new THREE.MeshLambertMaterial({ color: 0xbe6d48 }),
+  ceramicCream:  new THREE.MeshLambertMaterial({ color: 0xece5d8 }),
+  ceramicTeal:   new THREE.MeshLambertMaterial({ color: 0x4f7d7a }),
+  lampGlow:      new THREE.MeshLambertMaterial({ color: 0xffe4a0, emissive: 0x553b12 }),
+  bookRed:       new THREE.MeshLambertMaterial({ color: 0xa8483c }),
+  bookBlue:      new THREE.MeshLambertMaterial({ color: 0x456b85 }),
+  bookGreen:     new THREE.MeshLambertMaterial({ color: 0x4e7a56 }),
+  bookOchre:     new THREE.MeshLambertMaterial({ color: 0xc99642 }),
+  foliageDark:   new THREE.MeshLambertMaterial({ color: 0x3a6b43 }),
+  foliageMid:    new THREE.MeshLambertMaterial({ color: 0x558f52 }),
+  foliageBright: new THREE.MeshLambertMaterial({ color: 0x78b062 }),
+  waterBasin:    new THREE.MeshLambertMaterial({ color: 0x4a8f96 }),
+};
+
+// Surface tags for exact per-pixel data pass
+// Walkable tags: 10=ground wood, 20=mezzanine wood, 30=stairs, 40=patterned tile, 50=exterior stone, 60=rug/raised lounge
+// Non-walkable tags: 100=solid wall/arch/prop, 110=overhead beam/railing/pendant, 120=foliage/plant, 130=soil/planter, 200=water
+const TAG = {
+  WOOD_GROUND: 10,
+  WOOD_MEZZ: 20,
+  STAIRS: 30,
+  TILE: 40,
+  STONE: 50,
+  RUG: 60,
+  SOLID: 100,
+  OVERHEAD: 110,
+  FOLIAGE: 120,
+  SOIL: 130,
+  WATER: 200,
+};
+
+// Groups for clean pass isolation
+const shellGroup = new THREE.Group();
+const topOverlayGroup = new THREE.Group();
+const propsGroup = new THREE.Group();
+const scaleCheckGroup = new THREE.Group();
+scaleCheckGroup.visible = false;
+
+scene.add(shellGroup);
+scene.add(topOverlayGroup);
+scene.add(propsGroup);
+scene.add(scaleCheckGroup);
+
+const allTaggedMeshes = [];
+const propGroups = [];
+
+function registerMesh(mesh, tag, options = {}) {
+  mesh.castShadow = options.castShadow !== false;
+  mesh.receiveShadow = options.receiveShadow !== false;
+  mesh.userData = {
+    tag,
+    walkable: options.walkable === true,
+    elevM: options.elevM ?? null,
+    surfaceKind: options.surfaceKind ?? null,
+    propId: options.propId ?? null,
+    isOverhead: tag === TAG.OVERHEAD,
+    isFoliage: tag === TAG.FOLIAGE,
+    origMat: mesh.material,
+  };
+  allTaggedMeshes.push(mesh);
+  return mesh;
+}
+
+function addBox(parent, w, h, d, x, y, z, mat, tag = TAG.SOLID, opts = {}) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  m.position.set(x, y, z);
+  if (opts.rotY) m.rotation.y = opts.rotY;
+  registerMesh(m, tag, opts);
+  parent.add(m);
+  return m;
+}
+
+function addCyl(parent, rt, rb, h, segs, x, y, z, mat, tag = TAG.SOLID, opts = {}) {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, segs), mat);
+  m.position.set(x, y, z);
+  if (opts.rotY) m.rotation.y = opts.rotY;
+  registerMesh(m, tag, opts);
+  parent.add(m);
+  return m;
+}
+
+function createPropGroup(id, name, rgbHex, zone) {
+  const g = new THREE.Group();
+  g.userData = { propId: id, name, rgbHex, zone };
+  propsGroup.add(g);
+  propGroups.push(g);
+  return g;
+}
+
+// ============================================================================
+// 1. ARCHITECTURAL SHELL (01_clean_plate — ZERO loose props!)
+// Interior bounds: X in [-10.5, +10.5] (21m), Z in [-8.5, +8.5] (17m)
+// Plus Conservatory Bay protruding back-right: X in [-1.5, +5.0], Z in [-10.3, -8.5]
+// Plus Front-Left Exterior Sunlit Garden Terrace: X in [-11.5, +11.5], Z in [+8.5, +11.2]
+// ============================================================================
+
+// --- Base plinth / foundation ---
+addBox(shellGroup, 23.0, 0.8, 20.6, 0, -0.45, 0.6, MAT.limestoneDark, TAG.SOLID, { castShadow: false });
+
+// --- Main Ground Floor: Honey-Oak Planks (Y = 0.0) ---
+addBox(shellGroup, 21.0, 0.12, 17.0, 0, -0.06, 0, MAT.honeyOak, TAG.WOOD_GROUND, {
+  walkable: true, elevM: 0.0, surfaceKind: 40, castShadow: false,
+});
+
+// Subtle plank strips for visual grain rhythm
+for (let z = -8.0; z <= 8.0; z += 1.0) {
+  addBox(shellGroup, 20.8, 0.01, 0.45, 0, 0.004, z, MAT.honeyOakAlt, TAG.WOOD_GROUND, {
+    walkable: true, elevM: 0.0, surfaceKind: 40, castShadow: false,
+  });
+}
+
+// --- Inlaid Patterned Cream & Sage Ceramic Walkway (matching 2132164349829738788!) ---
+// Connects Front Entrance (X=0.5, Z=8.5) -> Central Planter -> Conservatory Bay & Coffee Bar
+addBox(shellGroup, 4.6, 0.02, 16.4, 0.8, 0.01, 0.1, MAT.tileCream, TAG.TILE, {
+  walkable: true, elevM: 0.0, surfaceKind: 200, castShadow: false,
+});
+for (let z = -7.2; z <= 7.6; z += 1.4) {
+  addBox(shellGroup, 0.55, 0.024, 0.55, 0.8, 0.012, z, MAT.tileSage, TAG.TILE, {
+    walkable: true, elevM: 0.0, surfaceKind: 200, rotY: Math.PI / 4, castShadow: false,
+  });
+}
+// Cross-walkway to Coffee Bar (right wing)
+addBox(shellGroup, 5.2, 0.02, 3.2, 5.2, 0.01, 0.2, MAT.tileCream, TAG.TILE, {
+  walkable: true, elevM: 0.0, surfaceKind: 200, castShadow: false,
+});
+
+// --- Conservatory Bay Window Floor Extension (back-right, breaking the shoebox!) ---
+addBox(shellGroup, 6.6, 0.12, 2.2, 1.8, -0.06, -9.4, MAT.tileCream, TAG.TILE, {
+  walkable: true, elevM: 0.0, surfaceKind: 200, castShadow: false,
+});
+// 45-deg chamfered corners on bay floor
+addBox(shellGroup, 1.6, 0.12, 1.6, -1.5, -0.06, -9.3, MAT.tileCream, TAG.TILE, {
+  walkable: true, elevM: 0.0, surfaceKind: 200, rotY: Math.PI / 4, castShadow: false,
+});
+addBox(shellGroup, 1.6, 0.12, 1.6, 5.1, -0.06, -9.3, MAT.tileCream, TAG.TILE, {
+  walkable: true, elevM: 0.0, surfaceKind: 200, rotY: Math.PI / 4, castShadow: false,
+});
+
+// --- Raised Cozy Living & Reading Lounge Platform (Left Wing, Y = 0.28m, 2 wide steps!) ---
+// X in [-10.3, -3.5], Z in [+2.4, +8.3]
+addBox(shellGroup, 6.8, 0.28, 5.9, -6.9, 0.14, 5.35, MAT.walnutFloor, TAG.RUG, {
+  walkable: true, elevM: 0.28, surfaceKind: 40,
+});
+// Two wide timber entrance steps along X = -3.5 (facing central walkway)
+addBox(shellGroup, 0.45, 0.14, 3.8, -3.28, 0.07, 5.35, MAT.oakBeam, TAG.STAIRS, {
+  walkable: true, elevM: 0.14, surfaceKind: 120,
+});
+// Built-in woven rug inlaid on lounge platform
+addBox(shellGroup, 5.0, 0.025, 4.2, -6.9, 0.295, 5.35, MAT.rugCream, TAG.RUG, {
+  walkable: true, elevM: 0.28, surfaceKind: 40, castShadow: false,
+});
+addBox(shellGroup, 4.2, 0.028, 3.4, -6.9, 0.298, 5.35, MAT.rugTerracotta, TAG.RUG, {
+  walkable: true, elevM: 0.28, surfaceKind: 40, castShadow: false,
+});
+addBox(shellGroup, 3.2, 0.03, 2.4, -6.9, 0.30, 5.35, MAT.rugCream, TAG.RUG, {
+  walkable: true, elevM: 0.28, surfaceKind: 40, castShadow: false,
+});
+
+// --- Exterior Sunlit Garden Terrace Strip (Front-Left & Front-Right, Y = -0.15m) ---
+// Cool-neutral grey limestone pavers + garden borders (anti-shoebox rule: 15% exterior strip!)
+addBox(shellGroup, 23.0, 0.16, 2.8, 0, -0.23, 9.9, MAT.limestone, TAG.STONE, {
+  walkable: true, elevM: -0.15, surfaceKind: 200, castShadow: false,
+});
+// Exterior garden planter strips flanking the front steps
+addBox(shellGroup, 6.0, 0.22, 1.3, -6.8, -0.06, 10.3, MAT.gardenGrass, TAG.SOIL, { castShadow: false });
+addBox(shellGroup, 6.0, 0.22, 1.3, 7.6, -0.06, 10.3, MAT.gardenGrass, TAG.SOIL, { castShadow: false });
+// Entry stone steps connecting terrace (-0.15m) to interior (0.0m) at X = 0.8, Z = 8.8
+addBox(shellGroup, 2.8, 0.10, 0.7, 0.8, -0.10, 8.95, MAT.stoneCap, TAG.STAIRS, {
+  walkable: true, elevM: -0.07, surfaceKind: 120,
+});
+
+// ============================================================================
+// 2. UPPER WOODEN MEZZANINE LOFT + GRAND WIDE STAIRCASE (Back-Left, Y = 2.0m)
+// X in [-10.3, -3.2], Z in [-8.3, -0.6] + chamfered balcony edge
+// ============================================================================
+const MEZZ_Y = 2.0;
+const MEZZ_THICK = 0.28;
+
+// Main mezzanine timber deck
+addBox(shellGroup, 7.2, MEZZ_THICK, 7.8, -6.7, MEZZ_Y - MEZZ_THICK / 2, -4.4, MAT.honeyOak, TAG.WOOD_MEZZ, {
+  walkable: true, elevM: MEZZ_Y, surfaceKind: 40,
+});
+// Fascia beam under mezzanine edge (sage-teal + walnut trim)
+addBox(shellGroup, 0.26, 0.36, 7.9, -3.05, MEZZ_Y - 0.18, -4.4, MAT.walnut, TAG.SOLID);
+addBox(shellGroup, 7.3, 0.36, 0.26, -6.7, MEZZ_Y - 0.18, -0.45, MAT.walnut, TAG.SOLID);
+
+// Turned walnut support columns holding up mezzanine
+const colPositions = [
+  [-3.2, -8.0], [-3.2, -4.4], [-3.2, -0.7], [-6.8, -0.7], [-10.0, -0.7],
+];
+for (const [cx, cz] of colPositions) {
+  addCyl(shellGroup, 0.18, 0.21, MEZZ_Y - 0.15, 10, cx, (MEZZ_Y - 0.15) / 2, cz, MAT.walnut, TAG.SOLID);
+  addBox(shellGroup, 0.50, 0.14, 0.50, cx, 0.07, cz, MAT.walnutDark, TAG.SOLID);
+  addBox(shellGroup, 0.46, 0.14, 0.46, cx, MEZZ_Y - 0.26, cz, MAT.walnutDark, TAG.SOLID);
+}
+
+// Grand Wide Walkable Staircase: connects Mezzanine (Z=-0.5, Y=2.0m) -> Ground (Z=+2.2, Y=0.0m)
+// Positioned at X in [-6.0, -3.6] (2.4m = 76px wide!), descending toward +Z (crystal clear from 2:1 camera!)
+const STAIR_STEPS = 10;
+const STAIR_W = 2.4;
+const STAIR_X = -4.8;
+const STAIR_Z_START = -0.5;
+const STAIR_Z_END = 2.3;
+const STEP_DEPTH = (STAIR_Z_END - STAIR_Z_START) / STAIR_STEPS;
+const STEP_H = MEZZ_Y / STAIR_STEPS;
+
+for (let i = 0; i < STAIR_STEPS; i++) {
+  const stepTopY = MEZZ_Y - (i + 1) * STEP_H;
+  const stepCenterZ = STAIR_Z_START + (i + 0.5) * STEP_DEPTH;
+  const blockH = Math.max(0.18, stepTopY);
+  addBox(shellGroup, STAIR_W, blockH, STEP_DEPTH + 0.04, STAIR_X, blockH / 2, stepCenterZ,
+    i % 2 === 0 ? MAT.honeyOak : MAT.honeyOakAlt, TAG.STAIRS, {
+      walkable: true, elevM: Number(stepTopY.toFixed(3)), surfaceKind: 120,
+    });
+}
+// Stair stringers (walnut side beams) & handrails
+for (const side of [-1, 1]) {
+  const sx = STAIR_X + side * (STAIR_W / 2 + 0.10);
+  // Newel posts top & bottom
+  addBox(shellGroup, 0.18, 1.05, 0.18, sx, MEZZ_Y + 0.52, STAIR_Z_START, MAT.walnutDark, TAG.SOLID);
+  addBox(shellGroup, 0.18, 1.05, 0.18, sx, 0.52, STAIR_Z_END, MAT.walnutDark, TAG.SOLID);
+  // Sloped handrail bar
+  const dx = 0;
+  const dy = -MEZZ_Y;
+  const dz = STAIR_Z_END - STAIR_Z_START;
+  const len = Math.hypot(dy, dz);
+  const rail = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.11, len), MAT.walnut);
+  rail.position.set(sx, MEZZ_Y / 2 + 0.88, (STAIR_Z_START + STAIR_Z_END) / 2);
+  rail.rotation.x = Math.atan2(MEZZ_Y, dz);
+  registerMesh(rail, TAG.OVERHEAD);
+  topOverlayGroup.add(rail);
+}
+
+// Mezzanine Heritage Sage-Teal Balustrades -> placed in topOverlayGroup so characters behind them occlude properly!
+function addBalustrade(x1, z1, x2, z2, baseY) {
+  const dx = x2 - x1, dz = z2 - z1;
+  const len = Math.hypot(dx, dz);
+  const ang = Math.atan2(dx, dz);
+  const cx = (x1 + x2) / 2, cz = (z1 + z2) / 2;
+
+  // Bottom & top rails
+  const bot = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.10, len), MAT.trimSageDark);
+  bot.position.set(cx, baseY + 0.08, cz);
+  bot.rotation.y = ang;
+  registerMesh(bot, TAG.OVERHEAD);
+  topOverlayGroup.add(bot);
+
+  const top = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.12, len + 0.08), MAT.walnut);
+  top.position.set(cx, baseY + 0.92, cz);
+  top.rotation.y = ang;
+  registerMesh(top, TAG.OVERHEAD);
+  topOverlayGroup.add(top);
+
+  // Vertical balusters every 0.38m
+  const count = Math.max(2, Math.floor(len / 0.38));
+  for (let i = 0; i <= count; i++) {
+    const t = i / count;
+    const bx = x1 + dx * t, bz = z1 + dz * t;
+    const isPost = (i === 0 || i === count);
+    const w = isPost ? 0.16 : 0.07;
+    const post = new THREE.Mesh(new THREE.BoxGeometry(w, 0.92, w), isPost ? MAT.walnutDark : MAT.wainscotSage);
+    post.position.set(bx, baseY + 0.46, bz);
+    registerMesh(post, TAG.OVERHEAD);
+    topOverlayGroup.add(post);
+  }
+}
+
+// Right edge of mezzanine (facing central atrium)
+addBalustrade(-3.12, -8.1, -3.12, -0.55, MEZZ_Y);
+// Front edge of mezzanine (left of stairs)
+addBalustrade(-10.1, -0.55, -6.12, -0.55, MEZZ_Y);
+// Short front edge right of stairs
+addBalustrade(-3.48, -0.55, -3.12, -0.55, MEZZ_Y);
+
+// ============================================================================
+// 3. BACK WALLS WITH ARCHITECTURAL DEPTH (NO BARE CARDBOARD WALLS!)
+// ============================================================================
+
+// --- Back-Left Wall (X = -10.6, Z from -8.6 to +8.6), stepped height: 5.0m at mezzanine, 4.0m at lounge ---
+// Upper Mezzanine section (Z in [-8.6, 0.0], H = 5.0m)
+addBox(shellGroup, 0.45, 5.0, 8.8, -10.65, 2.5, -4.3, MAT.wallCream, TAG.SOLID);
+// Lower Lounge section (Z in [0.0, 8.6], H = 4.1m — stepped wall height!)
+addBox(shellGroup, 0.45, 4.1, 8.8, -10.65, 2.05, 4.3, MAT.wallCream, TAG.SOLID);
+// Stone/timber coping caps along top of back-left wall
+addBox(shellGroup, 0.62, 0.22, 8.9, -10.65, 5.05, -4.3, MAT.walnutDark, TAG.SOLID);
+addBox(shellGroup, 0.62, 0.22, 8.9, -10.65, 4.15, 4.3, MAT.walnutDark, TAG.SOLID);
+
+// Heritage sage-teal wainscoting along back-left wall
+addBox(shellGroup, 0.10, 1.15, 16.8, -10.38, 0.58, 0.0, MAT.wainscotSage, TAG.SOLID);
+addBox(shellGroup, 0.14, 0.12, 16.8, -10.36, 1.18, 0.0, MAT.walnut, TAG.SOLID);
+
+// Timber pilasters breaking up the back-left wall every ~2.8m
+for (const pz of [-8.3, -5.5, -2.7, 0.0, 2.8, 5.6, 8.3]) {
+  const h = pz <= 0.1 ? 5.0 : 4.1;
+  addBox(shellGroup, 0.34, h, 0.34, -10.35, h / 2, pz, MAT.walnut, TAG.SOLID);
+}
+
+// Recessed warm fireplace/hearth alcove on back-left lounge wall (Z = 5.3)
+addBox(shellGroup, 0.65, 2.2, 2.3, -10.15, 1.38, 5.35, MAT.stoneCap, TAG.SOLID);
+addBox(shellGroup, 0.50, 1.1, 1.3, -9.98, 0.85, 5.35, MAT.walnutDark, TAG.SOLID); // hearth opening
+addBox(shellGroup, 0.78, 0.18, 2.6, -10.12, 2.52, 5.35, MAT.walnut, TAG.SOLID);  // thick timber mantel
+addBox(shellGroup, 0.52, 1.9, 1.5, -10.22, 3.45, 5.35, MAT.stoneCap, TAG.SOLID); // chimney breast
+
+// --- Back-Right Wall: SUNLIT BOTANICAL WINDOW GALLERY (Z = -8.6, X from -10.6 to +10.6) ---
+// Left segment behind Mezzanine (X in [-10.6, -2.4], H = 5.0m) with 2 tall mullioned windows!
+addBox(shellGroup, 8.4, 5.0, 0.45, -6.5, 2.5, -8.65, MAT.wallCream, TAG.SOLID);
+addBox(shellGroup, 8.5, 0.22, 0.62, -6.5, 5.05, -8.65, MAT.walnutDark, TAG.SOLID);
+
+// Mezzanine tall arched windows (framed mullions, bright sunlit sky panes)
+function addTallWindow(cx, baseY, cz, w, h, rotY = 0) {
+  const g = new THREE.Group();
+  g.position.set(cx, baseY, cz);
+  g.rotation.y = rotY;
+  // Outer sage-teal frame
+  addBox(g, w + 0.24, 0.18, 0.36, 0, 0, 0, MAT.trimSageDark, TAG.SOLID); // sill
+  addBox(g, w + 0.24, 0.18, 0.32, 0, h, 0, MAT.trimSageDark, TAG.SOLID); // lintel
+  addBox(g, 0.16, h, 0.30, -w / 2, h / 2, 0, MAT.trimSageDark, TAG.SOLID);
+  addBox(g, 0.16, h, 0.30, w / 2, h / 2, 0, MAT.trimSageDark, TAG.SOLID);
+  // Crisp interior mullions (crossbars, NO milky glass!)
+  addBox(g, 0.08, h, 0.14, 0, h / 2, 0, MAT.wallCream, TAG.SOLID);
+  addBox(g, w, 0.08, 0.14, 0, h * 0.38, 0, MAT.wallCream, TAG.SOLID);
+  addBox(g, w, 0.08, 0.14, 0, h * 0.72, 0, MAT.wallCream, TAG.SOLID);
+  // Bright sunlit backdrop pane slightly recessed behind mullions
+  const pane = new THREE.Mesh(
+    new THREE.PlaneGeometry(w - 0.12, h - 0.12),
+    new THREE.MeshBasicMaterial({ color: 0xe6f7ff })
+  );
+  pane.position.set(0, h / 2, -0.06);
+  registerMesh(pane, TAG.SOLID, { castShadow: false, receiveShadow: false });
+  g.add(pane);
+  shellGroup.add(g);
+}
+
+addTallWindow(-8.2, 2.55, -8.42, 1.8, 2.1);
+addTallWindow(-5.0, 2.55, -8.42, 1.8, 2.1);
+
+// Conservatory Bay Window Wall (X in [-1.5, +5.0], Z = -10.35, H = 4.5m) — floor-to-ceiling sunlit windows!
+// Low stone/sage sill wall (H = 0.75m) + 3 massive conservatory glass bays + top transom beam
+addBox(shellGroup, 6.8, 0.75, 0.40, 1.8, 0.375, -10.35, MAT.wainscotSage, TAG.SOLID);
+addBox(shellGroup, 6.9, 0.16, 0.54, 1.8, 0.78, -10.35, MAT.stoneCap, TAG.SOLID);
+addBox(shellGroup, 7.0, 0.36, 0.52, 1.8, 4.45, -10.35, MAT.walnutDark, TAG.SOLID);
+addTallWindow(-0.3, 0.85, -10.22, 1.85, 3.35);
+addTallWindow(1.8, 0.85, -10.22, 1.95, 3.35);
+addTallWindow(3.9, 0.85, -10.22, 1.85, 3.35);
+
+// Watertight full-height conservatory bay side returns connecting seamlessly to main back-right wall
+// Left bay return (X = -1.70, Z from -10.35 to -8.65) + filler wall connecting to mezzanine wall (X = -2.4)
+addBox(shellGroup, 0.42, 4.5, 2.1, -1.65, 2.25, -9.50, MAT.wallCream, TAG.SOLID);
+addBox(shellGroup, 0.56, 0.22, 2.2, -1.65, 4.55, -9.50, MAT.walnutDark, TAG.SOLID);
+addBox(shellGroup, 1.15, 4.5, 0.45, -2.05, 2.25, -8.65, MAT.wallCream, TAG.SOLID);
+addBox(shellGroup, 1.25, 0.22, 0.62, -2.05, 4.55, -8.65, MAT.walnutDark, TAG.SOLID);
+// Right bay return (X = +5.25, Z from -10.35 to -8.65) + filler wall connecting to coffee-bar wall (X = +5.9)
+addBox(shellGroup, 0.42, 4.5, 2.1, 5.25, 2.25, -9.50, MAT.wallCream, TAG.SOLID);
+addBox(shellGroup, 0.56, 0.22, 2.2, 5.25, 4.55, -9.50, MAT.walnutDark, TAG.SOLID);
+addBox(shellGroup, 1.05, 4.2, 0.45, 5.65, 2.10, -8.65, MAT.wallWarm, TAG.SOLID);
+addBox(shellGroup, 1.15, 0.22, 0.62, 5.65, 4.25, -8.65, MAT.walnutDark, TAG.SOLID);
+// Corner timber posts on conservatory bay
+addBox(shellGroup, 0.34, 4.6, 0.34, -1.60, 2.3, -10.30, MAT.walnut, TAG.SOLID);
+addBox(shellGroup, 0.34, 4.6, 0.34,  5.20, 2.3, -10.30, MAT.walnut, TAG.SOLID);
+addBox(shellGroup, 0.36, 4.6, 0.36, -2.35, 2.3, -8.60, MAT.walnut, TAG.SOLID);
+addBox(shellGroup, 0.36, 4.3, 0.36,  5.90, 2.15, -8.60, MAT.walnut, TAG.SOLID);
+
+// Diagonal golden morning sunbeams cast on the atrium floor from the conservatory windows
+for (const sx of [-0.2, 1.9, 4.0]) {
+  const beam = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 4.4), MAT.sunbeam);
+  beam.rotation.x = -Math.PI / 2;
+  beam.rotation.z = -0.35;
+  beam.position.set(sx + 0.6, 0.025, -7.2);
+  shellGroup.add(beam);
+}
+
+// Right segment behind Coffee Bar (X in [+5.9, +10.7], Z = -8.65, H = 4.2m)
+addBox(shellGroup, 5.0, 4.2, 0.45, 8.3, 2.1, -8.65, MAT.wallWarm, TAG.SOLID);
+addBox(shellGroup, 5.1, 0.22, 0.62, 8.3, 4.25, -8.65, MAT.walnutDark, TAG.SOLID);
+addBox(shellGroup, 4.8, 1.15, 0.12, 8.3, 0.58, -8.38, MAT.wainscotSage, TAG.SOLID);
+addTallWindow(8.3, 1.55, -8.42, 2.2, 2.2);
+
+// Corner timber pillars
+addBox(shellGroup, 0.48, 5.1, 0.48, -10.55, 2.55, -8.55, MAT.walnutDark, TAG.SOLID);
+addBox(shellGroup, 0.48, 4.3, 0.48, 10.55, 2.15, -8.55, MAT.walnutDark, TAG.SOLID);
+
+// ============================================================================
+// 4. FOREGROUND CUTAWAY WALLS & OVERHEAD TIMBER BEAMS (04_top_overlay_rails)
+// Low cut walls along Front-Left (Z=+8.6) & Front-Right (X=+10.6) with stepped stone caps
+// ============================================================================
+// Front-Left cut wall (left of entrance doorway X in [-10.6, -0.8])
+addBox(topOverlayGroup, 9.8, 1.05, 0.42, -5.7, 0.525, 8.6, MAT.wallCream, TAG.OVERHEAD);
+addBox(topOverlayGroup, 9.9, 0.16, 0.54, -5.7, 1.10, 8.6, MAT.stoneCap, TAG.OVERHEAD);
+// Front-Left cut wall (right of entrance doorway X in [+2.4, +10.6])
+addBox(topOverlayGroup, 8.2, 1.05, 0.42, 6.5, 0.525, 8.6, MAT.wallCream, TAG.OVERHEAD);
+addBox(topOverlayGroup, 8.3, 0.16, 0.54, 6.5, 1.10, 8.6, MAT.stoneCap, TAG.OVERHEAD);
+
+// Entrance Archway Pillars & Overhead Timber Lintel (X = 0.8, Z = 8.6, clear width 2.8m = 89px!)
+addBox(topOverlayGroup, 0.42, 2.45, 0.56, -0.75, 1.225, 8.6, MAT.walnut, TAG.OVERHEAD);
+addBox(topOverlayGroup, 0.42, 2.45, 0.56, 2.35, 1.225, 8.6, MAT.walnut, TAG.OVERHEAD);
+addBox(topOverlayGroup, 3.65, 0.34, 0.64, 0.8, 2.55, 8.6, MAT.walnutDark, TAG.OVERHEAD);
+addBox(topOverlayGroup, 3.85, 0.14, 0.72, 0.8, 2.76, 8.6, MAT.stoneCap, TAG.OVERHEAD);
+
+// Front-Right cutaway wall (X = +10.6, Z from -8.6 to +8.6) — stepped down from 4.2m -> 1.15m
+addBox(topOverlayGroup, 0.42, 2.2, 4.4, 10.6, 1.1, -6.4, MAT.wallCream, TAG.OVERHEAD);
+addBox(topOverlayGroup, 0.54, 0.16, 4.5, 10.6, 2.24, -6.4, MAT.stoneCap, TAG.OVERHEAD);
+addBox(topOverlayGroup, 0.42, 1.1, 13.0, 10.6, 0.55, 2.3, MAT.wallCream, TAG.OVERHEAD);
+addBox(topOverlayGroup, 0.54, 0.16, 13.1, 10.6, 1.14, 2.3, MAT.stoneCap, TAG.OVERHEAD);
+addBox(topOverlayGroup, 0.50, 1.35, 0.50, 10.6, 0.675, 8.6, MAT.walnutDark, TAG.OVERHEAD);
+addBox(topOverlayGroup, 0.50, 1.35, 0.50, -10.6, 0.675, 8.6, MAT.walnutDark, TAG.OVERHEAD);
+
+// Overhead exposed oak pergola beam over Coffee Bar — anchored cleanly to back wall (Z=-8.5) & vertical timber post (Z=+0.8)
+addBox(topOverlayGroup, 0.24, 0.28, 9.3, 6.2, 3.85, -3.85, MAT.oakBeam, TAG.OVERHEAD);
+addBox(topOverlayGroup, 0.24, 3.85, 0.24, 6.2, 1.925, 0.85, MAT.walnut, TAG.SOLID); // supporting timber post at counter corner!
+addBox(topOverlayGroup, 4.4, 0.24, 0.24, 8.4, 3.85, -5.0, MAT.oakBeam, TAG.OVERHEAD);
+for (const pz of [-4.4, -2.6, -0.8]) {
+  addCyl(topOverlayGroup, 0.03, 0.03, 0.75, 6, 6.2, 3.38, pz, MAT.ironDark, TAG.OVERHEAD);
+  addCyl(topOverlayGroup, 0.14, 0.28, 0.22, 8, 6.2, 2.95, pz, MAT.brass, TAG.OVERHEAD);
+  addCyl(topOverlayGroup, 0.10, 0.10, 0.08, 8, 6.2, 2.83, pz, MAT.lampGlow, TAG.OVERHEAD);
+}
+
+// ============================================================================
+// 5. CENTRAL OCTAGONAL BOTANICAL PLANTER BENCH (Part of Shell — Empty Soil Pit per Rule 3!)
+// Centered at (X = +0.8, Z = -2.6) — Iconic centerpiece from 2132164349829738788!
+// ============================================================================
+// Outer octagonal wooden bench ring
+addCyl(shellGroup, 2.05, 2.05, 0.44, 8, 0.8, 0.22, -2.6, MAT.honeyOak, TAG.SOLID, { rotY: Math.PI / 8 });
+// Raised carved limestone planter rim
+addCyl(shellGroup, 1.32, 1.38, 0.76, 8, 0.8, 0.38, -2.6, MAT.stoneCap, TAG.SOLID, { rotY: Math.PI / 8 });
+// Rich brown soil pit inside (kept clean of plastic polyhedron canopy per Cayden Rule 3!)
+addCyl(shellGroup, 1.08, 1.08, 0.70, 8, 0.8, 0.36, -2.6, MAT.soil, TAG.SOIL, { rotY: Math.PI / 8 });
+// Small sculptural tree trunk base + delicate ground-cover fern tufts (no giant ball!)
+addCyl(shellGroup, 0.16, 0.24, 1.35, 7, 0.8, 1.05, -2.6, MAT.walnut, TAG.SOLID);
+addCyl(shellGroup, 0.09, 0.13, 0.65, 6, 0.55, 1.75, -2.45, MAT.walnut, TAG.SOLID);
+addCyl(shellGroup, 0.08, 0.12, 0.55, 6, 1.05, 1.68, -2.75, MAT.walnut, TAG.SOLID);
+// Small built-in ceramic water trough beside the conservatory bay (subtle water pass!)
+addBox(shellGroup, 1.5, 0.52, 0.85, 3.8, 0.26, -8.8, MAT.stoneCap, TAG.SOLID);
+addBox(shellGroup, 1.25, 0.46, 0.60, 3.8, 0.30, -8.8, MAT.waterBasin, TAG.WATER);
+
+// ============================================================================
+// 6. RICHLY COMPLETED MULTI-ZONE FURNITURE & PROPS (02_full_greybox + 03_prop_id)
+// Every prop group gets a distinct flat RGB color for 03_prop_id.png!
+// ============================================================================
+
+// Helper: packed bookshelf unit with varied books & 15-20% breathing space
+function buildBookshelf(group, w, h, d, x, baseY, z, rotY = 0) {
+  const g = new THREE.Group();
+  g.position.set(x, baseY, z);
+  g.rotation.y = rotY;
+  addBox(g, w, h, d, 0, h / 2, 0, MAT.walnut, TAG.SOLID);
+  addBox(g, w - 0.16, h - 0.18, d - 0.08, 0, h / 2, 0.04, MAT.walnutDark, TAG.SOLID);
+  const shelves = Math.floor(h / 0.52);
+  const bookMats = [MAT.bookRed, MAT.bookBlue, MAT.bookGreen, MAT.bookOchre, MAT.ceramicCream];
+  for (let s = 0; s < shelves; s++) {
+    const sy = 0.20 + s * 0.50;
+    addBox(g, w - 0.12, 0.06, d, 0, sy, 0.02, MAT.oakBeam, TAG.SOLID);
+    // Varied book clusters leaving 20% empty space
+    for (let bx = -w / 2 + 0.22; bx < w / 2 - 0.25; bx += 0.24) {
+      if (((Math.round(bx * 10) + s * 3) % 5) === 0) continue; // breathing room
+      const bh = 0.26 + (((Math.round(bx * 7) + s) & 3) * 0.04);
+      const bm = bookMats[Math.abs(Math.round(bx * 5) + s * 2) % bookMats.length];
+      addBox(g, 0.18, bh, d * 0.65, bx, sy + 0.03 + bh / 2, 0.05, bm, TAG.SOLID);
+    }
+  }
+  group.add(g);
+}
+
+// Helper: potted plant (exact terracotta/ceramic pot + crisp low layered leaves, NO polyhedron balls!)
+function buildPottedPlant(group, x, baseY, z, scale = 1.0, potMat = MAT.terracotta) {
+  const g = new THREE.Group();
+  g.position.set(x, baseY, z);
+  addCyl(g, 0.28 * scale, 0.20 * scale, 0.42 * scale, 8, 0, 0.21 * scale, 0, potMat, TAG.SOLID);
+  addCyl(g, 0.30 * scale, 0.30 * scale, 0.08 * scale, 8, 0, 0.42 * scale, 0, potMat, TAG.SOLID);
+  addCyl(g, 0.24 * scale, 0.24 * scale, 0.04 * scale, 8, 0, 0.43 * scale, 0, MAT.soil, TAG.SOIL);
+  // Crisp crossed frond/leaf blades (airy silhouette, not a plastic sphere!)
+  for (let i = 0; i < 5; i++) {
+    const ang = (i / 5) * Math.PI * 2 + 0.3;
+    const blade = new THREE.Mesh(
+      new THREE.BoxGeometry(0.18 * scale, 0.45 * scale, 0.05 * scale),
+      i % 2 === 0 ? MAT.foliageMid : MAT.foliageBright
+    );
+    blade.position.set(Math.cos(ang) * 0.16 * scale, 0.64 * scale, Math.sin(ang) * 0.16 * scale);
+    blade.rotation.y = -ang;
+    blade.rotation.z = 0.42;
+    registerMesh(blade, TAG.FOLIAGE);
+    g.add(blade);
+  }
+  group.add(g);
+}
+
+// Helper: wooden chair
+function buildChair(group, x, baseY, z, rotY = 0, cushionMat = MAT.cushionSage) {
+  const g = new THREE.Group();
+  g.position.set(x, baseY, z);
+  g.rotation.y = rotY;
+  addBox(g, 0.56, 0.08, 0.56, 0, 0.46, 0, MAT.oakBeam, TAG.SOLID);
+  addBox(g, 0.48, 0.06, 0.48, 0, 0.52, 0, cushionMat, TAG.SOLID);
+  addBox(g, 0.56, 0.52, 0.08, 0, 0.74, -0.24, MAT.walnut, TAG.SOLID);
+  for (const lx of [-0.22, 0.22]) {
+    for (const lz of [-0.22, 0.22]) {
+      addBox(g, 0.07, 0.46, 0.07, lx, 0.23, lz, MAT.walnutDark, TAG.SOLID);
+    }
+  }
+  group.add(g);
+}
+
+// --- PROP 01: Warm Wood L-Shaped Coffee & Tea Bar (Right Wing) ---
+const pCoffeeBar = createPropGroup('prop_coffee_bar', 'Espresso & Tea Bar Counter', 0xe63946, 'coffee_bar');
+// Main counter run along X = 6.2, Z from -5.6 to +0.8
+addBox(pCoffeeBar, 1.05, 1.02, 6.4, 6.2, 0.51, -2.4, MAT.wainscotSage, TAG.SOLID);
+addBox(pCoffeeBar, 1.22, 0.10, 6.6, 6.2, 1.06, -2.4, MAT.walnut, TAG.SOLID);
+// Return L-counter along Z = -5.6, X from 6.2 to 9.6
+addBox(pCoffeeBar, 3.4, 1.02, 1.05, 8.2, 0.51, -5.1, MAT.wainscotSage, TAG.SOLID);
+addBox(pCoffeeBar, 3.6, 0.10, 1.22, 8.2, 1.06, -5.1, MAT.walnut, TAG.SOLID);
+// Espresso machine (brass & charcoal) + grinder + pastry dome + cups
+addBox(pCoffeeBar, 0.75, 0.58, 0.95, 6.2, 1.38, -3.8, MAT.ironDark, TAG.SOLID);
+addBox(pCoffeeBar, 0.65, 0.14, 0.85, 6.2, 1.70, -3.8, MAT.brass, TAG.SOLID);
+addCyl(pCoffeeBar, 0.28, 0.30, 0.28, 10, 6.2, 1.24, -1.6, MAT.ceramicCream, TAG.SOLID); // pastry dome
+addCyl(pCoffeeBar, 0.12, 0.10, 0.18, 8, 6.2, 1.18, -2.6, MAT.ceramicTeal, TAG.SOLID);  // pour-over kettle
+// Back-bar espresso credenza & open shelving along back wall Z = -8.05 (facing camera!)
+addBox(pCoffeeBar, 3.8, 0.92, 0.65, 8.3, 0.46, -8.05, MAT.walnut, TAG.SOLID);
+addBox(pCoffeeBar, 3.9, 0.08, 0.72, 8.3, 0.95, -8.05, MAT.oakBeam, TAG.SOLID);
+addBox(pCoffeeBar, 0.22, 0.26, 0.22, 7.2, 1.12, -8.05, MAT.ceramicCream, TAG.SOLID);
+addBox(pCoffeeBar, 0.26, 0.30, 0.22, 7.8, 1.14, -8.05, MAT.ceramicTeal, TAG.SOLID);
+addBox(pCoffeeBar, 0.32, 0.22, 0.24, 9.0, 1.10, -8.05, MAT.terracotta, TAG.SOLID);
+
+// --- PROP 02: Bar Stools (varied rotations) ---
+const pBarStools = createPropGroup('prop_bar_stools', 'Coffee Bar Stools', 0xf4a261, 'coffee_bar');
+const stoolZs = [-4.1, -2.7, -1.3, 0.0];
+stoolZs.forEach((sz, idx) => {
+  const g = new THREE.Group();
+  g.position.set(4.85 + (idx % 2) * 0.08, 0, sz);
+  g.rotation.y = (idx - 1.5) * 0.22;
+  addCyl(g, 0.24, 0.22, 0.09, 10, 0, 0.72, 0, MAT.oakBeam, TAG.SOLID);
+  addCyl(g, 0.05, 0.06, 0.70, 8, 0, 0.35, 0, MAT.ironDark, TAG.SOLID);
+  addCyl(g, 0.22, 0.24, 0.05, 10, 0, 0.025, 0, MAT.ironDark, TAG.SOLID);
+  pBarStools.add(g);
+});
+
+// --- PROP 03: Café Bistro Tables & Chairs (Front-Right, varied round + square!) ---
+const pCafeTables = createPropGroup('prop_cafe_tables', 'Cafe Bistro Tables & Chairs', 0x2a9d8f, 'coffee_bar');
+// Round bistro table + 2 angled chairs
+addCyl(pCafeTables, 0.68, 0.68, 0.08, 12, 6.2, 0.76, 4.6, MAT.walnut, TAG.SOLID);
+addCyl(pCafeTables, 0.08, 0.10, 0.74, 8, 6.2, 0.37, 4.6, MAT.ironDark, TAG.SOLID);
+addCyl(pCafeTables, 0.36, 0.38, 0.05, 10, 6.2, 0.025, 4.6, MAT.ironDark, TAG.SOLID);
+addBox(pCafeTables, 0.28, 0.04, 0.22, 6.05, 0.82, 4.5, MAT.bookOchre, TAG.SOLID, { rotY: 0.3 });
+addCyl(pCafeTables, 0.07, 0.06, 0.10, 8, 6.45, 0.84, 4.75, MAT.ceramicCream, TAG.SOLID);
+buildChair(pCafeTables, 5.15, 0, 4.5, Math.PI / 2 + 0.18, MAT.cushionTerra);
+buildChair(pCafeTables, 7.25, 0, 4.7, -Math.PI / 2 - 0.22, MAT.cushionSage);
+
+// Square wooden café table + 2 angled chairs
+addBox(pCafeTables, 1.3, 0.08, 1.1, 8.6, 0.76, 5.8, MAT.oakBeam, TAG.SOLID);
+for (const lx of [-0.52, 0.52]) for (const lz of [-0.42, 0.42]) {
+  addBox(pCafeTables, 0.08, 0.74, 0.08, 8.6 + lx, 0.37, 5.8 + lz, MAT.walnutDark, TAG.SOLID);
+}
+buildChair(pCafeTables, 8.5, 0, 4.75, 0.15, MAT.cushionSage);
+buildChair(pCafeTables, 8.7, 0, 6.85, Math.PI - 0.18, MAT.cushionTerra);
+
+// --- PROP 04: Cozy Living & Reading Lounge Sofa + Coffee Table (Left Wing, Y = 0.28m) ---
+const pLivingSofa = createPropGroup('prop_living_sofa', 'Living Lounge Sofa & Coffee Table', 0x457b9d, 'living_lounge');
+const LY = 0.28;
+// Plush cream sofa facing the hearth/coffee table (along Z = 7.2, X = -6.8)
+addBox(pLivingSofa, 2.8, 0.42, 1.05, -6.8, LY + 0.21, 7.15, MAT.sofaCream, TAG.SOLID);
+addBox(pLivingSofa, 2.8, 0.58, 0.26, -6.8, LY + 0.62, 7.55, MAT.sofaCream, TAG.SOLID); // backrest
+addBox(pLivingSofa, 0.28, 0.56, 1.05, -8.1, LY + 0.42, 7.15, MAT.sofaCream, TAG.SOLID); // left arm
+addBox(pLivingSofa, 0.28, 0.56, 1.05, -5.5, LY + 0.42, 7.15, MAT.sofaCream, TAG.SOLID); // right arm
+addBox(pLivingSofa, 0.46, 0.34, 0.18, -7.5, LY + 0.56, 7.32, MAT.cushionTerra, TAG.SOLID, { rotY: 0.25 });
+addBox(pLivingSofa, 0.46, 0.34, 0.18, -6.0, LY + 0.56, 7.32, MAT.cushionSage, TAG.SOLID, { rotY: -0.20 });
+
+// Angled sage reading armchair (X = -5.0, Z = 4.4)
+const armG = new THREE.Group();
+armG.position.set(-5.0, LY, 4.4);
+armG.rotation.y = -0.65;
+addBox(armG, 1.05, 0.40, 1.00, 0, 0.20, 0, MAT.armchairSage, TAG.SOLID);
+addBox(armG, 1.05, 0.56, 0.24, 0, 0.60, -0.38, MAT.armchairSage, TAG.SOLID);
+addBox(armG, 0.22, 0.52, 0.96, -0.44, 0.40, 0, MAT.armchairSage, TAG.SOLID);
+addBox(armG, 0.22, 0.52, 0.96, 0.44, 0.40, 0, MAT.armchairSage, TAG.SOLID);
+pLivingSofa.add(armG);
+
+// Low walnut coffee table (X = -6.8, Z = 5.3) with book & tea tray
+addBox(pLivingSofa, 1.55, 0.08, 0.95, -6.8, LY + 0.44, 5.3, MAT.walnut, TAG.SOLID);
+for (const lx of [-0.64, 0.64]) for (const lz of [-0.36, 0.36]) {
+  addBox(pLivingSofa, 0.08, 0.42, 0.08, -6.8 + lx, LY + 0.21, 5.3 + lz, MAT.walnutDark, TAG.SOLID);
+}
+addBox(pLivingSofa, 0.45, 0.04, 0.32, -7.05, LY + 0.50, 5.25, MAT.ceramicCream, TAG.SOLID, { rotY: 0.12 });
+addBox(pLivingSofa, 0.30, 0.05, 0.22, -6.45, LY + 0.50, 5.40, MAT.bookRed, TAG.SOLID, { rotY: -0.25 });
+
+// Warm floor lamp beside sofa
+addCyl(pLivingSofa, 0.22, 0.25, 0.06, 10, -8.8, LY + 0.03, 7.2, MAT.brass, TAG.SOLID);
+addCyl(pLivingSofa, 0.035, 0.035, 1.65, 8, -8.8, LY + 0.85, 7.2, MAT.brass, TAG.SOLID);
+addCyl(pLivingSofa, 0.20, 0.34, 0.36, 10, -8.8, LY + 1.65, 7.2, MAT.lampGlow, TAG.SOLID);
+
+// --- PROP 05: Lounge Wall Bookshelves (Back-Left Wall, flanking fireplace) ---
+const pLoungeShelves = createPropGroup('prop_lounge_bookshelves', 'Living Lounge Bookshelves', 0x9b5de5, 'living_lounge');
+buildBookshelf(pLoungeShelves, 2.2, 2.6, 0.52, -10.05, LY, 2.9, Math.PI / 2);
+buildBookshelf(pLoungeShelves, 1.6, 2.6, 0.52, -10.05, LY, 7.5, Math.PI / 2);
+
+// --- PROP 06: Mezzanine Loft Goals Desk & Bookshelves (Upper Level, Y = 2.0m) ---
+const pMezzDesk = createPropGroup('prop_mezz_desk', 'Mezzanine Study & Goals Desk', 0x00bbf9, 'mezzanine_loft');
+// Study/Goals desk facing the conservatory view (X = -5.6, Z = -5.4)
+addBox(pMezzDesk, 2.2, 0.09, 1.05, -5.6, MEZZ_Y + 0.76, -5.4, MAT.oakBeam, TAG.SOLID);
+addBox(pMezzDesk, 0.55, 0.72, 0.92, -6.4, MEZZ_Y + 0.36, -5.4, MAT.walnut, TAG.SOLID);
+addBox(pMezzDesk, 0.55, 0.72, 0.92, -4.8, MEZZ_Y + 0.36, -5.4, MAT.walnut, TAG.SOLID);
+// Desk lamp + stacked journals + laptop/notebook silhouette
+addBox(pMezzDesk, 0.42, 0.05, 0.32, -5.5, MEZZ_Y + 0.83, -5.35, MAT.ceramicCream, TAG.SOLID);
+addCyl(pMezzDesk, 0.14, 0.16, 0.05, 8, -6.35, MEZZ_Y + 0.83, -5.65, MAT.brass, TAG.SOLID);
+addCyl(pMezzDesk, 0.03, 0.03, 0.38, 6, -6.35, MEZZ_Y + 1.02, -5.65, MAT.brass, TAG.SOLID);
+addCyl(pMezzDesk, 0.12, 0.20, 0.18, 8, -6.35, MEZZ_Y + 1.24, -5.55, MAT.lampGlow, TAG.SOLID);
+buildChair(pMezzDesk, -5.6, MEZZ_Y, -4.45, Math.PI + 0.15, MAT.cushionTerra);
+
+// Upstairs reading armchair & side table (X = -8.4, Z = -2.6)
+buildChair(pMezzDesk, -8.4, MEZZ_Y, -2.5, 0.55, MAT.cushionSage);
+addCyl(pMezzDesk, 0.38, 0.38, 0.06, 10, -7.45, MEZZ_Y + 0.52, -2.6, MAT.walnut, TAG.SOLID);
+addCyl(pMezzDesk, 0.06, 0.08, 0.50, 8, -7.45, MEZZ_Y + 0.25, -2.6, MAT.walnutDark, TAG.SOLID);
+
+// Mezzanine tall wall bookshelves along X = -10.05
+const pMezzShelves = createPropGroup('prop_mezz_bookshelves', 'Mezzanine Wall Bookshelves', 0x00f5d4, 'mezzanine_loft');
+buildBookshelf(pMezzShelves, 2.4, 2.4, 0.50, -10.05, MEZZ_Y, -6.6, Math.PI / 2);
+buildBookshelf(pMezzShelves, 2.4, 2.4, 0.50, -10.05, MEZZ_Y, -3.6, Math.PI / 2);
+
+// --- PROP 07: Conservatory Window Planter Boxes & Potted Plants (Lush Green!) ---
+const pBotanical = createPropGroup('prop_botanical_plants', 'Botanical Planters & Potted Plants', 0x8ac926, 'botanical_gallery');
+// Long wooden planter box under conservatory bay window
+addBox(pBotanical, 4.4, 0.58, 0.72, 1.1, 0.29, -9.6, MAT.oakBeam, TAG.SOLID);
+addBox(pBotanical, 4.1, 0.52, 0.52, 1.1, 0.34, -9.6, MAT.soil, TAG.SOIL);
+// Varied potted monsteras, ferns & palms across every zone!
+buildPottedPlant(pBotanical, -1.0, 0, -9.3, 1.25, MAT.terracotta);
+buildPottedPlant(pBotanical, 0.3, 0.55, -9.6, 0.95, MAT.ceramicCream);
+buildPottedPlant(pBotanical, 2.0, 0.55, -9.6, 1.10, MAT.ceramicTeal);
+buildPottedPlant(pBotanical, 5.1, 0, -8.8, 1.35, MAT.terracotta);
+buildPottedPlant(pBotanical, 9.6, 0, -7.4, 1.20, MAT.ceramicCream);
+buildPottedPlant(pBotanical, 9.6, 0, 2.6, 1.15, MAT.terracotta);
+buildPottedPlant(pBotanical, -3.6, 0, 7.6, 1.10, MAT.ceramicTeal);
+buildPottedPlant(pBotanical, -9.4, LY, 1.2, 1.15, MAT.terracotta);
+buildPottedPlant(pBotanical, -3.6, MEZZ_Y, -7.6, 1.05, MAT.ceramicCream);
+buildPottedPlant(pBotanical, -9.4, MEZZ_Y, -1.3, 1.00, MAT.terracotta);
+// Exterior entrance flanking planters
+buildPottedPlant(pBotanical, -1.3, -0.15, 9.3, 1.15, MAT.terracotta);
+buildPottedPlant(pBotanical, 2.9, -0.15, 9.3, 1.15, MAT.terracotta);
+
+// Lush trailing greenery drapes along the mezzanine balustrade & conservatory planters
+for (const vz of [-6.8, -4.6, -2.2]) {
+  addBox(pBotanical, 0.28, 0.55, 0.45, -2.95, MEZZ_Y + 0.58, vz, MAT.foliageMid, TAG.FOLIAGE);
+  addBox(pBotanical, 0.22, 0.42, 0.32, -2.92, MEZZ_Y + 0.20, vz + 0.12, MAT.foliageBright, TAG.FOLIAGE);
+}
+for (const vx of [-8.8, -7.2]) {
+  addBox(pBotanical, 0.48, 0.52, 0.26, vx, MEZZ_Y + 0.56, -0.38, MAT.foliageMid, TAG.FOLIAGE);
+  addBox(pBotanical, 0.34, 0.38, 0.20, vx + 0.1, MEZZ_Y + 0.20, -0.36, MAT.foliageBright, TAG.FOLIAGE);
+}
+
+// --- PROP 08: Under-Mezzanine Cozy Storage & Vinyl/Music Corner (Ground, X in [-9.8, -6.4], Z in [-7.6, -2.0]) ---
+const pMusicNook = createPropGroup('prop_music_nook', 'Under-Mezzanine Vinyl & Tea Credenza', 0xff595e, 'central_atrium');
+addBox(pMusicNook, 2.4, 0.82, 0.65, -8.0, 0.41, -7.6, MAT.walnut, TAG.SOLID);
+addBox(pMusicNook, 0.55, 0.14, 0.46, -8.4, 0.89, -7.6, MAT.ironDark, TAG.SOLID); // vinyl turntable
+addBox(pMusicNook, 0.42, 0.36, 0.36, -7.4, 1.00, -7.6, MAT.oakBeam, TAG.SOLID);  // vintage speaker
+
+// ============================================================================
+// 7. 1:1 57px CHARACTER SCALE CHECK SILHOUETTES (1.78m tall = 57px @ 32px/m)
+// ============================================================================
+const scalePositions = [
+  { id: 'Entrance Doorway', x: 0.8, y: 0.0, z: 7.4 },
+  { id: 'Central Atrium',   x: 0.8, y: 0.0, z: 1.8 },
+  { id: 'Espresso Bar',     x: 4.5, y: 0.0, z: -2.2 },
+  { id: 'Living Lounge',    x: -5.8, y: 0.28, z: 5.8 },
+  { id: 'Stair Mid-Step',   x: -4.8, y: 1.0, z: 0.9 },
+  { id: 'Mezzanine Loft',   x: -5.6, y: 2.0, z: -2.8 },
+];
+const scaleMatBody = new THREE.MeshLambertMaterial({ color: 0xff4d6d });
+const scaleMatHead = new THREE.MeshLambertMaterial({ color: 0xffe0b5 });
+for (const sp of scalePositions) {
+  const g = new THREE.Group();
+  g.position.set(sp.x, sp.y, sp.z);
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.24, 1.32, 10), scaleMatBody);
+  torso.position.y = 0.66;
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.23, 10, 10), scaleMatHead);
+  head.position.y = 1.55; // total height = 1.78m
+  g.add(torso, head);
+  scaleCheckGroup.add(g);
+}
+
+// ============================================================================
+// PROJECTION & 6 SANITY GATES
+// ============================================================================
+function projectWorldRaw(x, y, z) {
+  const v = new THREE.Vector3(x, y, z).project(camera);
+  return { u: (v.x * 0.5 + 0.5) * LOGICAL_W, v: (-v.y * 0.5 + 0.5) * LOGICAL_H };
+}
+function projectWorld(x, y, z) {
+  const p = projectWorldRaw(x, y, z);
+  return { u: Number(p.u.toFixed(2)), v: Number(p.v.toFixed(2)) };
+}
+
+const p0 = projectWorldRaw(0, 0, 0);
+const px = projectWorldRaw(1, 0, 0);
+const pz = projectWorldRaw(0, 0, 1);
+const py = projectWorldRaw(0, 1, 0);
+const xRatio = Math.abs(px.u - p0.u) / Math.max(1e-6, Math.abs(px.v - p0.v));
+const zRatio = Math.abs(pz.u - p0.u) / Math.max(1e-6, Math.abs(pz.v - p0.v));
+const axisErrPx = Math.max(
+  Math.abs(Math.abs(px.u - p0.u) - 2 * Math.abs(px.v - p0.v)),
+  Math.abs(Math.abs(pz.u - p0.u) - 2 * Math.abs(pz.v - p0.v))
+);
+const kzPxPerM = Math.abs(p0.v - py.v);
+
+const sanityGates = {
+  iso_2to1_ratio_x: Number(xRatio.toFixed(6)),
+  iso_2to1_ratio_z: Number(zRatio.toFixed(6)),
+  ortho_axis_error_px: Number(axisErrPx.toFixed(6)),
+  kz_px_per_m: Number(kzPxPerM.toFixed(6)),
+  logical_size: [LOGICAL_W, LOGICAL_H],
+  ortho_px_per_m: ORTHO_PX_PER_M,
+  char_height_px: Number((1.78 * ORTHO_PX_PER_M).toFixed(1)),
+  pass: axisErrPx < 0.001,
+};
+
+// ============================================================================
+// CUSTOM GLSL WORLD-Y + SURFACE-TAG DATA PASS (for exact 05_depth16 & 05_walk_nav!)
+// Encodes:
+//   R, G = 16-bit world Y in [-1.0m, +7.0m] -> normalized (Y + 1.0) / 8.0 * 65535
+//   B    = surface tag (0..255)
+//   A    = 255 if normal.y > 0.85 (flat upward surface) else 128
+// ============================================================================
+function makeDataMaterial(tag) {
+  return new THREE.ShaderMaterial({
+    uniforms: { uTag: { value: tag / 255.0 } },
+    vertexShader: `
+      varying float vWorldY;
+      varying float vNormY;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldY = wp.y;
+        vNormY = normalize(mat3(modelMatrix) * normal).y;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTag;
+      varying float vWorldY;
+      varying float vNormY;
+      void main() {
+        float normY = clamp((vWorldY + 1.0) / 8.0, 0.0, 1.0);
+        float q = floor(normY * 65535.0 + 0.5);
+        float hi = floor(q / 256.0) / 255.0;
+        float lo = mod(q, 256.0) / 255.0;
+        float flatFlag = vNormY > 0.85 ? 1.0 : 0.5;
+        gl_FragColor = vec4(hi, lo, uTag, flatFlag);
+      }
+    `,
+  });
+}
+
+const dataMatCache = new Map();
+function getDataMat(tag) {
+  if (!dataMatCache.has(tag)) dataMatCache.set(tag, makeDataMaterial(tag));
+  return dataMatCache.get(tag);
+}
+
+// ============================================================================
+// RAYCASTER WALKABILITY & ELEVATION GRID EXPORT (0.5m resolution = 44 x 36)
+// ============================================================================
+function buildWalkabilityAndElevation() {
+  // Ensure scene is in full greybox state for raycasting
+  shellGroup.visible = true;
+  topOverlayGroup.visible = true;
+  propsGroup.visible = true;
+  scaleCheckGroup.visible = false;
+  scene.updateMatrixWorld(true);
+
+  const raycaster = new THREE.Raycaster();
+  const down = new THREE.Vector3(0, -1, 0);
+  // Collect all meshes EXCEPT overhead beams/pendants/railings above head height
+  const solidTargets = allTaggedMeshes.filter(m => {
+    if (m.userData.tag === TAG.OVERHEAD) {
+      // Keep low front cutaway walls & mezzanine railings as blockers if near floor,
+      // skip high overhead beams (y > 2.8)
+      const box = new THREE.Box3().setFromObject(m);
+      return box.min.y < 2.6;
+    }
+    return true;
+  });
+
+  const stepM = 0.5;
+  const xMin = -11.0, xMax = 11.0; // 44 cols
+  const zMin = -9.0,  zMax = 9.0;  // 36 rows
+  const cols = Math.round((xMax - xMin) / stepM);
+  const rows = Math.round((zMax - zMin) / stepM);
+
+  const walkableGrid = [];
+  const elevationGrid = [];
+  const surfaceGrid = [];
+  let walkableCount = 0;
+
+  for (let r = 0; r < rows; r++) {
+    const wRow = [];
+    const eRow = [];
+    const sRow = [];
+    const wz = zMin + (r + 0.5) * stepM;
+    for (let c = 0; c < cols; c++) {
+      const wx = xMin + (c + 0.5) * stepM;
+      raycaster.set(new THREE.Vector3(wx, 10.0, wz), down);
+      const hits = raycaster.intersectObjects(solidTargets, false);
+      if (hits.length === 0) {
+        wRow.push(0);
+        eRow.push(null);
+        sRow.push(0);
+        continue;
+      }
+      const top = hits[0];
+      const ud = top.object.userData;
+      const isFlat = top.face ? top.face.normal.clone().transformDirection(top.object.matrixWorld).y > 0.85 : true;
+      if (ud.walkable && isFlat) {
+        wRow.push(1);
+        eRow.push(Number(top.point.y.toFixed(3)));
+        sRow.push(ud.surfaceKind || 40);
+        walkableCount++;
+      } else {
+        wRow.push(0);
+        eRow.push(Number(top.point.y.toFixed(3)));
+        sRow.push(0);
+      }
+    }
+    walkableGrid.push(wRow);
+    elevationGrid.push(eRow);
+    surfaceGrid.push(sRow);
+  }
+
+  return {
+    resolution_m: stepM,
+    cols,
+    rows,
+    origin_world: [xMin, zMin],
+    bounds_world: { xMin, xMax, zMin, zMax },
+    walkable_tile_count: walkableCount,
+    total_tile_count: cols * rows,
+    walkable_ratio: Number((walkableCount / (cols * rows)).toFixed(4)),
+    surface_legend: { 0: 'blocked', 40: 'wood', 120: 'stairs', 200: 'stone_or_tile' },
+    walkable: walkableGrid,
+    elevation_m: elevationGrid,
+    surface_kind: surfaceGrid,
+  };
+}
+
+// ============================================================================
+// INTERACTIVE STATION ANCHORS (Phase 2/3 Digital-Twin Life Modules)
+// ============================================================================
+const stations = [
+  { id: 'espresso_bar',         label: 'Espresso & Tea Bar (Daily Check-in)',     zone: 'coffee_bar',        world: [4.7, 0.0, -2.4] },
+  { id: 'living_nook',          label: 'Cozy Living Lounge (Journal & Feelings)', zone: 'living_lounge',     world: [-6.6, 0.28, 6.2] },
+  { id: 'goals_desk',           label: 'Mezzanine Study Desk (Goals & Quests)',   zone: 'mezzanine_loft',    world: [-5.6, 2.0, -3.9] },
+  { id: 'botanical_pet_corner', label: 'Botanical Planter Bench (Pets & Plants)', zone: 'botanical_gallery', world: [0.8, 0.0, -0.1] },
+  { id: 'reading_bookshelf',    label: 'Lounge Bookshelf (Memories & Archive)',   zone: 'living_lounge',     world: [-9.2, 0.28, 3.2] },
+  { id: 'world_portal',         label: 'Garden Entrance Arch (Future Hubs)',      zone: 'central_atrium',    world: [0.8, 0.0, 8.2] },
+].map(s => ({ ...s, screen: projectWorld(...s.world) }));
+
+const seats = [
+  { id: 'bar_stool_1',    world: [5.15, 0.0, -4.2], facing: 'E' },
+  { id: 'bar_stool_2',    world: [5.23, 0.0, -2.9], facing: 'E' },
+  { id: 'bar_stool_3',    world: [5.15, 0.0, -1.6], facing: 'E' },
+  { id: 'bistro_chair_1', world: [5.15, 0.0, 4.5],  facing: 'E' },
+  { id: 'bistro_chair_2', world: [7.25, 0.0, 4.7],  facing: 'W' },
+  { id: 'living_sofa_l',  world: [-7.4, 0.28, 7.1], facing: 'N' },
+  { id: 'living_sofa_r',  world: [-6.1, 0.28, 7.1], facing: 'N' },
+  { id: 'living_chair',   world: [-5.0, 0.28, 4.4], facing: 'SW' },
+  { id: 'mezz_desk_seat', world: [-5.6, 2.0, -4.45], facing: 'N' },
+  { id: 'mezz_armchair',  world: [-8.4, 2.0, -2.5], facing: 'SE' },
+  { id: 'planter_bench',  world: [0.8, 0.0, -0.8],  facing: 'S' },
+].map(s => ({ ...s, screen: projectWorld(...s.world) }));
+
+// ============================================================================
+// PASS RENDERING API (driven by headless Chrome capture script)
+// ============================================================================
+function restoreMaterials() {
+  for (const m of allTaggedMeshes) {
+    m.material = m.userData.origMat;
+  }
+}
+
+function renderPass(passName) {
+  restoreMaterials();
+  renderer.shadowMap.enabled = true;
+  scene.background = BG_COLOR;
+  shellGroup.visible = true;
+  topOverlayGroup.visible = true;
+  propsGroup.visible = true;
+  scaleCheckGroup.visible = false;
+
+  if (passName === '01_clean_plate') {
+    propsGroup.visible = false;
+  } else if (passName === '02_full_greybox') {
+    // all visible!
+  } else if (passName === '03_prop_id') {
+    renderer.shadowMap.enabled = false;
+    scene.background = new THREE.Color(0x000000);
+    shellGroup.visible = false;
+    topOverlayGroup.visible = false;
+    propsGroup.visible = true;
+    for (const pg of propGroups) {
+      const flatMat = new THREE.MeshBasicMaterial({ color: pg.userData.rgbHex });
+      pg.traverse(obj => {
+        if (obj.isMesh) obj.material = flatMat;
+      });
+    }
+  } else if (passName === '04_top_overlay_rails') {
+    scene.background = null; // transparent RGBA!
+    renderer.setClearColor(0x000000, 0);
+    shellGroup.visible = false;
+    propsGroup.visible = false;
+    topOverlayGroup.visible = true;
+  } else if (passName === '06_scale_check') {
+    scaleCheckGroup.visible = true;
+  } else if (passName === 'raw_data_pass') {
+    renderer.shadowMap.enabled = false;
+    scene.background = new THREE.Color(0x000000);
+    renderer.setClearColor(0x000000, 1);
+    for (const m of allTaggedMeshes) {
+      m.material = getDataMat(m.userData.tag);
+    }
+  }
+
+  renderer.render(scene, camera);
+  return renderer.domElement.toDataURL('image/png');
+}
+
+window.__GREYBOX_API__ = {
+  renderPass,
+  projectWorld,
+  sanityGates,
+  getSceneMeta: () => ({
+    hub_id: 'sunlit_conservatory_coffee_loft',
+    hub_name: 'Sunlit Conservatory & Coffee Loft',
+    pipeline: 'nb3-pixel-scene-craft',
+    logical_width: LOGICAL_W,
+    logical_height: LOGICAL_H,
+    ortho_px_per_m: ORTHO_PX_PER_M,
+    kz_px_per_m: Number(kzPxPerM.toFixed(6)),
+    camera: {
+      type: 'ortho_2to1_dimetric',
+      azimuth_deg: 45,
+      elevation_deg: 30.0,
+      target: [TARGET.x, TARGET.y, TARGET.z],
+      distance_m: CAM_DIST,
+    },
+    floors_m: [-0.15, 0.0, 0.28, 2.0],
+    mezzanine: {
+      elevation_m: MEZZ_Y,
+      elevation_px: Number((MEZZ_Y * kzPxPerM).toFixed(2)),
+      stair_steps: STAIR_STEPS,
+      stair_width_m: STAIR_W,
+      stair_width_px: Number((STAIR_W * ORTHO_PX_PER_M).toFixed(1)),
+      bounds_world: { xMin: -10.3, xMax: -3.1, zMin: -8.3, zMax: -0.5 },
+    },
+    zones: [
+      { id: 'botanical_gallery', name: 'Sunlit Botanical Window Gallery', wing: 'back-right' },
+      { id: 'coffee_bar',        name: 'Warm Wood Coffee & Tea Bar',      wing: 'right' },
+      { id: 'living_lounge',     name: 'Cozy Living & Reading Lounge',    wing: 'left' },
+      { id: 'mezzanine_loft',    name: 'Upper Wooden Mezzanine Loft',     wing: 'back-left elevated' },
+      { id: 'central_atrium',    name: 'Spacious Central Honey-Oak Atrium', wing: 'center' },
+    ],
+    sanity_gates: sanityGates,
+    stations,
+    seats,
+    props: propGroups.map(pg => ({
+      id: pg.userData.propId,
+      name: pg.userData.name,
+      zone: pg.userData.zone,
+      rgb_hex: '#' + pg.userData.rgbHex.toString(16).padStart(6, '0'),
+    })),
+  }),
+  buildWalkabilityAndElevation,
+};
+
+// Initial render
+renderPass('02_full_greybox');
+window.__GREYBOX_READY__ = true;
+</script>
+</body>
+</html>

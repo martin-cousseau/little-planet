@@ -34,3 +34,6 @@ __pycache__/
 # OS
 .DS_Store
 Thumbs.db
+
+# Sunlit hub greybox passes (large PNGs stay local; WebPs in public/assets are tracked)
+tools/art-pipeline/sunlit-hub-greybox/*.png

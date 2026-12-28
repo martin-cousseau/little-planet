@@ -6,10 +6,12 @@ export { ISO_VERTICAL_SPEED_MULTIPLIER } from './isoMath';
 export const PLAYER_WALK_SPEED_PX_PER_SEC = 96;
 export const PLAYER_WALK_SPEED_TILES_PER_SEC = 3;
 export const WALK_ANIM_FPS = 10.5;
+export const STRIDE_LIFT_PX = 2;
 export const BREATH_CYCLE_SEC = 3.4;
 export const BLINK_INTERVAL_SEC = 4.3;
 export const BLINK_DURATION_SEC = 0.13;
-export const MAX_STEP_HEIGHT = 0.5;
+// Above the 0.28 m lounge platform and its 0.14 m entrance steps (0.686 elevation steps).
+export const MAX_STEP_HEIGHT = 0.75;
 
 export interface WalkGrid {
   width: number;
@@ -226,6 +228,8 @@ export function sampleLivingMotion(timeSec: number, phaseOffset: number, isMovin
   const blinkTime = ((t % BLINK_INTERVAL_SEC) + BLINK_INTERVAL_SEC) % BLINK_INTERVAL_SEC;
   return {
     walkFrameIndex: isMoving ? ((Math.floor(t * WALK_ANIM_FPS) % 4) + 4) % 4 : 0,
+    /** One smooth rise and fall of the body for every four walk frames. */
+    strideLiftPx: isMoving ? STRIDE_LIFT_PX * Math.abs(Math.sin(t * WALK_ANIM_FPS * Math.PI / 4)) : 0,
     breathOffsetPx: Math.round(Math.sin(t * Math.PI * 2 / BREATH_CYCLE_SEC)),
     isBlinking: blinkTime >= BLINK_INTERVAL_SEC - BLINK_DURATION_SEC,
   };

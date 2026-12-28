@@ -25,8 +25,6 @@ import { useCoupleRealtime } from './useCoupleRealtime';
 const MAX_STEP_SECONDS = 0.1;
 const EMOTE_POSE_MS = 1600;
 const NOTICE_MS = 5000;
-/** From the top of the 64 px sprite cell down to the hair. */
-const HEAD_GAP_PX = 6;
 
 /** The player as simulated on every frame. The store gets a copy at 12 Hz. */
 interface LocalMotion {
@@ -143,11 +141,10 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
 
     function placeBubbles(list: SpeechAnchor[]) {
       const next: Anchors = {};
-      const gap = HEAD_GAP_PX * renderer.camera.zoom;
       for (const anchor of list) {
         next[anchor.isLocal ? 'local' : 'partner'] = {
           x: Math.round(anchor.screenX),
-          y: Math.round(anchor.screenY + gap),
+          y: Math.round(anchor.screenY),
         };
       }
       const old = anchors.getState();
@@ -254,8 +251,8 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
     const local = localRef.current;
     if (!local) return;
     const { x, y } = useWorldStore.getState().partner;
-    // Stop one tile short instead of standing inside them.
-    controller.setPath(findPath(world.grid, local.position, { x, y }).slice(0, -1));
+    // Stop two tiles short. Any closer, one avatar would cover the other.
+    controller.setPath(findPath(world.grid, local.position, { x, y }).slice(0, -2));
   }, [controller, world]);
 
   const handleEmote = useCallback(
@@ -272,7 +269,7 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
   );
 
   return (
-    <main className="fixed inset-0 overflow-hidden bg-[radial-gradient(circle_at_50%_40%,#5a4335_0%,#33261f_55%,#1d1613_100%)]">
+    <main className="fixed inset-0 overflow-hidden bg-[#201815]">
       <div ref={wrapperRef} className="absolute inset-0 touch-none">
         <canvas
           ref={canvasRef}

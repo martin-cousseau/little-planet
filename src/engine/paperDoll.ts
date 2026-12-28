@@ -31,13 +31,50 @@ export const loadImage: ImageLoader = (url) => new Promise((resolve, reject) => 
   image.src = url;
 });
 
-function createCanvas(width: number, height: number): Sheet | null {
+export function createCanvas(width: number, height: number): Sheet | null {
   if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(width, height);
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
   return canvas;
+}
+
+/** The painted avatars. A sheet holds one standing frame per diagonal view, feet at SPRITE_FOOT. */
+export const STUDENT_SHEET_URL = '/assets/characters/student_4dir.png';
+export const PARTNER_SHEET_URL = '/assets/characters/partner_4dir.png';
+export const SPRITE_WIDTH = 64;
+export const SPRITE_HEIGHT = 80;
+export const SPRITE_FOOT = { x: 32, y: 74 };
+/** World pixels per sprite pixel. The 64 px body stands about 93 px tall in the atrium. */
+export const AVATAR_SCALE = 1.45;
+/** First sprite row below the sweater. */
+const HEM_ROW = 54;
+const VIEWS = ['SE', 'SW', 'NE', 'NW'] as const;
+export type AvatarView = typeof VIEWS[number];
+
+/**
+ * The painted view for a direction. Straight up, down and sideways lie between
+ * two views, so whatever they leave open stays as it was. That also keeps a
+ * thumb resting near a boundary from flipping the avatar back and forth.
+ */
+export function avatarView(facing: Direction8, previous: AvatarView = 'SE'): AvatarView {
+  const depth = facing.includes('N') ? 'N' : facing.includes('S') ? 'S' : previous[0];
+  const side = facing.includes('E') ? 'E' : facing.includes('W') ? 'W' : previous[1];
+  return `${depth}${side}` as AvatarView;
+}
+
+/** Draws a frame with its feet at x, y. `breath` moves the upper body while the shoes stay planted. */
+export function drawAvatar(
+  ctx: PixelContext, sheet: SpriteImage, view: AvatarView, x: number, y: number, breath = 0,
+) {
+  const rows = (from: number, to: number, dy: number) => ctx.drawImage(
+    sheet, VIEWS.indexOf(view) * SPRITE_WIDTH, from, SPRITE_WIDTH, to - from,
+    x - SPRITE_FOOT.x * AVATAR_SCALE, y + (from - SPRITE_FOOT.y) * AVATAR_SCALE + dy,
+    SPRITE_WIDTH * AVATAR_SCALE, (to - from) * AVATAR_SCALE);
+  rows(HEM_ROW, SPRITE_HEIGHT, 0);
+  // Two spare rows, so that breathing in opens no gap at the hem.
+  rows(0, HEM_ROW + 2, breath);
 }
 
 const layers = ['body', 'pants', 'shoes', 'top', 'hair', 'hat'] as const;
