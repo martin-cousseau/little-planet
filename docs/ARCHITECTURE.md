@@ -3,7 +3,7 @@
 ## 1. Visual & Spatial Grammar
 
 - **Projection:** 2:1 orthographic isometric (`32 logical px = 1 meter`, tile width `32 px`, tile height `16 px`, elevation step `16 px`).
-- **Integer Zoom:** Canvas renders strictly at integer display multipliers (`2×`, `3×`, `4×`) with `imageSmoothingEnabled = false` to guarantee crisp, zero-mixel pixel art on Retina / iOS displays.
+- **Integer Zoom:** Canvas renders at `1×` through `4×` with integer backing-store DPR and `imageSmoothingEnabled = false`.
 - **UI Contrast ("Quiet Gallery Chrome"):** Floating HUD pills use translucent warm espresso glass (`rgba(29, 22, 19, 0.78)` + backdrop blur), while life-module sheets use warm linen (`#FBF8F3`) and night espresso (`#1B1513`) with clean sans-serif (`Plus Jakarta Sans`) and tabular monospace (`JetBrains Mono`) typography.
 
 ## 2. Custom Canvas2D Isometric Engine (`src/engine/`)
@@ -11,9 +11,23 @@
 Instead of a heavy WebGL/3D dependency, Little Planet v2 uses a lean pure-TypeScript HTML5 Canvas2D renderer:
 
 1. **`isoMath.ts`** — Exact `worldToScreen(x, y, z)` and inverse `screenToWorld(sx, sy, z)` with integer camera zoom.
-2. **`depthSort.ts`** *(Phase 1)* — Deterministic 3D AABB topological depth sorter supporting multi-tile furniture, stacked props (e.g., mugs on tables), and multi-level mezzanines.
-3. **`walkGrid.ts` & `pathfinder.ts`** *(Phase 1)* — Walkability grid, stair Z-slope interpolation, stackable surface heights, and 8-direction A* pathfinding without corner cutting.
-4. **`renderer.ts` & `paperDollCache.ts`** *(Phase 1)* — 4-pass Canvas2D renderer supporting both curated `shell_hybrid` worlds (Clean Plate + Top-Overlay occlusion) and fully customizable `modular_grid` worlds, plus an offscreen 56-cell paper-doll compositor.
+2. **`depthSort.ts`** — Deterministic 3D AABB topological depth sorter for multi-tile furniture, stacked props and mezzanines.
+3. **`pathfinding.ts`** — Walk grid, stair interpolation, stackable surface heights, 8-direction A*, sliding and motion sampling.
+4. **`renderer.ts` and `paperDoll.ts`** — Four Canvas2D passes for curated `shell_hybrid` and customizable `modular_grid` worlds, plus a 56-cell paper-doll compositor.
+
+### Integrating movement and the HUD
+
+- Create one `IsoRenderer(canvas, scene, { gestureTarget, onSpeechAnchors })` per mounted canvas. Use a positioned wrapper as the gesture target, with the canvas and `TouchStickOverlay` filling it. Keep interactive HUD controls above the overlay. Call `resize` with the wrapper's CSS size on layout changes and `destroy` on unmount.
+- Build the walk grid from the scene's dimensions, row-major heightmap, furniture and stairs. Rebuild on collision changes and cancel stale paths. Replace the heightmap and stair arrays when editing the floor so the renderer refreshes its cached slabs.
+- Give the overlay a stable `UnifiedMovementController`. In its `onTap(x, y)`, call `renderer.pickTile({ x, y })`. For a valid goal, call `controller.setPath(findPath(grid, local.position, goal, { allowNearestReachable: true }))`. Keyboard and stick movement cancel the route automatically.
+- In the simulation tick, apply the position, velocity and facing from `controller.step(local.position, dtSeconds, grid, local.facing)` to the local player. Set the walk action while moving. Pass updated snapshots to `renderer.setScene`. Use `renderer.start()` for automatic rendering or call `renderFrame(nowMs)` from the simulation loop.
+- Speech anchors and taps use canvas-local CSS pixels. Speech and emote expiry use Unix milliseconds. Animation phase offsets use seconds. Send world positions and velocities to peers so each client can project them with its own camera.
+
+### Art conventions
+
+The renderer centers both shell images on the projected grid center at ground level. Furniture sprites anchor at the bottom center of their projected box. Set `layer` to `floor_decal` for rugs and `overlay` for foreground props. An omitted layer defaults to the world pass.
+
+Pending the pilot PNGs, `sheetCell` maps columns to S, SE, E, NE, N, NW, W, SW for idle and four walk rows. The last two rows hold front and back actions. Outfit PNGs share the same 512 × 448 registration. The procedural renderer uses slot colors and palette overrides while sheets load or when assets are unavailable.
 
 ## 3. Infinite Hubs & Portals
 

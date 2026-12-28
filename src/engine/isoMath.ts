@@ -1,9 +1,11 @@
+import type { AABB3D, Direction8, Footprint, ScreenBounds } from './types';
+
 /**
  * Little Planet v2 — 2:1 Isometric Projection Math
  * Aligned with the studio_64 / nb3-pixel-craft spatial ruler:
  * - 32 logical px = 1 meter (1 tile width = 32px, 1 tile height = 16px)
  * - 45° azimuth, 30° orthographic elevation
- * - Integer display zoom levels (2x, 3x, 4x) for zero-mixel rendering
+ * - Integer display zoom levels (1x, 2x, 3x, 4x) for zero-mixel rendering
  */
 
 export const TILE_WIDTH = 32;
@@ -34,7 +36,7 @@ export interface CameraState {
  */
 export function clampIntegerZoom(value: number): IntegerZoom {
   const rounded = Math.round(value);
-  if (rounded <= 1) return 1;
+  if (Number.isNaN(rounded) || rounded <= 1) return 1;
   if (rounded >= 4) return 4;
   return rounded as IntegerZoom;
 }
@@ -67,4 +69,84 @@ export function screenToWorld(screen: ScreenPoint, camera: CameraState, z = 0): 
   const y = (logicalY / halfH - logicalX / halfW) / 2;
 
   return { x, y, z };
+}
+
+export const isoToScreen = worldToScreen;
+export const screenToIso = screenToWorld;
+
+export function tileToWorldCenter(tx: number, ty: number, z = 0): WorldPoint {
+  return { x: tx + 0.5, y: ty + 0.5, z };
+}
+
+export function worldToTile(point: Pick<WorldPoint, 'x' | 'y'>): ScreenPoint {
+  return { x: Math.floor(point.x), y: Math.floor(point.y) };
+}
+
+export function footprintToAABB(
+  x: number, y: number, z: number, footprint: Footprint, rotation: 0 | 90 | 180 | 270 = 0,
+): AABB3D {
+  const swap = rotation === 90 || rotation === 270;
+  return {
+    xMin: x, xMax: x + (swap ? footprint.depth : footprint.width),
+    yMin: y, yMax: y + (swap ? footprint.width : footprint.depth),
+    zMin: z, zMax: z + footprint.height,
+  };
+}
+
+export function projectAABBToScreenBounds(box: AABB3D, camera: CameraState): ScreenBounds {
+  const { xMin, xMax, yMin, yMax, zMin, zMax } = box;
+  const { originX, originY, zoom } = camera;
+  return {
+    left: originX + (xMin - yMax) * TILE_WIDTH / 2 * zoom,
+    right: originX + (xMax - yMin) * TILE_WIDTH / 2 * zoom,
+    top: originY + ((xMin + yMin) * TILE_HEIGHT / 2 - zMax * ELEVATION_STEP_PX) * zoom,
+    bottom: originY + ((xMax + yMax) * TILE_HEIGHT / 2 - zMin * ELEVATION_STEP_PX) * zoom,
+  };
+}
+
+/** Traverse the pick ray from the highest plane down, including fractional slabs.
+ * Every elevation step advances both world axes by one tile in this projection.
+ */
+export function pickTileAtScreen(
+  screen: ScreenPoint, camera: CameraState, getElevation: (tx: number, ty: number) => number,
+  maxElevation = 16, gridWidth = Infinity, gridHeight = Infinity,
+): WorldPoint | null {
+  const base = screenToWorld(screen, camera);
+  if (![base.x, base.y, maxElevation].every(Number.isFinite)) return null;
+  const entry = Math.min(maxElevation, gridWidth - base.x, gridHeight - base.y);
+  if (entry < 0) return null;
+  let x = Math.floor(base.x + entry);
+  let y = Math.floor(base.y + entry);
+  while (x >= 0 && y >= 0) {
+    if (x < gridWidth && y < gridHeight) {
+      const z = getElevation(x, y);
+      if (z >= 0 && z <= maxElevation &&
+          Math.floor(base.x + z) === x && Math.floor(base.y + z) === y) {
+        return { x, y, z };
+      }
+    }
+    const exitX = x - base.x;
+    const exitY = y - base.y;
+    if (Math.max(exitX, exitY) <= 0) break;
+    if (exitX >= exitY) x--;
+    if (exitY >= exitX) y--;
+  }
+  return null;
+}
+
+export const ISO_VERTICAL_SPEED_MULTIPLIER = 0.72;
+
+/** Rotate normalized screen input onto the two ground axes, preserving analog strength. */
+export function screenDirectionToIsoVelocity(dx: number, dy: number) {
+  const scale = Math.SQRT1_2 / Math.max(1, Math.hypot(dx, dy));
+  const vertical = dy * ISO_VERTICAL_SPEED_MULTIPLIER;
+  return { vx: (vertical + dx) * scale, vy: (vertical - dx) * scale };
+}
+
+const COMPASS: Direction8[] = ['E', 'SE', 'S', 'SW', 'W', 'NW', 'N', 'NE'];
+
+export function velocityToDirection8(vx: number, vy: number, fallback: Direction8 = 'S'): Direction8 {
+  if (Math.hypot(vx, vy) < 1e-8) return fallback;
+  const octant = Math.round(Math.atan2(vx + vy, vx - vy) / (Math.PI / 4));
+  return COMPASS[(octant + 8) % 8] ?? fallback;
 }
