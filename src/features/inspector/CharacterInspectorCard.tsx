@@ -1,10 +1,9 @@
 'use client';
 
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { CloseIcon, ShirtIcon, SmileIcon } from '@/hud/icons';
 import { Nb3CharacterPreview } from '@/hud/Nb3CharacterPreview';
-import { formatStreakCountdown } from '../mood/moodLadder';
 import { KissHeartIcon } from '../interactions/icons';
 import { DumbbellIcon, MoonIcon, SproutIcon, TargetIcon } from '../shared/icons';
 import { ICON_BUTTON, PRIMARY_BUTTON, QUIET, QUIET_BUTTON } from '../shared/ui';
@@ -113,32 +112,13 @@ function RightNowSection({
   onChangeMood?: () => void;
   onClearMood?: () => void;
 }) {
-  const [clockMs, setClockMs] = useState(() => Date.now());
-  const streakExpiresAtMs =
-    mood?.source === 'kiss_streak' && mood.kissStreak > 0 ? mood.streakExpiresAtMs : null;
-
-  useEffect(() => {
-    if (streakExpiresAtMs === null) return;
-    const timer = window.setInterval(() => {
-      setClockMs(Date.now());
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [streakExpiresAtMs]);
-
-  const countdown =
-    streakExpiresAtMs !== null
-      ? formatStreakCountdown(Math.max(0, streakExpiresAtMs - clockMs))
-      : null;
-
   const emoji = mood?.emoji ?? null;
   let statusText = target === 'self' ? 'No mood set today' : 'No mood set yet';
   if (emoji && mood) {
     if (mood.source === 'kiss_streak' && mood.kissStreak > 0) {
-      statusText = countdown
-        ? `Kiss streak · ${mood.kissStreak}× (${countdown} left)`
-        : `Kiss streak · ${mood.kissStreak}×`;
+      statusText = `Kisses today · ${mood.kissStreak}×`;
     } else if (mood.source === 'kiss_locked') {
-      statusText = 'Locked after kiss streak';
+      statusText = "From today’s kisses";
     } else if (mood.source === 'pet_lift') {
       statusText = 'Petted 3×';
     } else {

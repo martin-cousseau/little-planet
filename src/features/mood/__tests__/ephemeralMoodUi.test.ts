@@ -10,7 +10,6 @@ import { EspressoHud } from '@/hud/EspressoHud';
 import { DEFAULT_OUTFIT, useWorldStore } from '@/store/worldStore';
 import { EphemeralMoodPicker } from '../EphemeralMoodPicker';
 import { CURATED_MOOD_PRESETS } from '../emojiSanitizer';
-import { KISS_STREAK_WINDOW_MS } from '../moodLadder';
 import { useMoodStore } from '../moodStore';
 
 const USER_A = 'user-a';
@@ -98,15 +97,15 @@ describe('EphemeralMoodPicker, CharacterInspectorCard & EspressoHud integration'
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('shows active kiss-streak countdown banner inside the picker', async () => {
+  it('shows daily kiss-count banner inside the picker', async () => {
     await useMoodStore.getState().recordKiss('partner', 'kiss-ui-1');
     const onClose = vi.fn();
     view = await mount(createElement(EphemeralMoodPicker, { onClose }));
 
     const banner = document.querySelector('[data-testid="mood-picker-streak-banner"]');
     expect(banner).not.toBeNull();
-    expect(banner?.textContent).toContain('Kiss streak 1×');
-    expect(banner?.textContent).toContain('picking a mood resets your streak');
+    expect(banner?.textContent).toContain('Kisses today 1×');
+    expect(banner?.textContent).toContain('resets at midnight');
   });
 
   it('renders Quick Mood button in EspressoHud, reflects active emoji + streak dot, opens picker, and hides when chat opens', async () => {
@@ -156,7 +155,7 @@ describe('EphemeralMoodPicker, CharacterInspectorCard & EspressoHud integration'
         emoji: '🥰',
         source: 'kiss_streak' as const,
         kissStreak: 3,
-        streakExpiresAtMs: Date.now() + KISS_STREAK_WINDOW_MS,
+        streakExpiresAtMs: null,
         petCount: 0,
       },
     };
@@ -173,7 +172,7 @@ describe('EphemeralMoodPicker, CharacterInspectorCard & EspressoHud integration'
     const selfRow = document.querySelector('[data-testid="inspector-ephemeral-mood"]');
     expect(selfRow).not.toBeNull();
     expect(selfRow?.textContent).toContain('🥰');
-    expect(selfRow?.textContent).toContain('Kiss streak · 3×');
+    expect(selfRow?.textContent).toContain('Kisses today · 3×');
     expect(button('Change')).not.toBeNull();
     expect(button('Clear')).not.toBeNull();
 
@@ -215,7 +214,7 @@ describe('EphemeralMoodPicker, CharacterInspectorCard & EspressoHud integration'
     const partnerRow = document.querySelector('[data-testid="inspector-ephemeral-mood"]');
     expect(partnerRow).not.toBeNull();
     expect(partnerRow?.textContent).toContain('🔞');
-    expect(partnerRow?.textContent).toContain('Locked after kiss streak');
+    expect(partnerRow?.textContent).toContain("From today’s kisses");
     expect(button('Change')).toBeNull();
     expect(button('Clear')).toBeNull();
     expect(button('Set')).toBeNull();

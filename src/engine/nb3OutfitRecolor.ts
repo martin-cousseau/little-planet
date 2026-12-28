@@ -16,6 +16,7 @@ import {
   NB3_SHEET_COLS,
   NB3_SHEET_ROWS,
   OUTLINE,
+  getPixelContext,
   resolveNb3Presentation,
   type ImageLoader,
   type PixelContext,
@@ -1089,7 +1090,7 @@ export class Nb3OutfitSheetCache {
     const width = NB3_CELL_WIDTH * NB3_SHEET_COLS;
     const height = NB3_CELL_HEIGHT * NB3_SHEET_ROWS;
     const canvas = this.canvasFactory(width, height);
-    const ctx = canvas?.getContext('2d');
+    const ctx = getPixelContext(canvas);
     if (!canvas || !ctx || typeof ctx.getImageData !== 'function') {
       return baseSheet;
     }

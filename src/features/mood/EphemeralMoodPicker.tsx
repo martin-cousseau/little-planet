@@ -12,7 +12,6 @@ import {
   extractLatestValidEmoji,
   sanitizeSingleEmoji,
 } from './emojiSanitizer';
-import { formatStreakCountdown } from './moodLadder';
 import { LOCAL_PREVIEW_USER_ID, useMoodStore } from './moodStore';
 
 export interface EphemeralMoodPickerProps {
@@ -37,38 +36,18 @@ export function EphemeralMoodPicker({ onClose }: EphemeralMoodPickerProps) {
   const storeNotice = useMoodStore((state) => state.notice);
   const setOwnMood = useMoodStore((state) => state.setOwnMood);
   const dismissNotice = useMoodStore((state) => state.dismissNotice);
-  const getServerNowMs = useMoodStore((state) => state.getServerNowMs);
 
   const [draft, setDraft] = useState(() => ownMood?.emoji ?? '');
   const [validationError, setValidationError] = useState<string | null>(null);
-  const [clockMs, setClockMs] = useState(() => getServerNowMs());
 
   const panelRef = useRef<HTMLElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const keyboardInset = useVisualViewportInset();
 
   const activeEmoji = ownMood?.emoji ?? null;
+  // Daily kiss count: accumulates all day and resets at local midnight.
   const activeStreak =
-    ownMood?.source === 'kiss_streak' &&
-    ownMood.kissStreak > 0 &&
-    ownMood.streakExpiresAtMs !== null
-      ? ownMood
-      : null;
-  const streakExpiresAtMs = activeStreak?.streakExpiresAtMs ?? null;
-
-  // Live 1s countdown banner while a kiss streak is active.
-  useEffect(() => {
-    if (streakExpiresAtMs === null) return;
-    const interval = window.setInterval(() => {
-      setClockMs(getServerNowMs());
-    }, 1000);
-    return () => window.clearInterval(interval);
-  }, [streakExpiresAtMs, getServerNowMs]);
-
-  const countdownText =
-    streakExpiresAtMs !== null
-      ? formatStreakCountdown(Math.max(0, streakExpiresAtMs - clockMs))
-      : null;
+    ownMood?.source === 'kiss_streak' && ownMood.kissStreak > 0 ? ownMood : null;
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -203,13 +182,13 @@ export function EphemeralMoodPicker({ onClose }: EphemeralMoodPickerProps) {
               keyboardInset > 0 ? '14px' : 'calc(var(--safe-bottom) + 16px)',
           }}
         >
-          {activeStreak && countdownText && (
+          {activeStreak && (
             <p
               data-testid="mood-picker-streak-banner"
               className="rounded-2xl border border-[#f5a7b3]/40 bg-[#f06a7e]/15 px-3 py-2 text-[12px] leading-snug text-[#ffd7df]"
             >
-              Kiss streak {activeStreak.kissStreak}× · {countdownText} left — picking a mood resets
-              your streak
+              Kisses today {activeStreak.kissStreak}× · resets at midnight — a picked mood stays
+              until the next kiss
             </p>
           )}
 
@@ -218,7 +197,7 @@ export function EphemeralMoodPicker({ onClose }: EphemeralMoodPickerProps) {
               data-testid="mood-picker-locked-banner"
               className={`rounded-2xl bg-[var(--lp-glass-wash)] px-3 py-2 text-[12px] leading-snug ${QUIET}`}
             >
-              Locked after kiss streak · pick a mood or kiss again to change
+              From today&apos;s kisses · pick a mood or kiss again to change
             </p>
           )}
 

@@ -15,7 +15,7 @@ import {
 } from './isoMath';
 import { Nb3OutfitSheetCache, resolveNb3BaseSheetUrl } from './nb3OutfitRecolor';
 import {
-  AVATAR_SCALE, CELL_SIZE, createCanvas, drawProceduralPet,
+  AVATAR_SCALE, CELL_SIZE, createCanvas, getPixelContext, drawProceduralPet,
   drawProceduralStudio64, isValidNb3Sheet, loadImage, NB3_CELL_HEIGHT,
   NB3_CELL_WIDTH, NB3_FEMALE_SHEET_URL, NB3_FOOT_X, NB3_FOOT_Y,
   NB3_MALE_SHEET_URL, NB3_RENDER_SCALE, nb3SheetCell, nb3SheetUrl,
@@ -86,7 +86,7 @@ function decodeDepthMap(
   const height = source.height;
   if (!width || !height) return null;
   const canvas = canvasFactory(width, height);
-  const ctx = canvas?.getContext('2d');
+  const ctx = getPixelContext(canvas);
   if (!canvas || !ctx || typeof ctx.getImageData !== 'function') return null;
   ctx.imageSmoothingEnabled = false;
   ctx.drawImage(source, 0, 0, width, height);
@@ -439,7 +439,7 @@ function drawFloor(ctx: PixelContext, scene: WorldSceneState) {
 
 /** The color of an image's top-left pixel, or null if that is see-through or cannot be read. */
 function cornerColor(image: SpriteImage, canvasFactory: typeof createCanvas) {
-  const ctx = canvasFactory(1, 1)?.getContext('2d');
+  const ctx = getPixelContext(canvasFactory(1, 1));
   if (!ctx) return null;
   ctx.drawImage(image, 0, 0, 1, 1, 0, 0, 1, 1);
   try {
@@ -461,7 +461,7 @@ function blendSurround(
   canvasFactory: typeof createCanvas,
 ) {
   const canvas = canvasFactory(image.width, image.height);
-  const ctx = canvas?.getContext('2d');
+  const ctx = getPixelContext(canvas);
   if (!canvas || !ctx) return image;
   ctx.drawImage(image, 0, 0);
   ctx.scale(image.width / width, image.height / height);
@@ -633,7 +633,7 @@ export class IsoRenderer {
     const h = rawSprite.height;
     const factory = this.options.canvasFactory ?? createCanvas;
     const canvas = w > 0 && h > 0 ? factory(w, h) : null;
-    const tCtx = canvas?.getContext('2d');
+    const tCtx = getPixelContext(canvas);
     if (
       canvas &&
       tCtx &&
@@ -901,7 +901,7 @@ export class IsoRenderer {
       const canvas = (this.options.canvasFactory ?? createCanvas)(
         (gridWidth + gridHeight) * TILE_WIDTH / 2,
         (gridWidth + gridHeight) * TILE_HEIGHT / 2 - y + Math.ceil((1 - min) * ELEVATION_STEP_PX));
-      const ctx = canvas?.getContext('2d');
+      const ctx = getPixelContext(canvas);
       if (canvas && ctx) {
         ctx.translate(-x, -y);
         drawFloor(ctx, this.scene);
@@ -932,9 +932,9 @@ export class IsoRenderer {
     const actor = factory(width, height);
     const visible = factory(width, height);
     const occluded = needsOccluded ? factory(width, height) : null;
-    const actorCtx = actor?.getContext('2d');
-    const visibleCtx = visible?.getContext('2d');
-    const occludedCtx = occluded?.getContext('2d') ?? null;
+    const actorCtx = getPixelContext(actor);
+    const visibleCtx = getPixelContext(visible);
+    const occludedCtx = getPixelContext(occluded);
     if (
       !actor || !visible || !actorCtx || !visibleCtx ||
       (needsOccluded && (!occluded || !occludedCtx)) ||

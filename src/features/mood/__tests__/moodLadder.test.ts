@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   KISS_STREAK_LADDER,
-  KISS_STREAK_WINDOW_MS,
   PET_STREAK_WINDOW_MS,
   SPICY_OVERFLOW_EMOJIS,
   applyKissMoodTransition,
@@ -60,13 +59,14 @@ describe('resolveKissStreakEmoji & full kiss ladder (1..20)', () => {
   });
 });
 
-describe('3-minute kiss window, expiry lock, and fresh streak restart', () => {
-  it('advances through 1..16 within 3-minute window, locks on expiry, and restarts at 1 (😚) on fresh kiss', () => {
+describe('daily kiss accumulation (no 3-minute expiry) and local-midnight reset', () => {
+  it('accumulates kisses spaced more than 3 minutes apart across the day: 1 -> ... -> 10 (🔞) -> 11+ spicy cycle', () => {
     let rec: EphemeralMoodRecord | null = null;
-    let now = DAY1_NOON;
+    let now = Date.parse('2026-06-15T06:00:00Z');
+    const FOUR_MINUTES = 4 * 60_000;
 
-    for (let i = 1; i <= 12; i += 1) {
-      now += 10_000;
+    for (let i = 1; i <= 16; i += 1) {
+      now += FOUR_MINUTES;
       rec = applyKissMoodTransition(rec, {
         userId: USER_A,
         spaceId: SPACE_ID,
@@ -76,53 +76,94 @@ describe('3-minute kiss window, expiry lock, and fresh streak restart', () => {
       expect(rec.kissStreak).toBe(i);
       expect(rec.source).toBe('kiss_streak');
       expect(rec.emoji).toBe(resolveKissStreakEmoji(i));
-      expect(rec.streakExpiresAtMs).toBe(now + KISS_STREAK_WINDOW_MS);
+      expect(rec.moodDate).toBe('2026-06-15');
     }
 
-    // At 12 kisses -> 🍑, spicy flag true.
-    const active = evaluateEffectiveMood(rec, now + KISS_STREAK_WINDOW_MS - 1);
-    expect(active.emoji).toBe('🍑');
-    expect(active.source).toBe('kiss_streak');
-    expect(active.kissStreak).toBe(12);
-    expect(active.isSpicy).toBe(true);
-    expect(active.lockedAtMs).toBeNull();
+    const at = (n: number) => resolveKissStreakEmoji(n);
+    expect(at(10)).toBe('🔞');
+    expect(at(11)).toBe('🌶️');
+    expect(at(12)).toBe('🍑');
+    expect(at(13)).toBe('🍆');
+    expect(at(14)).toBe('🔥');
+    expect(at(15)).toBe('💦');
+    expect(rec!.emoji).toBe('🌶️');
 
-    // At exactly +3 minutes -> streak resets to 0 and locks on 🍑.
-    const expiryTime = now + KISS_STREAK_WINDOW_MS;
-    const locked = evaluateEffectiveMood(rec, expiryTime);
-    expect(locked.emoji).toBe('🍑');
-    expect(locked.source).toBe('kiss_locked');
-    expect(locked.kissStreak).toBe(0);
-    expect(locked.streakExpiresAtMs).toBeNull();
-    expect(locked.lockedAtMs).toBe(expiryTime);
-    expect(locked.isSpicy).toBe(true);
+    // Hours later on the same local day, nothing expires or locks.
+    const lateEvening = evaluateEffectiveMood(rec, Date.parse('2026-06-15T23:30:00Z'));
+    expect(lateEvening.emoji).toBe('🌶️');
+    expect(lateEvening.source).toBe('kiss_streak');
+    expect(lateEvening.kissStreak).toBe(16);
+    expect(lateEvening.lockedAtMs).toBeNull();
 
-    // Fresh kiss after lock starts a brand new streak at 1 -> 😚.
-    const restarted = applyKissMoodTransition(rec, {
+    // A kiss late in the evening keeps accumulating.
+    const lateKiss = applyKissMoodTransition(rec, {
       userId: USER_A,
       spaceId: SPACE_ID,
-      nowMs: expiryTime + 5_000,
+      nowMs: Date.parse('2026-06-15T23:45:00Z'),
       ownerTimezone: 'UTC',
     });
-    expect(restarted.kissStreak).toBe(1);
-    expect(restarted.emoji).toBe('😚');
-    expect(restarted.source).toBe('kiss_streak');
-    expect(restarted.lockedAtMs).toBeNull();
+    expect(lateKiss.kissStreak).toBe(17);
+    expect(lateKiss.emoji).toBe(resolveKissStreakEmoji(17));
   });
 
-  it('clears locked kiss mood cleanly after local midnight rollover', () => {
-    const rec = applyKissMoodTransition(null, {
+  it('resets the daily kiss count to 0 at local 00:00 and starts the next day at 1 (😚)', () => {
+    let rec: EphemeralMoodRecord | null = null;
+    for (let i = 1; i <= 4; i += 1) {
+      rec = applyKissMoodTransition(rec, {
+        userId: USER_A,
+        spaceId: SPACE_ID,
+        nowMs: DAY1_NOON + i * 10 * 60_000,
+        ownerTimezone: 'UTC',
+      });
+    }
+    expect(rec!.kissStreak).toBe(4);
+
+    const beforeMidnight = evaluateEffectiveMood(rec, Date.parse('2026-06-15T23:59:59Z'));
+    expect(beforeMidnight.kissStreak).toBe(4);
+    expect(beforeMidnight.emoji).toBe('🥰');
+
+    const afterMidnight = evaluateEffectiveMood(rec, Date.parse('2026-06-16T00:00:01Z'));
+    expect(afterMidnight.emoji).toBeNull();
+    expect(afterMidnight.source).toBe('manual');
+    expect(afterMidnight.kissStreak).toBe(0);
+    expect(afterMidnight.moodDate).toBe('2026-06-16');
+
+    const firstKissNextDay = applyKissMoodTransition(rec, {
       userId: USER_A,
       spaceId: SPACE_ID,
-      nowMs: DAY1_NOON,
+      nowMs: DAY2_MORNING,
       ownerTimezone: 'UTC',
     });
-    const nextMorning = evaluateEffectiveMood(rec, DAY2_MORNING);
-    expect(nextMorning.emoji).toBeNull();
-    expect(nextMorning.source).toBe('manual');
-    expect(nextMorning.kissStreak).toBe(0);
-    expect(nextMorning.lockedAtMs).toBeNull();
-    expect(nextMorning.moodDate).toBe('2026-06-16');
+    expect(firstKissNextDay.kissStreak).toBe(1);
+    expect(firstKissNextDay.emoji).toBe('😚');
+    expect(firstKissNextDay.moodDate).toBe('2026-06-16');
+  });
+
+  it('rolls over at local midnight in the owner timezone, not UTC midnight', () => {
+    // 2026-06-16T03:30Z is 2026-06-15 23:30 in New York (UTC-4).
+    const nyEvening = Date.parse('2026-06-16T03:30:00Z');
+    let rec = applyKissMoodTransition(null, {
+      userId: USER_A,
+      spaceId: SPACE_ID,
+      nowMs: nyEvening,
+      ownerTimezone: 'America/New_York',
+    });
+    rec = applyKissMoodTransition(rec, {
+      userId: USER_A,
+      spaceId: SPACE_ID,
+      nowMs: nyEvening + 20 * 60_000,
+      ownerTimezone: 'America/New_York',
+    });
+    expect(rec.moodDate).toBe('2026-06-15');
+    expect(rec.kissStreak).toBe(2);
+
+    // 03:50Z is still June 15 in New York.
+    expect(evaluateEffectiveMood(rec, nyEvening + 20 * 60_000).kissStreak).toBe(2);
+
+    // 04:00Z is 00:00 in New York -> reset.
+    const nyMidnight = evaluateEffectiveMood(rec, Date.parse('2026-06-16T04:00:01Z'));
+    expect(nyMidnight.kissStreak).toBe(0);
+    expect(nyMidnight.emoji).toBeNull();
   });
 });
 
@@ -171,7 +212,7 @@ describe('manual override precedence', () => {
     expect(rec.source).toBe('kiss_streak');
     expect(rec.kissStreak).toBe(3);
 
-    // Manually changing or clearing immediately resets kissStreak to 0.
+    // Manually changing later in the day keeps the cumulative daily kiss count.
     const manualAgain = applyManualMoodTransition(rec, {
       userId: USER_A,
       spaceId: SPACE_ID,
@@ -181,11 +222,21 @@ describe('manual override precedence', () => {
     });
     expect(manualAgain.emoji).toBe('🧠');
     expect(manualAgain.source).toBe('manual');
-    expect(manualAgain.kissStreak).toBe(0);
-    expect(manualAgain.streakExpiresAtMs).toBeNull();
+    expect(manualAgain.kissStreak).toBe(3);
+
+    // The next kiss (even hours later) shows the ladder emoji for the cumulative count.
+    const nextKiss = applyKissMoodTransition(manualAgain, {
+      userId: USER_A,
+      spaceId: SPACE_ID,
+      nowMs: DAY1_NOON + 3 * 3_600_000,
+      ownerTimezone: 'UTC',
+    });
+    expect(nextKiss.kissStreak).toBe(4);
+    expect(nextKiss.emoji).toBe('🥰');
+    expect(nextKiss.source).toBe('kiss_streak');
   });
 
-  it('expires hidden streak 1-2 under manual mood without turning manual into kiss_locked', () => {
+  it('keeps hidden daily kisses 1-2 under a manual mood hours later without locking', () => {
     let rec = applyManualMoodTransition(null, {
       userId: USER_A,
       spaceId: SPACE_ID,
@@ -199,11 +250,11 @@ describe('manual override precedence', () => {
       nowMs: DAY1_NOON + 10_000,
       ownerTimezone: 'UTC',
     });
-    const afterExpiry = evaluateEffectiveMood(rec, DAY1_NOON + 10_000 + KISS_STREAK_WINDOW_MS);
-    expect(afterExpiry.emoji).toBe('☕');
-    expect(afterExpiry.source).toBe('manual');
-    expect(afterExpiry.kissStreak).toBe(0);
-    expect(afterExpiry.lockedAtMs).toBeNull();
+    const later = evaluateEffectiveMood(rec, DAY1_NOON + 6 * 3_600_000);
+    expect(later.emoji).toBe('☕');
+    expect(later.source).toBe('manual');
+    expect(later.kissStreak).toBe(1);
+    expect(later.lockedAtMs).toBeNull();
   });
 
   it('lets kiss #1 immediately set 😚 after manual clear (null)', () => {
@@ -337,9 +388,9 @@ describe('strict 3-minute petting rule & stale-day rollover fix', () => {
     expect(kissRec.emoji).toBe('😚');
     expect(kissRec.source).toBe('kiss_streak');
 
-    // Expired kiss_streak (lazily kiss_locked) -> blocked AND locked cleanly.
+    // Kiss mood hours later on the same day -> still blocked, count preserved.
     let lockedRec = kissRec;
-    const afterExpiry = DAY1_NOON + KISS_STREAK_WINDOW_MS + 10_000;
+    const afterExpiry = DAY1_NOON + 5 * 3_600_000;
     for (let i = 1; i <= 3; i += 1) {
       const res = applyPetMoodTransition(lockedRec, {
         userId: USER_A,
@@ -351,8 +402,8 @@ describe('strict 3-minute petting rule & stale-day rollover fix', () => {
       lockedRec = res.record;
     }
     expect(lockedRec.emoji).toBe('😚');
-    expect(lockedRec.source).toBe('kiss_locked');
-    expect(lockedRec.kissStreak).toBe(0);
+    expect(lockedRec.source).toBe('kiss_streak');
+    expect(lockedRec.kissStreak).toBe(1);
   });
 
   it('resets yesterday stale-day emoji/source/kiss fields BEFORE counting a non-lifting pet (Section 9 fix #1)', () => {
@@ -367,7 +418,7 @@ describe('strict 3-minute petting rule & stale-day rollover fix', () => {
       kissStreak: 0,
       lastKissAtMs: DAY1_NOON,
       streakExpiresAtMs: null,
-      lockedAtMs: DAY1_NOON + KISS_STREAK_WINDOW_MS,
+      lockedAtMs: DAY1_NOON + 60_000,
       petCount: 2,
       lastPetAtMs: DAY1_NOON + 500_000,
       petWindowExpiresAtMs: DAY1_NOON + 500_000 + PET_STREAK_WINDOW_MS,
@@ -429,9 +480,14 @@ describe('local midnight & timer scheduling helpers', () => {
       nowMs: DAY1_NOON,
       ownerTimezone: 'America/New_York',
     });
-    // Partner's 3-minute kiss expiry is much sooner than midnight.
+    // No mid-day kiss expiry: the next transition is the partner's local midnight (New York).
     const nextDelay = computeNextMoodTransitionDelayMs([selfRec, partnerRec], DAY1_NOON);
-    expect(nextDelay).toBe(KISS_STREAK_WINDOW_MS + 50);
+    const expected = Math.min(
+      msUntilNextLocalMidnight(DAY1_NOON, 'UTC'),
+      msUntilNextLocalMidnight(DAY1_NOON, 'America/New_York'),
+    ) + 50;
+    expect(nextDelay).toBe(expected);
+    expect(partnerRec.kissStreak).toBe(1);
 
     expect(formatStreakCountdown(134_000)).toBe('2:14');
     expect(formatStreakCountdown(5_200)).toBe('0:06');

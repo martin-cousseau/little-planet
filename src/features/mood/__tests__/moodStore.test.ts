@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { EphemeralMoodRow } from '@/lib/supabase/client';
-import { KISS_STREAK_WINDOW_MS, PET_STREAK_WINDOW_MS } from '../moodLadder';
+import { PET_STREAK_WINDOW_MS } from '../moodLadder';
 import {
   EphemeralMoodRealtimeChannel,
   buildMoodsChannelName,
@@ -141,13 +141,10 @@ describe('moodStore — optimistic updates, rollback, timers & offline parity', 
     store.getState().reset();
   });
 
-  it('schedules a single timer that locks active streaks and clears stale days for BOTH self and partner', async () => {
+  it('schedules a single timer that keeps daily kiss counts past 3 minutes and clears them at local midnight for BOTH self and partner', async () => {
     vi.useFakeTimers();
     const startMs = Date.parse('2026-06-15T23:55:00.000Z');
     vi.setSystemTime(startMs);
-
-    const selfExpires = new Date(startMs + KISS_STREAK_WINDOW_MS).toISOString();
-    const partnerExpires = new Date(startMs + 60_000).toISOString(); // Partner expires sooner!
 
     const api: EphemeralMoodApi = {
       list: vi.fn(async () => [
@@ -159,7 +156,7 @@ describe('moodStore — optimistic updates, rollback, timers & offline parity', 
           emoji: '💓',
           source: 'kiss_streak',
           kiss_streak: 8,
-          streak_expires_at: selfExpires,
+          streak_expires_at: new Date(startMs - 60 * 60_000).toISOString(),
           server_now: new Date(startMs).toISOString(),
         }),
         makeRow({
@@ -170,7 +167,7 @@ describe('moodStore — optimistic updates, rollback, timers & offline parity', 
           emoji: '🔞',
           source: 'kiss_streak',
           kiss_streak: 10,
-          streak_expires_at: partnerExpires,
+          streak_expires_at: new Date(startMs - 30 * 60_000).toISOString(),
           server_now: new Date(startMs).toISOString(),
         }),
       ]),
@@ -182,28 +179,25 @@ describe('moodStore — optimistic updates, rollback, timers & offline parity', 
     const store = createMoodStore({ api, localNow: () => Date.now() });
     await store.getState().hydrate({ spaceId: SPACE_ID, userId: USER_A });
 
-    expect(store.getState().moodsByUser[USER_A]?.source).toBe('kiss_streak');
-    expect(store.getState().moodsByUser[USER_B]?.source).toBe('kiss_streak');
+    expect(store.getState().moodsByUser[USER_A]?.kissStreak).toBe(8);
+    expect(store.getState().moodsByUser[USER_B]?.kissStreak).toBe(10);
 
-    // Advance 61 seconds -> partner locks automatically while self is still active!
-    await vi.advanceTimersByTimeAsync(61_000);
-    expect(store.getState().moodsByUser[USER_B]?.source).toBe('kiss_locked');
+    // Advance 4 minutes (past the old 3-minute window) -> still June 15, counts intact.
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    expect(store.getState().moodsByUser[USER_A]?.source).toBe('kiss_streak');
+    expect(store.getState().moodsByUser[USER_A]?.kissStreak).toBe(8);
+    expect(store.getState().moodsByUser[USER_B]?.kissStreak).toBe(10);
     expect(store.getState().moodsByUser[USER_B]?.emoji).toBe('🔞');
-    expect(store.getState().moodsByUser[USER_B]?.kissStreak).toBe(0);
-    expect(store.getState().moodsByUser[USER_A]?.source).toBe('kiss_streak');
 
-    // Advance another 2 minutes -> self locks automatically on 💓!
-    await vi.advanceTimersByTimeAsync(121_000);
-    expect(store.getState().moodsByUser[USER_A]?.source).toBe('kiss_locked');
-    expect(store.getState().moodsByUser[USER_A]?.emoji).toBe('💓');
-    expect(store.getState().moodsByUser[USER_A]?.kissStreak).toBe(0);
-
-    // Advance past UTC midnight (remaining ~2 minutes) -> BOTH roll over to null!
-    await vi.advanceTimersByTimeAsync(130_000);
+    // Advance past UTC midnight -> BOTH roll over to null and count 0.
+    await vi.advanceTimersByTimeAsync(61_000 + 60_000);
     expect(store.getState().moodsByUser[USER_A]?.emoji).toBeNull();
     expect(store.getState().moodsByUser[USER_B]?.emoji).toBeNull();
+    expect(store.getState().moodsByUser[USER_A]?.kissStreak).toBe(0);
+    expect(store.getState().moodsByUser[USER_B]?.kissStreak).toBe(0);
 
     store.getState().reset();
+    vi.useRealTimers();
   });
 
   it('runs full local preview parity: kiss ladder, offline partner update, dedupe, and strict 3-min pet lift', async () => {
@@ -298,8 +292,8 @@ describe('EphemeralMoodRealtimeChannel & raw postgres_changes evaluation', () =>
     expect(channel.isSubscribed()).toBe(true);
     expect(api.list).toHaveBeenCalledTimes(2);
 
-    // Raw postgres_changes row for partner whose streak_expires_at is ALREADY in the past:
-    // client MUST lazily evaluate it to kiss_locked / kissStreak = 0!
+    // Raw postgres_changes row for partner whose streak_expires_at is in the past:
+    // daily accumulation keeps the kiss count and emoji for the whole local day.
     mock.emitPostgres('UPDATE', {
       space_id: SPACE_ID,
       user_id: USER_B,
@@ -312,8 +306,8 @@ describe('EphemeralMoodRealtimeChannel & raw postgres_changes evaluation', () =>
       updated_at: '2026-06-15T14:47:00.000Z',
     });
     expect(store.getState().moodsByUser[USER_B]?.emoji).toBe('🍆');
-    expect(store.getState().moodsByUser[USER_B]?.source).toBe('kiss_locked');
-    expect(store.getState().moodsByUser[USER_B]?.kissStreak).toBe(0);
+    expect(store.getState().moodsByUser[USER_B]?.source).toBe('kiss_streak');
+    expect(store.getState().moodsByUser[USER_B]?.kissStreak).toBe(13);
 
     // Raw postgres_changes row from YESTERDAY for self:
     // client MUST evaluate day rollover and expose null!

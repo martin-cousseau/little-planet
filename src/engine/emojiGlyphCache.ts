@@ -7,7 +7,7 @@
  * Falls back cleanly to `null` in headless test environments that lack `fillText`.
  */
 
-import { createCanvas, type SpriteImage } from './paperDoll';
+import { createCanvas, getPixelContext, type SpriteImage } from './paperDoll';
 
 const GLYPH_CANVAS_SIZE = 64;
 const GLYPH_FONT_PX = 44;
@@ -47,7 +47,7 @@ export class EmojiGlyphCache {
 
   private renderGlyph(emoji: string): SpriteImage | null {
     const canvas = this.canvasFactory(GLYPH_CANVAS_SIZE, GLYPH_CANVAS_SIZE);
-    const ctx = canvas?.getContext('2d');
+    const ctx = getPixelContext(canvas);
     if (!canvas || !ctx || typeof ctx.fillText !== 'function') return null;
 
     ctx.clearRect(0, 0, GLYPH_CANVAS_SIZE, GLYPH_CANVAS_SIZE);

@@ -32,6 +32,21 @@ export const loadImage: ImageLoader = (url) => new Promise((resolve, reject) => 
   image.src = url;
 });
 
+/**
+ * Returns the 2D pixel context of a canvas, narrowed to `PixelContext`.
+ *
+ * `getContext('2d')` on the `HTMLCanvasElement | OffscreenCanvas` union can be typed as
+ * `OffscreenCanvasRenderingContext2D | RenderingContext` by some TypeScript program
+ * configurations (the production build on Vercel), which includes `ImageBitmapRenderingContext`.
+ * Narrowing on the presence of `drawImage` keeps the 2D-only API available without casts to `any`.
+ */
+export function getPixelContext(canvas: Sheet | null | undefined): PixelContext | null {
+  if (!canvas) return null;
+  const ctx: PixelContext | RenderingContext | null = canvas.getContext('2d');
+  if (!ctx || !('drawImage' in ctx)) return null;
+  return ctx;
+}
+
 export function createCanvas(width: number, height: number): Sheet | null {
   if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(width, height);
   if (typeof document === 'undefined') return null;
@@ -190,7 +205,7 @@ export class PaperDollCache {
     const base = isImage(outfit.body) ? outfit.body : outfit.skin;
     if (!isImage(base)) return null;
     const sheet = (this.options.canvasFactory ?? createCanvas)(SHEET_WIDTH, SHEET_HEIGHT);
-    const ctx = sheet?.getContext('2d');
+    const ctx = getPixelContext(sheet);
     if (!sheet || !ctx) return null;
     const urls = [base, ...layers.slice(1).map(k => outfit[k]).filter(isImage)];
     const images = await Promise.all(urls.map(this.options.imageLoader ?? loadImage));

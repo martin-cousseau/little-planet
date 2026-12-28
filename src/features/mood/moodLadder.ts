@@ -1,7 +1,8 @@
 /**
  * Pure ephemeral mood domain logic for LIT-101:
  * - Kiss-streak escalation ladder (exact mirror of SQL `public.kiss_streak_emoji`)
- * - 3-minute streak window & expiry lock (`kiss_streak` -> `kiss_locked`)
+ * - Daily kiss accumulation: `kissStreak` counts every kiss of the local day and
+ *   only resets at local 00:00 (`moodDate` rollover); no mid-day expiry or lock
  * - Manual override precedence (holds through kisses 1-2, yields at kiss 3)
  * - Strict 3-minute 3-pet mood lift (`🐾` <-> `🥹`) + stale-day rollover reset
  * - Local-timezone daily reset and next-transition timer calculation
@@ -10,8 +11,6 @@
 import { localDateInTimeZone } from '@/lib/localDate';
 import type { EphemeralMoodRow, EphemeralMoodSource } from '@/lib/supabase/client';
 
-/** 3 minutes from last kiss before the streak resets to 0 and locks on the last emoji. */
-export const KISS_STREAK_WINDOW_MS = 180_000;
 /** Strict 3-minute window from pet #1 (never extended on subsequent pets). */
 export const PET_STREAK_WINDOW_MS = 180_000;
 /** Number of pet interactions required within the strict 3-minute window for a mood lift. */
@@ -146,8 +145,7 @@ export function recordFromRow(
 /**
  * Pure client mirror of SQL lazy evaluation:
  * - Clears stale-day rows (`moodDate < ownerToday`)
- * - Locks expired active kiss streaks (`kiss_streak` -> `kiss_locked`, `kissStreak = 0`)
- * - Clears expired hidden kiss streaks under manual moods without disturbing the manual emoji
+ * - Keeps the day's cumulative kiss count (no mid-day expiry or lock)
  * - Resets expired pet-window counts to 0
  */
 export function evaluateEffectiveMood(
@@ -179,25 +177,12 @@ export function evaluateEffectiveMood(
     };
   }
 
-  const streakExpired =
-    record.streakExpiresAtMs !== null && serverNowMs >= record.streakExpiresAtMs;
-
-  let source: EphemeralMoodSource = record.source;
-  let kissStreak = record.kissStreak;
-  let streakExpiresAtMs = record.streakExpiresAtMs;
-  let lockedAtMs = record.lockedAtMs;
-
-  if (streakExpired) {
-    if (record.source === 'kiss_streak') {
-      source = 'kiss_locked';
-      lockedAtMs = record.streakExpiresAtMs;
-    }
-    kissStreak = 0;
-    streakExpiresAtMs = null;
-  }
-
-  const streakRemainingMs =
-    streakExpiresAtMs !== null ? Math.max(0, streakExpiresAtMs - serverNowMs) : 0;
+  // Daily accumulation: the kiss count stays intact for the whole local day.
+  const source: EphemeralMoodSource = record.source;
+  const kissStreak = record.kissStreak;
+  const streakExpiresAtMs: number | null = null;
+  const lockedAtMs = record.lockedAtMs;
+  const streakRemainingMs = 0;
 
   const petWindowActive =
     record.petWindowExpiresAtMs !== null &&
@@ -237,6 +222,8 @@ export function applyManualMoodTransition(
 ): EphemeralMoodRecord {
   const ownerTimezone = input.ownerTimezone || prev?.ownerTimezone || 'UTC';
   const today = localDateInTimeZone(ownerTimezone, new Date(input.nowMs));
+  // Manual choice shows until the next kiss; the day's cumulative kiss count is preserved.
+  const sameDay = !!prev && !!prev.moodDate && prev.moodDate >= today;
   return {
     userId: input.userId,
     spaceId: input.spaceId,
@@ -244,8 +231,8 @@ export function applyManualMoodTransition(
     ownerTimezone,
     emoji: input.emoji,
     source: 'manual',
-    kissStreak: 0,
-    lastKissAtMs: null,
+    kissStreak: sameDay && prev ? prev.kissStreak : 0,
+    lastKissAtMs: sameDay && prev ? prev.lastKissAtMs : null,
     streakExpiresAtMs: null,
     lockedAtMs: null,
     petCount: 0,
@@ -258,8 +245,10 @@ export function applyManualMoodTransition(
 /**
  * Pure transition for a completed kiss (exact mirror of SQL `record_kiss_ephemeral_mood`).
  * - Stale day resets cleanly and starts streak at 1 (`😚`).
+ * - Daily kiss count accumulates across the whole local day (no 3-minute reset).
  * - Manual mood holds through kisses 1-2 and yields at kiss 3 (`🥰`).
- * - Expired/locked streak restarts at 1 (`😚`).
+ * - A manual change later in the day shows until the next kiss once the daily
+ *   count is >= 2, which then applies the ladder emoji for the cumulative count.
  */
 export function applyKissMoodTransition(
   prev: EphemeralMoodRecord | null | undefined,
@@ -284,10 +273,10 @@ export function applyKissMoodTransition(
     nextSource = 'kiss_streak';
   } else {
     const manualPinned = prev.source === 'manual' && prev.emoji !== null;
-    const withinWindow =
-      prev.streakExpiresAtMs !== null && prev.streakExpiresAtMs > input.nowMs;
-    nextStreak = withinWindow ? Math.min(999, prev.kissStreak + 1) : 1;
+    nextStreak = Math.min(999, prev.kissStreak + 1);
 
+    // Manual choice holds through daily kisses 1-2 and yields at kiss 3; a manual
+    // change later in the day (count already >= 2) shows until the next kiss.
     if (manualPinned && nextStreak < 3) {
       nextEmoji = prev.emoji;
       nextSource = 'manual';
@@ -306,7 +295,7 @@ export function applyKissMoodTransition(
     source: nextSource,
     kissStreak: nextStreak,
     lastKissAtMs: input.nowMs,
-    streakExpiresAtMs: input.nowMs + KISS_STREAK_WINDOW_MS,
+    streakExpiresAtMs: null,
     lockedAtMs: null,
     petCount: isStaleDay ? 0 : (prev?.petCount ?? 0),
     lastPetAtMs: isStaleDay ? null : (prev?.lastPetAtMs ?? null),
@@ -361,24 +350,11 @@ export function applyPetMoodTransition(
     basePetCount = prev.petCount;
     basePetWindowExpiresAtMs = prev.petWindowExpiresAtMs;
 
-    const streakExpired =
-      prev.streakExpiresAtMs !== null && prev.streakExpiresAtMs <= input.nowMs;
-    if (prev.source === 'kiss_streak' && streakExpired) {
-      baseSource = 'kiss_locked';
-      baseKissStreak = 0;
-      baseStreakExpiresAtMs = null;
-      baseLockedAtMs = prev.streakExpiresAtMs;
-    } else if (streakExpired) {
-      baseSource = prev.source;
-      baseKissStreak = 0;
-      baseStreakExpiresAtMs = null;
-      baseLockedAtMs = prev.lockedAtMs;
-    } else {
-      baseSource = prev.source;
-      baseKissStreak = prev.kissStreak;
-      baseStreakExpiresAtMs = prev.streakExpiresAtMs;
-      baseLockedAtMs = prev.lockedAtMs;
-    }
+    // Daily kiss count is preserved for the whole local day.
+    baseSource = prev.source;
+    baseKissStreak = prev.kissStreak;
+    baseStreakExpiresAtMs = null;
+    baseLockedAtMs = prev.lockedAtMs;
   }
 
   // Step 2: Strict 3-minute pet window from pet #1 (do NOT extend on pet #2/#3).
@@ -458,7 +434,7 @@ const MAX_TIMER_DELAY_MS = 2_147_483_000;
 
 /**
  * Computes the earliest upcoming transition delay (in ms) across ALL tracked users
- * (both self and partner): kiss-streak expiry, pet-window expiry, or local midnight
+ * (both self and partner): pet-window expiry or local midnight
  * day rollover. Returns `null` when no timer is needed.
  */
 export function computeNextMoodTransitionDelayMs(
@@ -471,10 +447,6 @@ export function computeNextMoodTransitionDelayMs(
     const tz = record.ownerTimezone || 'UTC';
     const today = localDateInTimeZone(tz, new Date(serverNowMs));
     if (!record.moodDate || record.moodDate < today) continue;
-
-    if (record.streakExpiresAtMs !== null && record.streakExpiresAtMs > serverNowMs) {
-      earliestMs = Math.min(earliestMs, record.streakExpiresAtMs - serverNowMs + 50);
-    }
 
     if (record.petWindowExpiresAtMs !== null && record.petWindowExpiresAtMs > serverNowMs) {
       earliestMs = Math.min(earliestMs, record.petWindowExpiresAtMs - serverNowMs + 50);
