@@ -7,15 +7,23 @@
  */
 
 import {
+  beginPetDeath,
   deleteRows,
+  finalizePetDeath,
   getPartnerCycleSummary,
   insertRows,
   isNotConfigured,
+  normalizePetRow,
   RequestError,
   selectRows,
+  sweepStalePetDeaths,
   updateRows,
+  type BeginPetDeathResult,
   type Filter,
+  type FinalizePetDeathResult,
   type Pet,
+  type PetDeathReason,
+  type SweepStalePetDeathsResult,
   type Tables,
   type WorldPlacement,
 } from './client';
@@ -164,17 +172,56 @@ const petTable = defineFeature('pets', {
   }),
 });
 
+export { normalizePetRow };
+
 export const petsApi = {
   ...petTable,
+  list: async (scope: FeatureScope): Promise<Pet[]> => {
+    const rows = await petTable.list(scope);
+    return rows.map((row) => normalizePetRow(row as unknown as Record<string, unknown>));
+  },
+  /** Single-row read for confirming an unverified broadcast hint against Postgres. */
+  get: (scope: FeatureScope, id: string): Promise<Pet | null> =>
+    whenLive(scope, null, async (live) => {
+      const rows = await selectRows('pets', {
+        filters: [
+          { column: 'space_id', op: 'eq', value: live.spaceId },
+          { column: 'id', op: 'eq', value: id },
+        ],
+        limit: 1,
+      });
+      const match = rows.find((row) => row.id === id);
+      return match ? normalizePetRow(match as unknown as Record<string, unknown>) : null;
+    }),
+  insert: async (scope: FeatureScope, row: Pet): Promise<Pet> => {
+    const created = await petTable.insert(scope, row);
+    return normalizePetRow(created as unknown as Record<string, unknown>);
+  },
   /** species_id is the older name of the column. Both are kept the same. */
-  adopt: (scope: FeatureScope, pet: Pet) =>
-    petTable.insert(scope, { ...pet, species_id: pet.species }),
+  adopt: async (scope: FeatureScope, pet: Pet): Promise<Pet> => {
+    const created = await petTable.insert(scope, { ...pet, species_id: pet.species });
+    return normalizePetRow(created as unknown as Record<string, unknown>);
+  },
   /** Saves a pat, together with where it happened. */
   boost: (
     scope: FeatureScope,
     id: string,
     patch: Pick<Pet, 'mood' | 'energy' | 'last_petted_at'> & Partial<Pick<Pet, 'x' | 'y'>>,
   ) => petTable.update(scope, id, patch),
+  /** Server-authoritative death claim (manual kill or 36h neglect). Offline returns null. */
+  beginDeath: (
+    scope: FeatureScope,
+    petId: string,
+    reason: PetDeathReason,
+    at?: { x: number; y: number },
+  ): Promise<BeginPetDeathResult | null> =>
+    whenLive(scope, null, () => beginPetDeath(petId, reason, at)),
+  /** Server-authoritative delete once >= 5.2s have elapsed since dying_at. Offline returns null. */
+  finalizeDeath: (scope: FeatureScope, petId: string): Promise<FinalizePetDeathResult | null> =>
+    whenLive(scope, null, () => finalizePetDeath(petId)),
+  /** Sweeps abandoned dying pets older than 12s and returns server_now. Offline returns null. */
+  sweepStaleDeaths: (scope: FeatureScope): Promise<SweepStalePetDeathsResult | null> =>
+    whenLive(scope, null, (live) => sweepStalePetDeaths(live.spaceId)),
 };
 
 const checkinTable = defineFeature('daily_checkins', {

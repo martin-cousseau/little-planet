@@ -270,18 +270,69 @@ describe('PetsDrawer Kill action', () => {
 
   it('requires 2-step confirmation, closes the drawer on confirm, and deletes the pet only after the full Reaper sequence completes', async () => {
     const serverPets: Record<string, unknown>[] = [];
+    let deathSeq = 0;
+    const baseWall = Date.now();
+    let serverWallMs = baseWall;
+
     const calls = mockProxy((call) => {
+      if (call.action === 'rpc') {
+        const nowIso = new Date(serverWallMs).toISOString();
+        if (call.name === 'begin_pet_death') {
+          const petId = String(call.args?.p_pet_id ?? '');
+          const reason = String(call.args?.p_reason ?? 'killed');
+          const row = serverPets.find((entry) => entry.id === petId);
+          if (!row) throw 404;
+          if (!row.dying_at) {
+            row.dying_at = nowIso;
+            row.death_reason = reason;
+            row.killed_by = reason === 'killed' ? SCOPE.userId : null;
+            row.death_x = call.args?.p_x ?? row.x;
+            row.death_y = call.args?.p_y ?? row.y;
+            row.death_seq = ++deathSeq;
+          }
+          return [{
+            status: 'claimed',
+            pet_id: row.id,
+            space_id: row.space_id,
+            world_id: row.world_id ?? null,
+            species: row.species,
+            name: row.name,
+            dying_at: row.dying_at,
+            death_reason: row.death_reason,
+            killed_by: row.killed_by,
+            death_x: row.death_x,
+            death_y: row.death_y,
+            death_seq: row.death_seq,
+            last_petted_at: row.last_petted_at ?? null,
+            server_now: nowIso,
+          }];
+        }
+        if (call.name === 'finalize_pet_death') {
+          const petId = String(call.args?.p_pet_id ?? '');
+          const index = serverPets.findIndex((entry) => entry.id === petId);
+          if (index === -1) {
+            return [{ finalized: true, already_gone: true, remaining_ms: 0, server_now: nowIso }];
+          }
+          const row = serverPets[index]!;
+          if (!row.dying_at) {
+            return [{ finalized: false, already_gone: false, remaining_ms: null, server_now: nowIso }];
+          }
+          const elapsed = serverWallMs - Date.parse(String(row.dying_at));
+          if (elapsed < 5200) {
+            return [{ finalized: false, already_gone: false, remaining_ms: Math.ceil(5200 - elapsed), server_now: nowIso }];
+          }
+          serverPets.splice(index, 1);
+          return [{ finalized: true, already_gone: false, remaining_ms: 0, server_now: nowIso }];
+        }
+        if (call.name === 'sweep_stale_pet_deaths') {
+          return [{ deleted_ids: [], server_now: nowIso }];
+        }
+      }
       if (call.table !== 'pets') return undefined;
       if (call.method === 'select') return [...serverPets];
       if (call.method === 'insert' && call.values) {
-        serverPets.push(call.values);
+        serverPets.push({ ...call.values });
         return [call.values];
-      }
-      if (call.method === 'delete') {
-        const idFilter = call.filters?.find((filter) => filter.column === 'id')?.value;
-        const index = serverPets.findIndex((row) => row.id === idFilter);
-        if (index !== -1) serverPets.splice(index, 1);
-        return [];
       }
       return undefined;
     });
@@ -302,41 +353,43 @@ describe('PetsDrawer Kill action', () => {
     expect(button('Confirm Kill')).toBeNull();
     expect(button('Cancel')).toBeNull();
 
-    // First click on Kill opens the inline confirmation step without deleting or triggering the Reaper
+    // First click on Kill opens the inline confirmation step without deleting or claiming death
     await click(button('Kill'));
     expect(button('Confirm Kill')).not.toBeNull();
     expect(button('Cancel')).not.toBeNull();
     expect(onClose).not.toHaveBeenCalled();
-    expect(store().reaperTrigger).toBeNull();
+    expect(store().activeDeaths[pet.id]).toBeUndefined();
     expect(store().pets.map((p) => p.id)).toEqual([pet.id]);
-    expect(calls.filter((call) => call.method === 'delete')).toHaveLength(0);
+    expect(calls.filter((call) => call.action === 'rpc')).toHaveLength(0);
 
     // Cancel backs out safely without side effects
     await click(button('Cancel'));
     expect(button('Confirm Kill')).toBeNull();
     expect(button('Kill')).not.toBeNull();
     expect(onClose).not.toHaveBeenCalled();
-    expect(store().reaperTrigger).toBeNull();
+    expect(store().activeDeaths[pet.id]).toBeUndefined();
     expect(store().pets.map((p) => p.id)).toEqual([pet.id]);
-    expect(calls.filter((call) => call.method === 'delete')).toHaveLength(0);
+    expect(calls.filter((call) => call.action === 'rpc')).toHaveLength(0);
 
-    // Confirm Kill invokes onClose and triggers reaperTrigger while keeping the pet alive until the sequence finishes
+    // Confirm Kill invokes onClose and claims begin_pet_death while keeping the pet alive until the sequence finishes
     await click(button('Kill'));
     await click(button('Confirm Kill'));
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(store().reaperTrigger).toMatchObject({ petId: pet.id });
+    expect(calls.filter((call) => call.name === 'begin_pet_death')).toHaveLength(1);
+    expect(store().activeDeaths[pet.id]).toMatchObject({ petId: pet.id, reason: 'killed', confirmed: true });
     expect(store().pets.map((p) => p.id)).toEqual([pet.id]);
-    expect(calls.filter((call) => call.method === 'delete')).toHaveLength(0);
+    expect(calls.filter((call) => call.name === 'finalize_pet_death')).toHaveLength(0);
 
     await menu.unmount();
 
     // Step PetSimulationController through lightning -> reaper -> portal_descent -> gone
     const overlayRef = createRef<PetDeathOverlayHandle>();
     const map = await mount(createElement(PetDeathOverlay, { ref: overlayRef }));
-    const onRemovePet = vi.fn((id: string) => store().removePet(id));
+    const onCompleteDeath = vi.fn((id: string) => store().completePetDeath(id));
     const sim = new PetSimulationController({
       baseGrid: grid,
-      onRemovePet,
+      onRemovePet: (id) => store().removePet(id),
+      onCompleteDeath,
       onSyncVitals: (id, vitals) => store().setVitals(id, vitals),
       onDeathStagesChange: (stages) => {
         act(() => overlayRef.current?.setDeathStages(stages));
@@ -345,16 +398,18 @@ describe('PetsDrawer Kill action', () => {
 
     const entityStages: string[] = [];
     const overlayStages: (string | undefined)[] = [];
-    const baseWall = Date.now();
 
     for (let elapsed = 0; elapsed <= PET_DEATH_TIMINGS.totalDurationMs + 600; elapsed += FRAME_MS) {
+      serverWallMs = baseWall + elapsed;
       const entities = sim.step({
         dtSeconds: FRAME_MS / 1000,
         nowMs: elapsed,
-        wallNowMs: baseWall + elapsed,
+        wallNowMs: serverWallMs,
+        serverNowMs: serverWallMs,
         players: [],
         placements: [],
         pets: store().pets,
+        activeDeaths: store().activeDeaths,
         call: null,
         reaperTrigger: store().reaperTrigger,
       });
@@ -364,8 +419,8 @@ describe('PetsDrawer Kill action', () => {
 
       if (entityStage !== 'gone') {
         expect(store().pets.map((p) => p.id)).toEqual([pet.id]);
-        expect(onRemovePet).not.toHaveBeenCalled();
-        expect(calls.filter((call) => call.method === 'delete')).toHaveLength(0);
+        expect(onCompleteDeath).not.toHaveBeenCalled();
+        expect(calls.filter((call) => call.name === 'finalize_pet_death')).toHaveLength(0);
       }
 
       const node = map.container.querySelector<HTMLElement>(`[data-pet-id="${pet.id}"]`);
@@ -375,15 +430,15 @@ describe('PetsDrawer Kill action', () => {
 
     expect(entityStages).toEqual(['lightning', 'reaper', 'portal_descent', 'gone']);
     expect(overlayStages).toEqual(['lightning', 'reaper', 'portal_descent', undefined]);
-    expect(onRemovePet).toHaveBeenCalledTimes(1);
-    expect(onRemovePet).toHaveBeenCalledWith(pet.id);
+    expect(onCompleteDeath).toHaveBeenCalledTimes(1);
+    expect(onCompleteDeath).toHaveBeenCalledWith(pet.id);
     expect(store().pets).toEqual([]);
 
     await store().refresh();
-    const deleteCalls = calls.filter((call) => call.method === 'delete');
-    expect(deleteCalls).toHaveLength(1);
-    expect(deleteCalls[0]!.table).toBe('pets');
-    expect(deleteCalls[0]!.filters).toContainEqual({ column: 'id', op: 'eq', value: pet.id });
+    const finalizeCalls = calls.filter((call) => call.name === 'finalize_pet_death');
+    expect(finalizeCalls).toHaveLength(1);
+    expect(finalizeCalls[0]!.args).toEqual({ p_pet_id: pet.id });
+    expect(serverPets).toEqual([]);
     expect(store().notice).toBeNull();
 
     sim.destroy();

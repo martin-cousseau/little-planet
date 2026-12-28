@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, type RefObject } from 'react';
 import { audioEngine } from '@/lib/audio';
+import { PetRealtimeChannel } from '@/features/pets/petRealtime';
+import { usePetStore } from '@/features/pets/petStore';
 import { loadPartner } from '@/lib/coupleSession';
 import { parseEquipped } from '@/lib/outfitAdapter';
 import { PartnerMotion } from '@/lib/realtime/partnerMotion';
@@ -35,6 +37,7 @@ export function useCoupleRealtime(outfitRev: number, onSessionExpired?: () => vo
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let connected = false;
+    let petChannel: PetRealtimeChannel | null = null;
 
     function showPartner(presence: PresenceStatePayload) {
       store().setPartnerPresence({
@@ -112,6 +115,26 @@ export function useCoupleRealtime(outfitRev: number, onSessionExpired?: () => vo
             supabaseAnonKey: token.anonKey,
             accessToken: token.accessToken,
           });
+          const client = next.getClient();
+          if (client && spaceId && userId) {
+            petChannel?.disconnect();
+            petChannel = new PetRealtimeChannel({
+              client,
+              spaceId,
+              userId,
+              onInsert: (pet) => usePetStore.getState().applyRemoteInsert(pet),
+              onUpdate: (pet) => usePetStore.getState().applyRemoteUpdate(pet),
+              onDelete: (petId) => usePetStore.getState().applyRemoteDelete(petId),
+              onPetDying: (payload) => usePetStore.getState().applyBroadcastDeathHint(payload),
+              onPetCalled: (payload) => usePetStore.getState().applyRemoteCall(payload),
+              onPetPatted: (payload) => usePetStore.getState().applyRemotePat(payload),
+              onSubscribed: () => {
+                if (active) void usePetStore.getState().sweepStaleAndRefresh();
+              },
+            });
+            petChannel.connect();
+            usePetStore.getState().attachRealtime(petChannel);
+          }
         }
         const wait = token.expiresAt * 1000 - Date.now() - RENEW_BEFORE_EXPIRY_MS;
         timer = setTimeout(() => void authorize(), Math.max(RETRY_MS, wait));
@@ -138,6 +161,9 @@ export function useCoupleRealtime(outfitRev: number, onSessionExpired?: () => vo
       active = false;
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisible);
+      usePetStore.getState().attachRealtime(null);
+      petChannel?.disconnect();
+      petChannel = null;
       next.disconnect();
       partnerMotion.reset();
       store().clearBubbles();

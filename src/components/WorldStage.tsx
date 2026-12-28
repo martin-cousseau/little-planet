@@ -154,6 +154,8 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
     const petSim = new PetSimulationController({
       baseGrid: world.grid,
       onRemovePet: (id) => usePetStore.getState().removePet(id),
+      onCompleteDeath: (id) => usePetStore.getState().completePetDeath(id),
+      onClaimNeglect: (id, pos) => void usePetStore.getState().claimNeglectDeath(id, pos),
       onSyncVitals: (id, vitals) => usePetStore.getState().setVitals(id, vitals),
       onDeathStagesChange: (stages) => {
         deathOverlayRef.current?.setDeathStages(stages);
@@ -163,6 +165,7 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       initialReaperId: initialPetStore.reaperTrigger?.id,
     });
     petSimRef.current = petSim;
+    usePetStore.getState().registerPositionReader((id) => petSim.getPetPosition(id));
 
     const entity = (
       id: string,
@@ -290,9 +293,11 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
         dtSeconds: dt,
         nowMs: now,
         wallNowMs: wallNow,
+        serverNowMs: petStoreState.getServerNowMs(),
         players,
         placements,
         pets: petStoreState.pets,
+        activeDeaths: petStoreState.activeDeaths,
         call: petStoreState.call,
         reaperTrigger: petStoreState.reaperTrigger,
       });
@@ -319,6 +324,7 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       window.removeEventListener('resize', resize);
       renderer.destroy();
       rendererRef.current = null;
+      usePetStore.getState().registerPositionReader(null);
       petSim.destroy();
       petSimRef.current = null;
       audioEngine.reaper.stopAll();
@@ -380,6 +386,9 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       if (!useBuildStore.getState().buildModeActive) {
         const hitPetId = renderer.pickPet({ x, y });
         if (hitPetId) {
+          if (petSimRef.current?.isDying(hitPetId) || usePetStore.getState().isPetDying(hitPetId)) {
+            return;
+          }
           const pos = petSimRef.current?.getPetPosition(hitPetId);
           usePetStore.getState().petInteraction(hitPetId, pos ?? undefined);
           return;
@@ -411,7 +420,9 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
     }
     const rect = event.currentTarget.getBoundingClientRect();
     const hit = renderer.pickPet({ x: event.clientX - rect.left, y: event.clientY - rect.top });
-    const nextCursor = hit ? 'pointer' : '';
+    const interactiveHit =
+      hit && !petSimRef.current?.isDying(hit) && !usePetStore.getState().isPetDying(hit);
+    const nextCursor = interactiveHit ? 'pointer' : '';
     if (event.currentTarget.style.cursor !== nextCursor) {
       event.currentTarget.style.cursor = nextCursor;
     }

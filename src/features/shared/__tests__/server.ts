@@ -3,9 +3,11 @@ import { vi } from 'vitest';
 export const SCOPE = { spaceId: 'space', userId: 'me', worldId: 'world' };
 
 export interface Call {
+  action?: string;
   method: 'select' | 'insert' | 'update' | 'delete';
   table: string;
   name?: string;
+  args?: Record<string, unknown>;
   values?: Record<string, unknown>;
   filters?: { column: string; op: string; value: unknown }[];
 }

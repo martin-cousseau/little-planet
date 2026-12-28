@@ -233,6 +233,11 @@ export class CoupleRealtimeManager {
     return this.status;
   }
 
+  /** Read-only handle to the shared Realtime client so sibling space channels reuse one socket. */
+  getClient(): SupabaseClient | null {
+    return this.client;
+  }
+
   isOfflineDemo(): boolean {
     return this.isDemoSession || this.shouldUseDemoFallback();
   }

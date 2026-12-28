@@ -545,10 +545,59 @@ export function applyPetCall(
 }
 
 /** Freezes horizontal motion immediately when the 3-stage Grim Reaper death sequence starts. */
-export function freezePetForDeath(state: PetAiState): PetAiState {
-  if (state.routineState === 'dying') return state;
+export function freezePetForDeath(
+  state: PetAiState,
+  grid?: WalkGrid,
+  target?: { x: number; y: number },
+  anchors: readonly PetAnchorPoint[] = SUNLIT_PET_ANCHORS,
+): PetAiState {
+  if (state.routineState === 'dying' && !target) return state;
+
+  let position = state.position;
+  let groundZ = state.groundZ;
+  let depthBaseZ = state.depthBaseZ;
+  let isPerched = state.isPerched;
+  let perchAnchorId = state.perchAnchorId;
+  let arcOffsetZ = state.arcOffsetZ;
+
+  if (target) {
+    let matchedPerch: PetAnchorPoint | null = null;
+    if (state.species === 'owl') {
+      let bestDist = 1.2;
+      for (const anchor of anchors) {
+        if (anchor.kind !== 'perch') continue;
+        const dist = Math.hypot(anchor.x - target.x, anchor.y - target.y);
+        if (dist <= bestDist) {
+          bestDist = dist;
+          matchedPerch = anchor;
+        }
+      }
+    }
+
+    if (matchedPerch) {
+      groundZ = matchedPerch.z;
+      depthBaseZ = matchedPerch.depthBaseZ;
+      isPerched = true;
+      perchAnchorId = matchedPerch.id;
+    } else {
+      groundZ = grid ? getElevationAt(grid, target.x, target.y) : state.groundZ;
+      depthBaseZ = groundZ;
+      isPerched = false;
+      perchAnchorId = null;
+    }
+
+    arcOffsetZ = 0;
+    position = { x: target.x, y: target.y, z: groundZ };
+  }
+
   return {
     ...state,
+    position,
+    groundZ,
+    depthBaseZ,
+    isPerched,
+    perchAnchorId,
+    arcOffsetZ,
     routineState: 'dying',
     action: 'idle',
     path: [],
@@ -559,8 +608,36 @@ export function freezePetForDeath(state: PetAiState): PetAiState {
     followingPlayerId: null,
     pendingAnchorId: null,
     pendingArrivalState: null,
-    dyingInitialArcZ: state.arcOffsetZ,
-    stateTimerSec: state.arcOffsetZ > 0 ? DYING_SETTLE_SECONDS : 0,
+    dyingInitialArcZ: arcOffsetZ,
+    stateTimerSec: arcOffsetZ > 0 ? DYING_SETTLE_SECONDS : 0,
+  };
+}
+
+/** Restores a pet from a cancelled (unconfirmed broadcast hint) death back to normal roaming. */
+export function unfreezePetFromDeath(state: PetAiState, grid: WalkGrid): PetAiState {
+  if (state.routineState !== 'dying') return state;
+  const landed =
+    state.species === 'owl' && state.isPerched
+      ? { x: state.position.x, y: state.position.y, z: state.groundZ }
+      : (nearestWalkable(grid, state.position.x, state.position.y) ?? {
+          x: state.position.x,
+          y: state.position.y,
+          z: getElevationAt(grid, state.position.x, state.position.y),
+        });
+  return {
+    ...state,
+    position: landed,
+    groundZ: landed.z,
+    depthBaseZ: state.isPerched ? state.depthBaseZ : landed.z,
+    arcOffsetZ: 0,
+    dyingInitialArcZ: 0,
+    routineState: state.isPerched ? 'perch' : 'idle',
+    action: 'idle',
+    path: [],
+    speed: 0,
+    flight: null,
+    hop: null,
+    stateTimerSec: 0.8,
   };
 }
 
