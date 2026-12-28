@@ -363,4 +363,33 @@ describe('feedback & bug report', () => {
     expect(document.querySelector('[role="presentation"]')).toBeNull();
     expect(document.activeElement).toBe(trigger);
   });
+
+  it('keeps FeedbackModal interactive inside pointer-events-none HUD ancestors and marks Settings inert while open', async () => {
+    const onClose = vi.fn();
+    await open(onClose);
+
+    const settingsWrapper = document.querySelector<HTMLElement>('[aria-label="Settings"]')?.parentElement;
+    expect(settingsWrapper).not.toBeNull();
+    expect(settingsWrapper!.hasAttribute('inert')).toBe(false);
+
+    const trigger = button(FEEDBACK_BUTTON)!;
+    await click(trigger);
+
+    const modalRoot = document.querySelector<HTMLElement>('[role="presentation"]');
+    expect(modalRoot).not.toBeNull();
+    expect(modalRoot!.className).toContain('pointer-events-auto');
+    expect(settingsWrapper!.hasAttribute('inert')).toBe(true);
+    expect(settingsWrapper!.getAttribute('aria-hidden')).toBe('true');
+
+    const cancelBtn = Array.from(modalRoot!.querySelectorAll<HTMLButtonElement>('button')).find(
+      (el) => el.textContent?.trim() === 'Cancel',
+    );
+    expect(cancelBtn).toBeDefined();
+    await click(cancelBtn!);
+
+    expect(document.querySelector('[role="presentation"]')).toBeNull();
+    expect(settingsWrapper!.hasAttribute('inert')).toBe(false);
+    expect(settingsWrapper!.getAttribute('aria-hidden')).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+  });
 });

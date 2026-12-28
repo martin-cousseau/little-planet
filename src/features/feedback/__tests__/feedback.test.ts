@@ -526,6 +526,24 @@ describe('FeedbackModal UI rendering', () => {
     expect(html).toContain('Submit');
   });
 
+  it('enables pointer events on its root wrapper and bounds height for mobile viewports without full-screen backdrop blur', () => {
+    const html = renderToStaticMarkup(
+      createElement(FeedbackModal, {
+        open: true,
+        onClose: () => {},
+        hubId: 'sunlit-conservatory',
+      }),
+    );
+
+    // Must explicitly restore pointer-events when mounted inside pointer-events-none HUD layers.
+    expect(html).toMatch(/class="[^"]*pointer-events-auto[^"]*"[^>]*role="presentation"/);
+    // Avoid stacked full-screen backdrop-blur layers over Canvas2D/glass panels on iOS WebKit.
+    expect(html).not.toContain('backdrop-blur-xs');
+    // Keep dialog scrollable inside 100dvh on mobile viewports when the virtual keyboard opens.
+    expect(html).toContain('max-h-[calc(100dvh-2rem)]');
+    expect(html).toContain('overflow-y-auto');
+  });
+
   it('formats context summary cleanly', () => {
     expect(
       formatContextSummary({

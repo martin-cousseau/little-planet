@@ -30,11 +30,20 @@ export function collectBrowserContext(overrides?: {
 }): FeedbackContext {
   const ctx: FeedbackContext = {};
   if (typeof window !== 'undefined') {
-    if (window.location?.pathname) {
-      ctx.pathname = window.location.pathname;
-    }
-    if (window.innerWidth > 0 && window.innerHeight > 0) {
-      ctx.viewport = `${Math.round(window.innerWidth)}x${Math.round(window.innerHeight)}`;
+    try {
+      if (window.location?.pathname) {
+        ctx.pathname = window.location.pathname;
+      }
+      if (
+        Number.isFinite(window.innerWidth) &&
+        Number.isFinite(window.innerHeight) &&
+        window.innerWidth > 0 &&
+        window.innerHeight > 0
+      ) {
+        ctx.viewport = `${Math.round(window.innerWidth)}x${Math.round(window.innerHeight)}`;
+      }
+    } catch {
+      // Ignore restricted browser environments where location/viewport reads fail.
     }
   }
   if (overrides?.hubId?.trim()) ctx.hubId = overrides.hubId.trim();

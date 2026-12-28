@@ -206,11 +206,19 @@ export function FeedbackModal({
 
   useEffect(() => {
     if (!open) return;
-    const frame = window.requestAnimationFrame(() => {
+    const focusAndSync = () => {
       setContext(collectBrowserContext({ hubId, appVersion }));
-      titleRef.current?.focus();
-    });
-    return () => window.cancelAnimationFrame(frame);
+      try {
+        titleRef.current?.focus({ preventScroll: true });
+      } catch {
+        // Ignore focus errors in detached or restricted environments.
+      }
+    };
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      const frame = window.requestAnimationFrame(focusAndSync);
+      return () => window.cancelAnimationFrame(frame);
+    }
+    focusAndSync();
   }, [open, hubId, appVersion]);
 
   useEffect(() => {
@@ -300,11 +308,17 @@ export function FeedbackModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center p-4"
+      style={{
+        paddingTop: 'calc(var(--safe-top) + 16px)',
+        paddingBottom: 'calc(var(--safe-bottom) + 16px)',
+        paddingLeft: 'calc(var(--safe-left) + 16px)',
+        paddingRight: 'calc(var(--safe-right) + 16px)',
+      }}
       role="presentation"
     >
       <div
-        className="fixed inset-0 bg-black/50 backdrop-blur-xs"
+        className="fixed inset-0 bg-[#1a1310]/55"
         aria-hidden="true"
         onClick={() => {
           if (!submitting) onClose();
@@ -315,7 +329,7 @@ export function FeedbackModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby={headingId}
-        className="lp-glass-panel lp-arrive relative z-10 w-full max-w-md rounded-2xl p-5 select-text"
+        className="lp-glass-panel lp-arrive relative z-10 max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto overscroll-contain rounded-2xl p-5 select-text"
       >
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -443,7 +457,7 @@ export function FeedbackModal({
                     setFieldErrors((prev) => ({ ...prev, title: undefined }));
                   }
                 }}
-                className="mt-1 w-full rounded-xl border border-[var(--lp-glass-border)] bg-black/25 px-3 py-2 text-sm text-[var(--lp-glass-ink)] placeholder:text-[var(--lp-glass-muted)]/60 focus:border-[var(--lp-glass-border-focus)] focus:outline-none disabled:opacity-50"
+                className="mt-1 w-full rounded-xl border border-[var(--lp-glass-border)] bg-black/25 px-3 py-2 text-base sm:text-sm text-[var(--lp-glass-ink)] placeholder:text-[var(--lp-glass-muted)]/60 focus:border-[var(--lp-glass-border-focus)] focus:outline-none disabled:opacity-50"
               />
               {fieldErrors.title ? (
                 <p className="mt-1 text-[11px] text-amber-300" role="alert">
@@ -477,7 +491,7 @@ export function FeedbackModal({
                     setFieldErrors((prev) => ({ ...prev, description: undefined }));
                   }
                 }}
-                className="mt-1 w-full resize-none rounded-xl border border-[var(--lp-glass-border)] bg-black/25 px-3 py-2 text-sm text-[var(--lp-glass-ink)] placeholder:text-[var(--lp-glass-muted)]/60 focus:border-[var(--lp-glass-border-focus)] focus:outline-none disabled:opacity-50"
+                className="mt-1 w-full resize-none rounded-xl border border-[var(--lp-glass-border)] bg-black/25 px-3 py-2 text-base sm:text-sm text-[var(--lp-glass-ink)] placeholder:text-[var(--lp-glass-muted)]/60 focus:border-[var(--lp-glass-border-focus)] focus:outline-none disabled:opacity-50"
               />
               {fieldErrors.description ? (
                 <p className="mt-1 text-[11px] text-amber-300" role="alert">

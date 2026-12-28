@@ -86,9 +86,16 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [feedbackOpen, onClose]);
 
+  const wasFeedbackOpenRef = useRef(false);
+  useEffect(() => {
+    if (wasFeedbackOpenRef.current && !feedbackOpen) {
+      feedbackButtonRef.current?.focus({ preventScroll: true });
+    }
+    wasFeedbackOpenRef.current = feedbackOpen;
+  }, [feedbackOpen]);
+
   const handleCloseFeedback = useCallback(() => {
     setFeedbackOpen(false);
-    feedbackButtonRef.current?.focus({ preventScroll: true });
   }, []);
 
   return (
@@ -96,6 +103,7 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
       <div
         className="pointer-events-auto fixed inset-0 z-40 flex items-end justify-center md:justify-end"
         aria-hidden={feedbackOpen || undefined}
+        inert={feedbackOpen || undefined}
       >
         <button
           type="button"
