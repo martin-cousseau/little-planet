@@ -1,6 +1,7 @@
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { isNotConfigured, RequestError } from '@/lib/supabase/client';
 import { bootstrapGym, sendGymWrite } from '@/lib/supabase/gym';
+import { notifyGymSyncCompleted } from '../rewards/rewardsSync';
 import {
   deviceStorage,
   discardRejected,
@@ -117,7 +118,11 @@ export function createGymStore({
       show(server);
       const { sent, unreachable } = await flushQueue(api.send, storage);
       if (unreachable) return disconnect(unreachable);
-      if (sent > 0) show(await api.bootstrap(spaceId));
+      if (sent > 0) {
+        const latest = await api.bootstrap(spaceId);
+        show(latest);
+        notifyGymSyncCompleted(latest.spaceId ?? spaceId);
+      }
       state.setState({ status: 'synced', ...queueCounts() });
     } catch (error) {
       disconnect(error);
@@ -131,9 +136,12 @@ export function createGymStore({
     }
     if (loadQueue(storage).length === 0) return;
     state.setState({ status: 'syncing' });
-    const { unreachable } = await flushQueue(api.send, storage);
+    const { sent, unreachable } = await flushQueue(api.send, storage);
     if (unreachable) disconnect(unreachable);
-    else state.setState({ status: 'synced', ...queueCounts() });
+    else {
+      state.setState({ status: 'synced', ...queueCounts() });
+      if (sent > 0) notifyGymSyncCompleted(state.getState().gym.spaceId ?? spaceId);
+    }
   }
 
   // One request sequence at a time. Otherwise a slow bootstrap could overwrite

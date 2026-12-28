@@ -6,6 +6,7 @@ import { useStore } from 'zustand';
 import { audioEngine } from '@/lib/audio';
 import { onAuthChange } from '@/lib/supabase/client';
 import { onReconnect } from '@/lib/supabase/gym';
+import { usePlanetRewardsStore } from '../rewards/checkinRewards';
 import { CelebrationOverlay } from './CelebrationOverlay';
 import { primeChime } from './chime';
 import { plural } from './format';
@@ -115,6 +116,9 @@ function SyncPill({
 function GymTracker({ onClose, userId, spaceId }: GymTrackerScreenProps) {
   const [store] = useState(() => createGymStore({ userId, spaceId }));
   const { gym, draft, status, pending, rejected } = useStore(store.state);
+  const planetBalance = usePlanetRewardsStore((state) => state.balance);
+  const planetMode = usePlanetRewardsStore((state) => state.mode);
+  const planetSpaceId = usePlanetRewardsStore((state) => state.spaceId);
   const [tab, setTab] = useState<Tab>('train');
   const [celebration, setCelebration] = useState<RewardSummary | null>(null);
 
@@ -175,6 +179,13 @@ function GymTracker({ onClose, userId, spaceId }: GymTrackerScreenProps) {
   }
 
   const gifts = new Set(gym.gifts.map((gift) => gift.key)).size;
+  const headerCoinBalance =
+    !gym.spaceId && planetMode === 'local'
+      ? gym.coinBalance + planetBalance
+      : gym.spaceId && planetMode === 'remote' && planetSpaceId === gym.spaceId
+        ? Math.max(gym.coinBalance, planetBalance)
+        : gym.coinBalance;
+  const formattedHeaderCoins = headerCoinBalance.toLocaleString('en-US');
   return (
     <>
       <div inert={celebration !== null} className="flex h-full flex-col">
@@ -186,12 +197,12 @@ function GymTracker({ onClose, userId, spaceId }: GymTrackerScreenProps) {
             <button
               type="button"
               onClick={() => setTab('rewards')}
-              aria-label={`${gym.coinBalance} Sunlit Coins, ${plural(gifts, 'gift')} unlocked`}
+              aria-label={`${formattedHeaderCoins} Sunlit Coins, ${plural(gifts, 'gift')} unlocked`}
               className="inline-flex h-11 items-center gap-3 rounded-xl px-2 font-mono text-[15px] font-semibold tabular-nums hover:bg-[#2A201B]"
             >
               <span className="inline-flex items-center gap-1.5">
                 <CoinIcon />
-                {gym.coinBalance.toLocaleString('en-US')}
+                {formattedHeaderCoins}
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <GiftIcon size={18} />

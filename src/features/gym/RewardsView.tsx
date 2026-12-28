@@ -1,7 +1,6 @@
 'use client';
 
 import { DAILY_CHECKIN_COIN_REWARD, usePlanetRewardsStore } from '../rewards/checkinRewards';
-import { PlanetBalanceBadge } from '../rewards/PlanetBalanceBadge';
 import { formatDay, plural } from './format';
 import { CoinIcon, GiftArt } from './icons';
 import { BASE_COINS, COINS_PER_PR, COINS_PER_SET, GIFT_MILESTONES } from './rewards';
@@ -24,13 +23,13 @@ export function RewardsView({ gym }: { gym: GymState }) {
   return (
     <div className="space-y-5">
       <section aria-label="Sunlit Coins" className="px-1">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-2xl font-bold tracking-tight">Sunlit Coins</h2>
-          <PlanetBalanceBadge balance={displayBalance} compact />
-        </div>
-        <p className="mt-2 flex items-center gap-3 font-mono text-5xl font-semibold tabular-nums text-[#F59E0B]">
+        <h2 className="text-2xl font-bold tracking-tight">Sunlit Coins</h2>
+        <p
+          aria-label={`Shared Planet Balance: ${displayBalance.toLocaleString('en-US')} Sunlit Coins`}
+          className="mt-2 flex items-center gap-3 font-mono text-5xl font-semibold tabular-nums text-[#F59E0B]"
+        >
           <CoinIcon size={38} />
-          {displayBalance.toLocaleString('en-US')}
+          <span aria-hidden="true">{displayBalance.toLocaleString('en-US')}</span>
         </p>
         <p className={`mt-3 text-[15px] ${MUTED}`}>
           Your first daily check-in earns {DAILY_CHECKIN_COIN_REWARD} Sunlit Coins. Each workout

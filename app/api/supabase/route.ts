@@ -203,6 +203,18 @@ const setPartnerNickname = z.strictObject({
     .transform((value) => value || null),
 });
 
+function isValidCalendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+const dailyCheckinRewardStatus = z.strictObject({
+  action: z.literal('daily_checkin_reward_status'),
+  spaceId: z.uuid(),
+  checkinDate: z.string().refine(isValidCalendarDate, 'Invalid calendar date'),
+});
+
 const email = z.email().max(254);
 const requestSchema = z.union([
   z.strictObject({ action: z.literal('send_otp'), email }),
@@ -225,6 +237,7 @@ const requestSchema = z.union([
   z.strictObject({ action: z.literal('sign_out') }),
   z.strictObject({ action: z.literal('realtime_token') }),
   setPartnerNickname,
+  dailyCheckinRewardStatus,
   rest,
   rpc,
 ]);
@@ -401,6 +414,32 @@ async function updatePartnerNickname(
   return reply({ partnerNickname: nickname });
 }
 
+/**
+ * Checks whether the authenticated caller has already earned their daily
+ * check-in reward in `spaceId` for `checkinDate`. Read-only; derives the user
+ * exclusively from the verified session token and enforces space membership.
+ */
+async function getDailyCheckinRewardStatus(
+  token: string | undefined,
+  spaceId: string,
+  checkinDate: string,
+): Promise<NextResponse> {
+  const user = await requireUser(token);
+  const membership = await supabase(
+    `/rest/v1/space_members?select=user_id&space_id=eq.${spaceId}&user_id=eq.${user.id}&limit=1`,
+    { token, method: 'GET' },
+  );
+  if (!Array.isArray(membership) || membership.length === 0) {
+    return fail(403, 'You are not a member of this space.');
+  }
+  const sourceRef = `daily_checkin:${user.id}:${checkinDate}`;
+  const rows = await supabase(
+    `/rest/v1/space_currency_ledger?select=id&space_id=eq.${spaceId}&source_ref=eq.${encodeURIComponent(sourceRef)}&limit=1`,
+    { token, method: 'GET' },
+  );
+  return reply({ claimed: Array.isArray(rows) && rows.length > 0 });
+}
+
 export async function POST(request: NextRequest): Promise<NextResponse> {
   if (!isJsonRequest(request)) return fail(415, 'Expected application/json.');
   if (!isSameOrigin(request)) return fail(403, 'Cross-origin requests are not allowed.');
@@ -438,6 +477,12 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       return withAuth(
         request,
         (token) => updatePartnerNickname(token, input.spaceId, input.nickname),
+        onError,
+      );
+    case 'daily_checkin_reward_status':
+      return withAuth(
+        request,
+        (token) => getDailyCheckinRewardStatus(token, input.spaceId, input.checkinDate),
         onError,
       );
     case 'rest':

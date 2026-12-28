@@ -13,10 +13,27 @@ afterEach(() => {
 
 // Server rendering reads the store's initial state, which is the local preview.
 describe('couple controls', () => {
-  it('names the partner and offers a rename in the HUD pill', () => {
+  it('names the partner in the top-bar HUD pill without exposing a rename control', () => {
     const html = renderToStaticMarkup(createElement(EspressoHud));
     expect(html).toContain('aria-label="Partner: Local demo"');
-    expect(html).toContain('aria-label="Rename Partner"');
+    expect(html).toContain('Partner');
+    expect(html).not.toContain('aria-label="Rename');
+    expect(html).not.toContain('aria-label="Partner nickname"');
+    expect(html).not.toContain('<input');
+  });
+
+  it('keeps top-bar hub switcher, coin pill, partner presence, and wardrobe button while limiting rename to the wardrobe', () => {
+    const topBarHtml = renderToStaticMarkup(createElement(EspressoHud));
+    expect(topBarHtml).toContain('data-testid="coin-hud-pill"');
+    expect(topBarHtml).toContain('aria-label="Switch world hub:');
+    expect(topBarHtml).toContain('aria-label="Partner: Local demo"');
+    expect(topBarHtml).toContain('aria-label="Open wardrobe"');
+    expect(topBarHtml).not.toContain('aria-label="Rename');
+    expect(topBarHtml).not.toContain('aria-label="Partner nickname"');
+    expect(topBarHtml).not.toContain('<input');
+
+    const wardrobeHtml = renderToStaticMarkup(createElement(WardrobeSheet, { onClose: () => {} }));
+    expect(wardrobeHtml).toContain('aria-label="Rename Partner"');
   });
 
   it('opens the wardrobe on Me, with the partner one tap away, and renders a crisp NB3 character preview', () => {
@@ -27,12 +44,18 @@ describe('couple controls', () => {
     // Uses crisp NB3 character sprite preview (not pixelated procedural PaperDoll canvas).
     expect(html).toContain('role="img"');
     expect(html).toContain('aria-label="Live avatar outfit preview"');
-    expect(html).toContain('/assets/characters/male_nb3_4x3.png');
+    expect(html).toContain('/assets/characters/hair/male_soft_bob_nb3_4x3.png');
     expect(html).not.toContain('<canvas');
     expect(html).not.toContain('pixelated');
 
-    // Resolves female NB3 sheet for store outfits with wavy-long hair, pleated-skirt, or explicit presentation.
-    const femalePres = resolveNb3Presentation({ hairStyle: 'wavy-long', bottom: 'charcoal-trousers' });
+    // Resolves female NB3 sheet for store outfits with explicit female presentation or pleated-skirt;
+    // picking wavy-long hair alone never switches a male/unset avatar to female.
+    expect(resolveNb3Presentation({ hairStyle: 'wavy-long', bottom: 'charcoal-trousers' })).toBe('male');
+    const femalePres = resolveNb3Presentation({
+      presentation: 'female',
+      hairStyle: 'wavy-long',
+      bottom: 'charcoal-trousers',
+    });
     expect(femalePres).toBe('female');
     expect(resolveNb3Presentation({ hairStyle: 'soft-bob', bottom: 'pleated-skirt' })).toBe('female');
     const femaleHtml = renderToStaticMarkup(

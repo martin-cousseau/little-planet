@@ -676,6 +676,25 @@ export async function getSpaceCoinBalance(spaceId: string): Promise<number> {
   return typeof row?.balance === 'number' ? row.balance : 0;
 }
 
+export type DailyCheckinRewardStatusResult = {
+  claimed: boolean;
+};
+
+/**
+ * Checks whether the authenticated caller has a confirmed daily check-in
+ * ledger entry in `spaceId` for `checkinDate` (YYYY-MM-DD).
+ */
+export async function getDailyCheckinRewardStatus(
+  spaceId: string,
+  checkinDate: string,
+): Promise<DailyCheckinRewardStatusResult> {
+  const result = await call<DailyCheckinRewardStatusResult>('daily_checkin_reward_status', {
+    spaceId,
+    checkinDate,
+  });
+  return { claimed: Boolean(result?.claimed) };
+}
+
 const VALID_PET_SPECIES: readonly PetSpecies[] = ['cat', 'dog', 'bunny', 'fox', 'shiba', 'owl'];
 const VALID_PET_MOODS: readonly PetMood[] = ['happy', 'playful', 'sleepy', 'curious', 'loved'];
 

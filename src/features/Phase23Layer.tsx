@@ -2,7 +2,7 @@
 
 import './phase23.css';
 
-import { useCallback, useEffect, useState, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { WalkGrid } from '@/engine/pathfinding';
 import { useWorldStore } from '@/store/worldStore';
 import { BuildModeDrawer } from './build/BuildModeDrawer';
@@ -13,6 +13,8 @@ import { useLifeStore } from './life/lifeStore';
 import { LifeModulesDrawer } from './life/LifeModulesDrawer';
 import { PetsDrawer } from './pets/PetsDrawer';
 import { usePetStore } from './pets/petStore';
+import { usePlanetRewardsStore } from './rewards/checkinRewards';
+import { requestScopedBalanceRefresh } from './rewards/rewardsSync';
 import { useFeatureUi, type FeaturePanel } from './shared/featureUi';
 import { ArmchairIcon, DumbbellIcon, PawIcon, SproutIcon, type IconProps } from './shared/icons';
 import type { WorldView } from './shared/worldView';
@@ -23,6 +25,9 @@ const DOCK: { panel: Exclude<FeaturePanel, 'none'>; label: string; icon: (props:
   { panel: 'pets', label: 'Pets', icon: PawIcon },
   { panel: 'life', label: 'Life Hub', icon: SproutIcon },
 ];
+
+/** Low-frequency foreground fallback refresh covering missed hints or standalone Gym sessions. */
+const REWARDS_FOREGROUND_REFRESH_MS = 60_000;
 
 /** Loads everything for whoever is signed in, and forgets it when they leave. */
 function useFeatureData(grid: WalkGrid) {
@@ -39,6 +44,7 @@ function useFeatureData(grid: WalkGrid) {
     void useBuildStore.getState().hydrate(scope);
     void usePetStore.getState().hydrate(scope, { sweepStale: true });
     void useLifeStore.getState().hydrate(scope);
+    usePlanetRewardsStore.getState().syncLocalGymBalance();
     // The partner may have been busy while this tab was away.
     function onVisible() {
       if (document.visibilityState !== 'visible') return;
@@ -46,8 +52,26 @@ function useFeatureData(grid: WalkGrid) {
       void usePetStore.getState().sweepStaleAndRefresh();
       void useLifeStore.getState().refresh();
     }
+    function onOnline() {
+      if (spaceId && userId) {
+        requestScopedBalanceRefresh(spaceId);
+      }
+    }
     document.addEventListener('visibilitychange', onVisible);
-    return () => document.removeEventListener('visibilitychange', onVisible);
+    window.addEventListener('online', onOnline);
+    const fallbackTimer =
+      spaceId && userId
+        ? window.setInterval(() => {
+            if (document.visibilityState !== 'visible') return;
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+            requestScopedBalanceRefresh(spaceId);
+          }, REWARDS_FOREGROUND_REFRESH_MS)
+        : undefined;
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('online', onOnline);
+      if (fallbackTimer !== undefined) window.clearInterval(fallbackTimer);
+    };
   }, [spaceId, userId, worldId]);
 
   // The journal of one player must never be there for the next.
@@ -95,6 +119,7 @@ export function Phase23Layer({ rendererRef, grid }: Phase23LayerProps) {
   const open = useFeatureUi((state) => state.open);
   const close = useFeatureUi((state) => state.close);
   const [gymOpen, setGymOpen] = useState(false);
+  const wasGymOpenRef = useRef(false);
   const spaceId = useWorldStore((state) => state.spaceId);
   const userId = useWorldStore((state) => state.userId);
   // Chat is the one HUD sheet that leaves room for the rest.
@@ -102,6 +127,19 @@ export function Phase23Layer({ rendererRef, grid }: Phase23LayerProps) {
     (state) => state.activeSheet !== 'none' && state.activeSheet !== 'chat',
   );
   useFeatureData(grid);
+
+  // Refresh the shared or guest-preview coin balance whenever the Gym modal closes.
+  useEffect(() => {
+    if (wasGymOpenRef.current && !gymOpen) {
+      const rewards = usePlanetRewardsStore.getState();
+      if (rewards.mode === 'remote') {
+        void rewards.refresh();
+      } else {
+        rewards.syncLocalGymBalance();
+      }
+    }
+    wasGymOpenRef.current = gymOpen;
+  }, [gymOpen]);
 
   // The HUD has sheets of its own. The one that was opened last stays.
   useEffect(() => {

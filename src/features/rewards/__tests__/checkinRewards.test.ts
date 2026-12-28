@@ -10,6 +10,7 @@ import { useLifeStore } from '../../life/lifeStore';
 import type { CheckinInput } from '../../life/types';
 import { button, byLabel, click, mount } from '../../shared/__tests__/dom';
 import { mockProxy } from '../../shared/__tests__/server';
+import { LiveWorldNotices } from '../RewardToast';
 import {
   applyDailyCheckinReward,
   checkinSourceRef,
@@ -246,29 +247,34 @@ describe('client wiring (local fallback and Supabase RPC)', () => {
 });
 
 describe('CheckInPanel and RewardsView UI', () => {
-  it('shows Shared Planet Balance and warm toast on first submit, and no toast on same-day edit', async () => {
-    const view = await mount(createElement(CheckInPanel));
+  it('omits in-menu balance badges and raises the world-level reward toast only on first submit', async () => {
+    const view = await mount(
+      createElement('div', null, createElement(CheckInPanel), createElement(LiveWorldNotices)),
+    );
     try {
-      expect(byLabel('Shared Planet Balance')?.textContent).toContain('Shared Planet Balance');
-      expect(byLabel('Shared Planet Balance: 0 Sunlit Coins')).not.toBeNull();
-      expect(document.body.textContent).not.toContain(DAILY_CHECKIN_TOAST_MESSAGE);
+      // Balance badges moved out of the Check-in drawer into the top-left HUD.
+      expect(byLabel('Shared Planet Balance')).toBeNull();
+      expect(byLabel('Shared Planet Balance: 0 Sunlit Coins')).toBeNull();
+      expect(document.querySelector('[data-testid="reward-toast"]')).toBeNull();
 
-      // Submit first check-in for today.
+      // Submit first check-in for today -> +25 reward + world-level toast.
       await click(button('Check in'));
-      expect(byLabel('Shared Planet Balance: 25 Sunlit Coins')).not.toBeNull();
-      expect(document.body.textContent).toContain(DAILY_CHECKIN_TOAST_MESSAGE);
+      expect(usePlanetRewardsStore.getState().balance).toBe(25);
+      const toast = document.querySelector('[data-testid="reward-toast"]');
+      expect(toast).not.toBeNull();
+      expect(toast?.textContent).toContain(DAILY_CHECKIN_TOAST_MESSAGE);
 
-      // Edit the same day by picking another mood and submitting the update.
+      // Edit the same day by picking another mood and submitting the update -> no toast or extra coins.
       await click(button('Radiant'));
       await click(button('Update check-in'));
-      expect(byLabel('Shared Planet Balance: 25 Sunlit Coins')).not.toBeNull();
-      expect(document.body.textContent).not.toContain(DAILY_CHECKIN_TOAST_MESSAGE);
+      expect(usePlanetRewardsStore.getState().balance).toBe(25);
+      expect(document.querySelector('[data-testid="reward-toast"]')).toBeNull();
     } finally {
       await view.unmount();
     }
   });
 
-  it('displays the Shared Planet Balance badge inside RewardsView', async () => {
+  it('displays a single accessible Shared Planet Balance summary inside RewardsView', async () => {
     await usePlanetRewardsStore.getState().awardDailyCheckin('2026-03-10');
     const view = await mount(
       createElement(RewardsView, {
@@ -276,7 +282,10 @@ describe('CheckInPanel and RewardsView UI', () => {
       }),
     );
     try {
-      expect(byLabel('Shared Planet Balance: 75 Sunlit Coins')).not.toBeNull();
+      const summaries = document.querySelectorAll(
+        '[aria-label="Shared Planet Balance: 75 Sunlit Coins"]',
+      );
+      expect(summaries).toHaveLength(1);
       expect(document.body.textContent).toContain('25 Sunlit Coins');
     } finally {
       await view.unmount();

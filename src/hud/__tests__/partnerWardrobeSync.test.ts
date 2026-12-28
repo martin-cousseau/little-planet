@@ -454,6 +454,95 @@ describe('WardrobeSheet partner reactivity & Avatar style toggle', () => {
     expect(html).not.toContain('<img');
     expect(html).not.toContain('pixelated');
   });
+
+  it('re-renders Nb3CharacterPreview automatically when a hairstyle sheet decodes and when hair style changes', async () => {
+    const pendingLoads = new Map<string, { img: Record<string, unknown>; resolve: () => void }>();
+    class FakeImage {
+      width = 288;
+      height = 576;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      private _src = '';
+      get src() {
+        return this._src;
+      }
+      set src(url: string) {
+        this._src = url;
+        pendingLoads.set(url, {
+          img: this as unknown as Record<string, unknown>,
+          resolve: () => this.onload?.(),
+        });
+      }
+    }
+    vi.stubGlobal('Image', FakeImage);
+
+    const origCreateElement = document.createElement.bind(document);
+    const createElementSpy = vi
+      .spyOn(document, 'createElement')
+      .mockImplementation((tagName: string, options?: ElementCreationOptions) => {
+        if (tagName.toLowerCase() === 'canvas') {
+          let drawnSrc = '';
+          const pixels = new Uint8ClampedArray(NB3_CELL_WIDTH * NB3_CELL_HEIGHT * 4);
+          const ctx = {
+            imageSmoothingEnabled: false,
+            clearRect: vi.fn(),
+            drawImage: vi.fn((img: { src?: string }) => {
+              drawnSrc = img.src ?? '';
+            }),
+            getImageData: () => ({ data: pixels, width: NB3_CELL_WIDTH, height: NB3_CELL_HEIGHT }),
+            putImageData: vi.fn(),
+          };
+          return {
+            width: NB3_CELL_WIDTH,
+            height: NB3_CELL_HEIGHT,
+            getContext: () => ctx,
+            toDataURL: () => `data:image/png;base64,${Buffer.from(drawnSrc).toString('base64')}`,
+          } as unknown as HTMLCanvasElement;
+        }
+        return origCreateElement(tagName, options);
+      });
+
+    try {
+      store().setLocalOutfit({
+        ...DEFAULT_OUTFIT,
+        presentation: 'male',
+        hairStyle: 'wavy-long',
+      });
+      mounted = await mount(createElement(WardrobeSheet, { onClose: () => {} }));
+
+      const preview = () =>
+        document.querySelector<HTMLElement>('[aria-label="Live avatar outfit preview"]');
+      const wavyUrl = '/assets/characters/hair/male_wavy_long_nb3_4x3.png';
+      const expectedWavyData = `data:image/png;base64,${Buffer.from(wavyUrl).toString('base64')}`;
+
+      // While wavy-long sheet is still pending, the raw fallback already points at the wavy-long sheet.
+      expect(preview()?.style.backgroundImage).toContain(wavyUrl);
+      expect(pendingLoads.has(wavyUrl)).toBe(true);
+
+      // Once wavy-long finishes decoding, preview re-renders automatically with wavy-long.
+      pendingLoads.get(wavyUrl)!.resolve();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(preview()?.style.backgroundImage).toContain(expectedWavyData);
+
+      // Selecting High Bun triggers loading male_high_bun and updates preview once decoded.
+      const highBunBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(
+        (btn) => btn.textContent?.trim() === 'High Bun',
+      );
+      expect(highBunBtn).toBeTruthy();
+      await click(highBunBtn!);
+
+      const highBunUrl = '/assets/characters/hair/male_high_bun_nb3_4x3.png';
+      const expectedHighBunData = `data:image/png;base64,${Buffer.from(highBunUrl).toString('base64')}`;
+      expect(pendingLoads.has(highBunUrl)).toBe(true);
+
+      pendingLoads.get(highBunUrl)!.resolve();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(preview()?.style.backgroundImage).toContain(expectedHighBunData);
+      expect(preview()?.getAttribute('data-nb3-character')).toBe('male');
+    } finally {
+      createElementSpy.mockRestore();
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

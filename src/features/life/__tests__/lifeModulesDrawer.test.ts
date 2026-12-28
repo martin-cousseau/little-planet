@@ -53,4 +53,15 @@ describe('LifeModulesDrawer Cycle Tracker visibility', () => {
       await view.unmount();
     }
   });
+
+  it('does not render a redundant coin balance badge inside the drawer header or check-in panel', async () => {
+    useFeatureUi.getState().open('life', 'checkin');
+    const view = await mount(createElement(LifeModulesDrawer, { onClose: vi.fn() }));
+    try {
+      expect(document.querySelector('[aria-label^="Shared Planet Balance"]')).toBeNull();
+      expect(document.querySelector('[data-testid="coin-hud-pill"]')).toBeNull();
+    } finally {
+      await view.unmount();
+    }
+  });
 });
