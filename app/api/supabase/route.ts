@@ -151,6 +151,26 @@ const rpc = z.discriminatedUnion('name', [
     name: z.literal('get_space_coin_balance'),
     args: z.strictObject({ p_space_id: z.uuid() }),
   }),
+  z.strictObject({
+    action: z.literal('rpc'),
+    name: z.literal('begin_pet_death'),
+    args: z.strictObject({
+      p_pet_id: z.uuid(),
+      p_reason: z.enum(['killed', 'neglect']),
+      p_x: z.number().finite().min(0).max(64).optional(),
+      p_y: z.number().finite().min(0).max(64).optional(),
+    }),
+  }),
+  z.strictObject({
+    action: z.literal('rpc'),
+    name: z.literal('finalize_pet_death'),
+    args: z.strictObject({ p_pet_id: z.uuid() }),
+  }),
+  z.strictObject({
+    action: z.literal('rpc'),
+    name: z.literal('sweep_stale_pet_deaths'),
+    args: z.strictObject({ p_space_id: z.uuid() }),
+  }),
 ]);
 
 const setPartnerNickname = z.strictObject({

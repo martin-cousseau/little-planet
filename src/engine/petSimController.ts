@@ -1,7 +1,7 @@
 import { withFurniture, type Placed } from '@/features/build/placement';
 import { createPetDeathMachine, PET_DEATH_TIMINGS, type PetDeathMachine } from '@/features/pets/petDeath';
 import { isPetNeglectedToDeath } from '@/features/pets/petLife';
-import type { PetCall, ReaperTrigger } from '@/features/pets/petStore';
+import type { ActiveDeathRecord, PetCall, ReaperTrigger } from '@/features/pets/petStore';
 import { findCoat } from '@/features/pets/species';
 import type { Pet } from '@/lib/supabase/client';
 import type { WorldPoint } from './isoMath';
@@ -13,6 +13,7 @@ import {
   freezePetForDeath,
   stepPetAi,
   toPetEntity,
+  unfreezePetFromDeath,
   type PetAiState,
   type PetPlayerRef,
 } from './petAi';
@@ -33,6 +34,10 @@ interface PetRuntime {
 export interface PetSimulationOptions {
   baseGrid: WalkGrid;
   onRemovePet: (petId: string) => void;
+  /** Called once when a death sequence finishes; falls back to `onRemovePet` if omitted. */
+  onCompleteDeath?: (petId: string) => void;
+  /** Called once per neglected pet to ask Postgres `begin_pet_death('neglect')` instead of starting locally. */
+  onClaimNeglect?: (petId: string, position: WorldPoint) => void;
   onSyncVitals: (petId: string, vitals: { mood: PetMood; energy: number }) => void;
   onDeathStagesChange?: (stages: Record<string, PetDeathStage>) => void;
   initialCallId?: number;
@@ -43,9 +48,13 @@ export interface PetSimulationFrameInput {
   dtSeconds: number;
   nowMs: number;
   wallNowMs: number;
+  /** Server-calibrated Unix timestamp in ms; defaults to `wallNowMs`. */
+  serverNowMs?: number;
   players: readonly PetPlayerRef[];
   placements: readonly Placed[];
   pets: readonly Pet[];
+  /** Authoritative & hint synchronized deaths tracked by `petStore`. */
+  activeDeaths?: Readonly<Record<string, ActiveDeathRecord>>;
   call: PetCall | null;
   reaperTrigger: ReaperTrigger | null;
 }
@@ -77,7 +86,9 @@ export class PetSimulationController {
   private lastPlacementsRef: readonly Placed[] | null = null;
   private effectiveGrid: WalkGrid;
   private readonly runtimes = new Map<string, PetRuntime>();
-  private readonly deathTotalElapsedMs = new Map<string, number>();
+  private readonly syncedDeathIds = new Set<string>();
+  private readonly syncedDeathCoords = new Map<string, { x: number; y: number }>();
+  private readonly neglectClaimedPettedAt = new Map<string, string | null>();
   private readonly deathMachine: PetDeathMachine;
   private handledCallId: number | undefined;
   private handledReaperId: number | undefined;
@@ -88,7 +99,14 @@ export class PetSimulationController {
     this.handledCallId = options.initialCallId;
     this.handledReaperId = options.initialReaperId;
     this.deathMachine = createPetDeathMachine((petId) => {
-      options.onRemovePet(petId);
+      this.syncedDeathIds.delete(petId);
+      this.syncedDeathCoords.delete(petId);
+      this.neglectClaimedPettedAt.delete(petId);
+      if (options.onCompleteDeath) {
+        options.onCompleteDeath(petId);
+      } else {
+        options.onRemovePet(petId);
+      }
     });
   }
 
@@ -106,10 +124,26 @@ export class PetSimulationController {
   }
 
   step(input: PetSimulationFrameInput): PetEntity[] {
-    const { dtSeconds, nowMs, wallNowMs, players, placements, pets, call, reaperTrigger } = input;
+    const {
+      dtSeconds,
+      nowMs,
+      wallNowMs,
+      players,
+      placements,
+      pets,
+      call,
+      reaperTrigger,
+    } = input;
+    const effectiveServerNowMs = input.serverNowMs ?? wallNowMs;
+    const activeDeaths = input.activeDeaths ?? {};
 
     // Fast path: 0 pets and nothing active to clean up.
-    if (pets.length === 0 && this.runtimes.size === 0 && this.deathTotalElapsedMs.size === 0) {
+    if (
+      pets.length === 0 &&
+      this.runtimes.size === 0 &&
+      this.syncedDeathIds.size === 0 &&
+      Object.keys(this.deathMachine.getSnapshot()).length === 0
+    ) {
       this.handledCallId = call?.id;
       this.handledReaperId = reaperTrigger?.id;
       return [];
@@ -122,6 +156,7 @@ export class PetSimulationController {
     }
 
     let deathChanged = false;
+    const completedSet = new Set<string>();
 
     // Prune runtimes for pets removed from the store.
     if (this.runtimes.size > 0) {
@@ -129,31 +164,36 @@ export class PetSimulationController {
       for (const id of this.runtimes.keys()) {
         if (!presentIds.has(id)) {
           this.runtimes.delete(id);
+          this.syncedDeathIds.delete(id);
+          this.syncedDeathCoords.delete(id);
+          this.neglectClaimedPettedAt.delete(id);
           if (this.deathMachine.isDying(id)) {
             this.deathMachine.cancel(id);
             deathChanged = true;
           }
-          this.deathTotalElapsedMs.delete(id);
         }
       }
     }
 
-    // Dev/test reaper trigger hook.
-    if (reaperTrigger && reaperTrigger.id !== this.handledReaperId) {
-      this.handledReaperId = reaperTrigger.id;
-      if (pets.some((p) => p.id === reaperTrigger.petId) && !this.deathMachine.isDying(reaperTrigger.petId)) {
-        this.deathMachine.start(reaperTrigger.petId);
-        this.deathTotalElapsedMs.set(reaperTrigger.petId, 0);
-        deathChanged = true;
+    // Cancel any unconfirmed broadcast death hints that were rejected on DB verification.
+    for (const id of [...this.syncedDeathIds]) {
+      if (!(id in activeDeaths)) {
+        this.syncedDeathIds.delete(id);
+        this.syncedDeathCoords.delete(id);
+        if (this.deathMachine.isDying(id)) {
+          this.deathMachine.cancel(id);
+          deathChanged = true;
+        }
+        const runtime = this.runtimes.get(id);
+        if (runtime && runtime.state.routineState === 'dying') {
+          runtime.state = unfreezePetFromDeath(runtime.state, this.effectiveGrid);
+        }
       }
     }
 
-    const dt = Math.max(0, dtSeconds);
-    const dtMs = dt * 1000;
-
+    // Ensure runtimes exist for all present pets before processing death triggers.
     for (const pet of pets) {
-      let runtime = this.runtimes.get(pet.id);
-      if (!runtime) {
+      if (!this.runtimes.has(pet.id)) {
         const state = createPetAiState(
           {
             id: pet.id,
@@ -165,19 +205,87 @@ export class PetSimulationController {
           },
           this.effectiveGrid,
         );
-        runtime = {
+        this.runtimes.set(pet.id, {
           state,
           lastPettedAt: pet.last_petted_at,
           lastVitalsSyncMs: nowMs,
-        };
-        this.runtimes.set(pet.id, runtime);
+        });
       }
+    }
 
-      // Trigger silent neglect death when life reaches 0%.
-      if (!this.deathMachine.isDying(pet.id) && isPetNeglectedToDeath(pet, wallNowMs)) {
-        this.deathMachine.start(pet.id);
-        this.deathTotalElapsedMs.set(pet.id, 0);
+    // Apply synchronized activeDeaths (from begin_pet_death, broadcast hint, or Postgres UPDATE).
+    for (const [petId, record] of Object.entries(activeDeaths)) {
+      const runtime = this.runtimes.get(petId);
+      if (!runtime) continue;
+
+      if (!this.deathMachine.isDying(petId)) {
+        const initialElapsedMs = Math.max(0, effectiveServerNowMs - record.dyingAtMs);
+        runtime.state = freezePetForDeath(runtime.state, this.effectiveGrid, {
+          x: record.tileX,
+          y: record.tileY,
+        });
+        this.syncedDeathIds.add(petId);
+        this.syncedDeathCoords.set(petId, { x: record.tileX, y: record.tileY });
+        const started = this.deathMachine.start(petId, {
+          initialElapsedMs,
+          startedAtServerMs: record.dyingAtMs,
+        });
+        if (started.stage === 'gone') {
+          completedSet.add(petId);
+          this.runtimes.delete(petId);
+        }
         deathChanged = true;
+      } else if (this.syncedDeathIds.has(petId)) {
+        const prevCoords = this.syncedDeathCoords.get(petId);
+        if (
+          !prevCoords ||
+          prevCoords.x !== record.tileX ||
+          prevCoords.y !== record.tileY
+        ) {
+          runtime.state = freezePetForDeath(runtime.state, this.effectiveGrid, {
+            x: record.tileX,
+            y: record.tileY,
+          });
+          this.syncedDeathCoords.set(petId, { x: record.tileX, y: record.tileY });
+        }
+      }
+    }
+
+    // Dev/test & offline reaper trigger hook.
+    if (reaperTrigger && reaperTrigger.id !== this.handledReaperId) {
+      this.handledReaperId = reaperTrigger.id;
+      if (pets.some((p) => p.id === reaperTrigger.petId) && !this.deathMachine.isDying(reaperTrigger.petId)) {
+        this.deathMachine.start(reaperTrigger.petId);
+        deathChanged = true;
+      }
+    }
+
+    const dt = Math.max(0, dtSeconds);
+    const dtMs = dt * 1000;
+
+    for (const pet of pets) {
+      if (completedSet.has(pet.id)) continue;
+      const runtime = this.runtimes.get(pet.id);
+      if (!runtime) continue;
+
+      // Silent neglect check when life reaches 0%.
+      if (!this.deathMachine.isDying(pet.id)) {
+        if (isPetNeglectedToDeath(pet, effectiveServerNowMs)) {
+          if (this.options.onClaimNeglect) {
+            const alreadyClaimed =
+              this.neglectClaimedPettedAt.has(pet.id) &&
+              this.neglectClaimedPettedAt.get(pet.id) === pet.last_petted_at;
+            if (!alreadyClaimed) {
+              this.neglectClaimedPettedAt.set(pet.id, pet.last_petted_at);
+              this.options.onClaimNeglect(pet.id, { ...runtime.state.position });
+            }
+          } else {
+            this.deathMachine.start(pet.id);
+            deathChanged = true;
+          }
+        } else {
+          this.neglectClaimedPettedAt.delete(pet.id);
+        }
       }
 
       if (this.deathMachine.isDying(pet.id)) {
@@ -219,16 +327,11 @@ export class PetSimulationController {
 
     this.handledCallId = call?.id;
 
-    // Advance death sequence timers; invokes onRemovePet exactly once when a pet reaches 'gone'.
-    const stepped = this.deathMachine.step(dtMs);
-    const completedSet = new Set(stepped.completedIds);
-    for (const [petId, total] of this.deathTotalElapsedMs.entries()) {
-      if (completedSet.has(petId) || !this.deathMachine.isDying(petId)) {
-        this.deathTotalElapsedMs.delete(petId);
-        this.runtimes.delete(petId);
-      } else {
-        this.deathTotalElapsedMs.set(petId, total + dtMs);
-      }
+    // Advance death sequence timers (with wall-clock catch-up for server-synced deaths).
+    const stepped = this.deathMachine.step(dtMs, effectiveServerNowMs);
+    for (const petId of stepped.completedIds) {
+      completedSet.add(petId);
+      this.runtimes.delete(petId);
     }
 
     if (stepped.changed || deathChanged) {
@@ -247,7 +350,7 @@ export class PetSimulationController {
       }
 
       const stage = this.deathMachine.getStage(pet.id);
-      const totalElapsed = this.deathTotalElapsedMs.get(pet.id) ?? 0;
+      const totalElapsed = this.deathMachine.getElapsedMs(pet.id);
 
       entities.push(
         toPetEntity(runtime.state, {
@@ -266,7 +369,9 @@ export class PetSimulationController {
 
   destroy(): void {
     this.runtimes.clear();
-    this.deathTotalElapsedMs.clear();
+    this.syncedDeathIds.clear();
+    this.syncedDeathCoords.clear();
+    this.neglectClaimedPettedAt.clear();
     this.deathMachine.clear();
     this.lastPlacementsRef = null;
   }

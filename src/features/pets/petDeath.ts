@@ -12,11 +12,19 @@ export const PET_DEATH_TIMINGS = {
   totalDurationMs: 5500,
 } as const;
 
+export interface StartPetDeathOptions {
+  /** Seek into the sequence (e.g. late joiner joining mid-death). */
+  initialElapsedMs?: number;
+  /** Authoritative server timestamp (Unix ms) when death began; enables wall-clock catch-up across hidden tabs. */
+  startedAtServerMs?: number;
+}
+
 export interface ActivePetDeath {
   petId: string;
   elapsedMs: number;
   stage: PetDeathStage;
   completed: boolean;
+  startedAtServerMs?: number;
 }
 
 /** Maps elapsed milliseconds since death began to the active stage. */
@@ -29,11 +37,12 @@ export function getDeathStage(elapsedMs: number): PetDeathStage {
 }
 
 export interface PetDeathMachine {
-  start: (petId: string) => ActivePetDeath;
+  start: (petId: string, options?: StartPetDeathOptions) => ActivePetDeath;
   isDying: (petId: string) => boolean;
   getStage: (petId: string) => PetDeathStage;
+  getElapsedMs: (petId: string) => number;
   getSnapshot: () => Record<string, PetDeathStage>;
-  step: (dtMs: number) => { changed: boolean; completedIds: string[] };
+  step: (dtMs: number, serverNowMs?: number) => { changed: boolean; completedIds: string[] };
   cancel: (petId: string) => void;
   clear: () => void;
 }
@@ -41,20 +50,43 @@ export interface PetDeathMachine {
 /**
  * Deterministic state machine for pet death sequences.
  * Transitions strictly: alive -> lightning -> reaper -> portal_descent -> gone
- * and invokes onComplete(petId) exactly once upon reaching gone.
+ * (or enters mid-sequence when started with `initialElapsedMs`) and invokes
+ * `onComplete(petId)` exactly once upon reaching `gone`.
  */
 export function createPetDeathMachine(onComplete: (petId: string) => void): PetDeathMachine {
   const active = new Map<string, ActivePetDeath>();
 
   return {
-    start(petId) {
+    start(petId, options) {
       const existing = active.get(petId);
-      if (existing) return existing;
+      if (existing) {
+        if (options?.startedAtServerMs !== undefined && existing.startedAtServerMs === undefined) {
+          existing.startedAtServerMs = options.startedAtServerMs;
+        }
+        return existing;
+      }
+
+      const initialElapsedMs = Math.max(0, options?.initialElapsedMs ?? 0);
+      const stage = getDeathStage(initialElapsedMs);
+
+      if (stage === 'gone') {
+        const finished: ActivePetDeath = {
+          petId,
+          elapsedMs: initialElapsedMs,
+          stage: 'gone',
+          completed: true,
+          startedAtServerMs: options?.startedAtServerMs,
+        };
+        onComplete(petId);
+        return finished;
+      }
+
       const entry: ActivePetDeath = {
         petId,
-        elapsedMs: 0,
-        stage: 'lightning',
+        elapsedMs: initialElapsedMs,
+        stage,
         completed: false,
+        startedAtServerMs: options?.startedAtServerMs,
       };
       active.set(petId, entry);
       return entry;
@@ -68,6 +100,10 @@ export function createPetDeathMachine(onComplete: (petId: string) => void): PetD
       return active.get(petId)?.stage ?? 'alive';
     },
 
+    getElapsedMs(petId) {
+      return active.get(petId)?.elapsedMs ?? 0;
+    },
+
     getSnapshot() {
       const snapshot: Record<string, PetDeathStage> = {};
       for (const [petId, entry] of active.entries()) {
@@ -76,8 +112,9 @@ export function createPetDeathMachine(onComplete: (petId: string) => void): PetD
       return snapshot;
     },
 
-    step(dtMs) {
-      if (!(dtMs > 0) || active.size === 0) {
+    step(dtMs, serverNowMs) {
+      const safeDt = dtMs > 0 ? dtMs : 0;
+      if (active.size === 0 || (safeDt === 0 && serverNowMs === undefined)) {
         return { changed: false, completedIds: [] };
       }
 
@@ -85,7 +122,15 @@ export function createPetDeathMachine(onComplete: (petId: string) => void): PetD
       const completedIds: string[] = [];
 
       for (const [petId, entry] of active.entries()) {
-        entry.elapsedMs += dtMs;
+        let nextElapsed = entry.elapsedMs + safeDt;
+        if (
+          entry.startedAtServerMs !== undefined &&
+          serverNowMs !== undefined &&
+          Number.isFinite(serverNowMs)
+        ) {
+          nextElapsed = Math.max(nextElapsed, serverNowMs - entry.startedAtServerMs);
+        }
+        entry.elapsedMs = nextElapsed;
         const nextStage = getDeathStage(entry.elapsedMs);
         if (nextStage !== entry.stage) {
           entry.stage = nextStage;

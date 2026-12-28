@@ -50,21 +50,34 @@ const KILL_BUTTON =
 const CONFIRM_KILL_BUTTON =
   'flex min-h-10 flex-1 items-center justify-center rounded-full border border-red-400/65 bg-red-700 px-4 text-[13px] font-semibold text-red-50 shadow-[0_0_16px_rgba(220,38,38,0.35)] transition-colors hover:bg-red-600 active:scale-[0.98]';
 
-function PetCard({ pet, nowMs, onClose }: { pet: Pet; nowMs: number; onClose: () => void }) {
+function PetCard({
+  pet,
+  dying,
+  nowMs,
+  onClose,
+}: {
+  pet: Pet;
+  dying: boolean;
+  nowMs: number;
+  onClose: () => void;
+}) {
   const [editing, setEditing] = useState(false);
   const [confirmingKill, setConfirmingKill] = useState(false);
   const [name, setName] = useState(pet.name);
   const { petInteraction, callPet, customizePet, renamePet, killPet } = usePetStore.getState();
   const lifePct = computePetLifePct(pet, nowMs);
+  const isEditing = editing && !dying;
+  const isConfirmingKill = confirmingKill && !dying;
 
   function finish() {
+    if (dying) return;
     renamePet(pet.id, name);
     setConfirmingKill(false);
     setEditing(false);
   }
 
   return (
-    <li className="lp-card p-3">
+    <li className={`lp-card p-3 ${dying ? 'opacity-65' : ''}`}>
       <div className="flex items-center gap-3">
         <Nb3PetPreview
           species={pet.species}
@@ -73,7 +86,14 @@ function PetCard({ pet, nowMs, onClose }: { pet: Pet; nowMs: number; onClose: ()
           className="h-14 w-14 shrink-0"
         />
         <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-semibold">{pet.name}</p>
+          <div className="flex items-center gap-2">
+            <p className="truncate text-sm font-semibold">{pet.name}</p>
+            {dying && (
+              <span className="shrink-0 rounded-full border border-red-400/40 bg-red-950/60 px-2 py-0.5 text-[10px] font-semibold text-red-200">
+                Departing…
+              </span>
+            )}
+          </div>
           <p className={`truncate text-xs ${QUIET}`}>
             {findCoat(pet.species, pet.variant).label} {speciesInfo(pet.species).label.toLowerCase()} · {MOOD_LABELS[pet.mood]}
           </p>
@@ -93,20 +113,22 @@ function PetCard({ pet, nowMs, onClose }: { pet: Pet; nowMs: number; onClose: ()
         </div>
         <button
           type="button"
+          disabled={dying}
           onClick={() => {
+            if (dying) return;
             setName(pet.name);
             setConfirmingKill(false);
             setEditing(!editing);
           }}
-          aria-expanded={editing}
+          aria-expanded={isEditing}
           aria-label={`Edit ${pet.name}`}
-          className={ICON_BUTTON}
+          className={`${ICON_BUTTON} disabled:pointer-events-none disabled:opacity-40`}
         >
           <PencilIcon size={16} />
         </button>
       </div>
 
-      {editing ? (
+      {isEditing ? (
         <form
           className="mt-3 space-y-3"
           onSubmit={(event) => {
@@ -120,22 +142,25 @@ function PetCard({ pet, nowMs, onClose }: { pet: Pet; nowMs: number; onClose: ()
           <Group label="Coat">
             <Coats species={pet.species} value={pet.variant} onChange={(coat) => customizePet(pet.id, coat)} />
           </Group>
-          {confirmingKill ? (
+          {isConfirmingKill ? (
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                disabled={dying}
                 onClick={() => {
+                  if (dying) return;
                   setConfirmingKill(false);
-                  killPet(pet.id);
+                  void killPet(pet.id);
                   onClose();
                 }}
                 aria-label={`Confirm kill ${pet.name}`}
-                className={CONFIRM_KILL_BUTTON}
+                className={`${CONFIRM_KILL_BUTTON} disabled:pointer-events-none disabled:opacity-40`}
               >
                 Confirm Kill
               </button>
               <button
                 type="button"
+                disabled={dying}
                 onClick={() => setConfirmingKill(false)}
                 className={`${QUIET_BUTTON} shrink-0`}
               >
@@ -144,15 +169,16 @@ function PetCard({ pet, nowMs, onClose }: { pet: Pet; nowMs: number; onClose: ()
             </div>
           ) : (
             <div className="flex items-center gap-2">
-              <button type="submit" disabled={!name.trim()} className={`${QUIET_BUTTON} flex-1`}>
+              <button type="submit" disabled={dying || !name.trim()} className={`${QUIET_BUTTON} flex-1`}>
                 <CheckIcon size={15} />
                 Save
               </button>
               <button
                 type="button"
+                disabled={dying}
                 onClick={() => setConfirmingKill(true)}
                 aria-label={`Kill ${pet.name}`}
-                className={KILL_BUTTON}
+                className={`${KILL_BUTTON} disabled:pointer-events-none disabled:opacity-40`}
               >
                 Kill
               </button>
@@ -161,17 +187,24 @@ function PetCard({ pet, nowMs, onClose }: { pet: Pet; nowMs: number; onClose: ()
         </form>
       ) : (
         <div className="mt-3 flex gap-2">
-          <button type="button" onClick={() => petInteraction(pet.id)} className={`${QUIET_BUTTON} flex-1`}>
+          <button
+            type="button"
+            disabled={dying}
+            onClick={() => petInteraction(pet.id)}
+            className={`${QUIET_BUTTON} flex-1 disabled:pointer-events-none disabled:opacity-40`}
+          >
             <HeartIcon size={15} />
             Pet
           </button>
           <button
             type="button"
+            disabled={dying}
             onClick={() => {
+              if (dying) return;
               const { x, y } = useWorldStore.getState().localPlayer;
               callPet(pet.id, { x, y });
             }}
-            className={`${QUIET_BUTTON} flex-1`}
+            className={`${QUIET_BUTTON} flex-1 disabled:pointer-events-none disabled:opacity-40`}
           >
             Call over
           </button>
@@ -252,16 +285,17 @@ type PetsTab = 'home' | 'adopt';
 
 export function PetsDrawer({ onClose }: { onClose: () => void }) {
   const pets = usePetStore((state) => state.pets);
+  const activeDeaths = usePetStore((state) => state.activeDeaths);
   const notice = usePetStore((state) => state.notice);
   const [tab, setTab] = useState<PetsTab>(pets.length > 0 ? 'home' : 'adopt');
-  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [nowMs, setNowMs] = useState<number>(() => usePetStore.getState().getServerNowMs());
 
   useEffect(() => {
     void usePetStore.getState().refresh();
   }, []);
 
   useEffect(() => {
-    const id = window.setInterval(() => setNowMs(Date.now()), 15_000);
+    const id = window.setInterval(() => setNowMs(usePetStore.getState().getServerNowMs()), 15_000);
     return () => window.clearInterval(id);
   }, []);
 
@@ -282,7 +316,15 @@ export function PetsDrawer({ onClose }: { onClose: () => void }) {
           <Empty>Nobody lives here yet. Adopt a pet and it will roam the conservatory.</Empty>
         ) : (
           <ul className="space-y-2.5">
-            {pets.map((pet) => <PetCard key={pet.id} pet={pet} nowMs={nowMs} onClose={onClose} />)}
+            {pets.map((pet) => (
+              <PetCard
+                key={pet.id}
+                pet={pet}
+                dying={Boolean(pet.dying_at || activeDeaths[pet.id])}
+                nowMs={nowMs}
+                onClose={onClose}
+              />
+            ))}
           </ul>
         )}
       </DrawerBody>

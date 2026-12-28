@@ -72,6 +72,7 @@ export type WorldPlacement = {
   placed_by: string | null;
   updated_at: string;
 };
+export type PetDeathReason = 'killed' | 'neglect';
 export type Pet = {
   id: string;
   space_id: string;
@@ -83,6 +84,7 @@ export type Pet = {
   affection: number;
   last_cared_at: string | null;
   created_at: string;
+  updated_at?: string;
   world_id: string | null;
   species: PetSpecies;
   variant: string;
@@ -92,9 +94,44 @@ export type Pet = {
   energy: number;
   last_petted_at: string | null;
   created_by: string | null;
+  dying_at: string | null;
+  death_reason: PetDeathReason | null;
+  killed_by: string | null;
+  death_x: number | null;
+  death_y: number | null;
+  death_seq: number | null;
 };
 export type PetSpecies = 'cat' | 'dog' | 'bunny' | 'fox' | 'shiba' | 'owl';
 export type PetMood = 'happy' | 'playful' | 'sleepy' | 'curious' | 'loved';
+
+export type BeginPetDeathResult = {
+  status: 'claimed' | 'already_dying' | 'not_neglected';
+  pet_id: string;
+  space_id: string;
+  world_id: string | null;
+  species: PetSpecies;
+  name: string;
+  dying_at: string | null;
+  death_reason: PetDeathReason | null;
+  killed_by: string | null;
+  death_x: number | null;
+  death_y: number | null;
+  death_seq: number | null;
+  last_petted_at: string | null;
+  server_now: string;
+};
+
+export type FinalizePetDeathResult = {
+  finalized: boolean;
+  already_gone: boolean;
+  remaining_ms: number | null;
+  server_now: string;
+};
+
+export type SweepStalePetDeathsResult = {
+  deleted_ids: string[];
+  server_now: string;
+};
 export type RoomMessage = {
   id: string;
   space_id: string;
@@ -548,6 +585,167 @@ export async function getSpaceCoinBalance(spaceId: string): Promise<number> {
   if (typeof result === 'number') return result;
   const row = Array.isArray(result) ? result[0] : result;
   return typeof row?.balance === 'number' ? row.balance : 0;
+}
+
+const VALID_PET_SPECIES: readonly PetSpecies[] = ['cat', 'dog', 'bunny', 'fox', 'shiba', 'owl'];
+const VALID_PET_MOODS: readonly PetMood[] = ['happy', 'playful', 'sleepy', 'curious', 'loved'];
+
+function toFiniteNumber(value: unknown, fallback: number): number {
+  if (value === null || value === undefined || value === '') return fallback;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : fallback;
+}
+
+function toNullableNumber(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+}
+
+function toNullableString(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+function normalizePetSpecies(rawSpecies: unknown, fallback?: unknown): PetSpecies {
+  if (typeof rawSpecies === 'string' && (VALID_PET_SPECIES as readonly string[]).includes(rawSpecies)) {
+    return rawSpecies as PetSpecies;
+  }
+  if (typeof fallback === 'string' && (VALID_PET_SPECIES as readonly string[]).includes(fallback)) {
+    return fallback as PetSpecies;
+  }
+  return 'cat';
+}
+
+function normalizePetDeathReason(value: unknown): PetDeathReason | null {
+  return value === 'killed' || value === 'neglect' ? value : null;
+}
+
+/**
+ * Normalizes a pet row arriving from PostgREST or Supabase Realtime:
+ * - Numeric columns (`x`, `y`, `death_x`, `death_y`, `death_seq`) become JS numbers.
+ * - Missing soft-death fields (e.g. from pre-006 rows or partial payloads) become `null`.
+ */
+export function normalizePetRow(raw: Record<string, unknown>): Pet {
+  const species = normalizePetSpecies(raw.species, raw.species_id);
+  const rawMood = typeof raw.mood === 'string' ? raw.mood : 'happy';
+  const mood: PetMood = (VALID_PET_MOODS as readonly string[]).includes(rawMood)
+    ? (rawMood as PetMood)
+    : 'happy';
+  const speciesId = typeof raw.species_id === 'string' && raw.species_id.length > 0 ? raw.species_id : species;
+
+  return {
+    id: String(raw.id ?? ''),
+    space_id: String(raw.space_id ?? ''),
+    species_id: speciesId,
+    name: typeof raw.name === 'string' ? raw.name : '',
+    appearance:
+      raw.appearance && typeof raw.appearance === 'object' && !Array.isArray(raw.appearance)
+        ? (raw.appearance as Record<string, Json>)
+        : {},
+    home_world_id: toNullableString(raw.home_world_id),
+    following_user_id: toNullableString(raw.following_user_id),
+    affection: toFiniteNumber(raw.affection, 50),
+    last_cared_at: toNullableString(raw.last_cared_at),
+    created_at: typeof raw.created_at === 'string' ? raw.created_at : new Date().toISOString(),
+    ...(typeof raw.updated_at === 'string' ? { updated_at: raw.updated_at } : {}),
+    world_id: toNullableString(raw.world_id),
+    species,
+    variant: typeof raw.variant === 'string' && raw.variant.length > 0 ? raw.variant : 'classic',
+    x: toFiniteNumber(raw.x, 23.6),
+    y: toFiniteNumber(raw.y, 17.8),
+    mood,
+    energy: toFiniteNumber(raw.energy, 80),
+    last_petted_at: toNullableString(raw.last_petted_at),
+    created_by: toNullableString(raw.created_by),
+    dying_at: toNullableString(raw.dying_at),
+    death_reason: normalizePetDeathReason(raw.death_reason),
+    killed_by: toNullableString(raw.killed_by),
+    death_x: toNullableNumber(raw.death_x),
+    death_y: toNullableNumber(raw.death_y),
+    death_seq: toNullableNumber(raw.death_seq),
+  };
+}
+
+/**
+ * Server-authoritative CAS to start a synchronized pet death ('killed' or 'neglect').
+ * Stamps `dying_at = now()` once on Postgres and returns `server_now` for clock calibration.
+ */
+export async function beginPetDeath(
+  petId: string,
+  reason: PetDeathReason,
+  at?: { x: number; y: number },
+): Promise<BeginPetDeathResult> {
+  const args: Record<string, unknown> = {
+    p_pet_id: petId,
+    p_reason: reason,
+  };
+  if (at && Number.isFinite(at.x) && Number.isFinite(at.y)) {
+    args.p_x = Math.min(64, Math.max(0, Math.round(at.x * 100) / 100));
+    args.p_y = Math.min(64, Math.max(0, Math.round(at.y * 100) / 100));
+  }
+  const result = await call<Record<string, unknown> | Record<string, unknown>[]>('rpc', {
+    name: 'begin_pet_death',
+    args,
+  });
+  const row = Array.isArray(result) ? result[0] : result;
+  if (!row) throw new RequestError(404, 'Pet not found.', 'PET_NOT_FOUND');
+
+  const status =
+    row.status === 'claimed' || row.status === 'already_dying' || row.status === 'not_neglected'
+      ? row.status
+      : 'already_dying';
+
+  return {
+    status,
+    pet_id: String(row.pet_id ?? petId),
+    space_id: String(row.space_id ?? ''),
+    world_id: toNullableString(row.world_id),
+    species: normalizePetSpecies(row.species),
+    name: typeof row.name === 'string' ? row.name : '',
+    dying_at: toNullableString(row.dying_at),
+    death_reason: normalizePetDeathReason(row.death_reason),
+    killed_by: toNullableString(row.killed_by),
+    death_x: toNullableNumber(row.death_x),
+    death_y: toNullableNumber(row.death_y),
+    death_seq: toNullableNumber(row.death_seq),
+    last_petted_at: toNullableString(row.last_petted_at),
+    server_now: typeof row.server_now === 'string' ? row.server_now : new Date().toISOString(),
+  };
+}
+
+/**
+ * Deletes a dying pet row once >= 5.2s have elapsed since `dying_at` on Postgres.
+ */
+export async function finalizePetDeath(petId: string): Promise<FinalizePetDeathResult> {
+  const result = await call<Record<string, unknown> | Record<string, unknown>[]>('rpc', {
+    name: 'finalize_pet_death',
+    args: { p_pet_id: petId },
+  });
+  const row = Array.isArray(result) ? result[0] : result;
+  return {
+    finalized: Boolean(row?.finalized),
+    already_gone: Boolean(row?.already_gone),
+    remaining_ms: toNullableNumber(row?.remaining_ms),
+    server_now: typeof row?.server_now === 'string' ? row.server_now : new Date().toISOString(),
+  };
+}
+
+/**
+ * Sweeps abandoned dying pet rows older than 12s in `spaceId` and returns `server_now`.
+ */
+export async function sweepStalePetDeaths(spaceId: string): Promise<SweepStalePetDeathsResult> {
+  const result = await call<Record<string, unknown> | Record<string, unknown>[]>('rpc', {
+    name: 'sweep_stale_pet_deaths',
+    args: { p_space_id: spaceId },
+  });
+  const row = Array.isArray(result) ? result[0] : result;
+  const deletedIds = Array.isArray(row?.deleted_ids)
+    ? row.deleted_ids.filter((id): id is string => typeof id === 'string')
+    : [];
+  return {
+    deleted_ids: deletedIds,
+    server_now: typeof row?.server_now === 'string' ? row.server_now : new Date().toISOString(),
+  };
 }
 
 // --- Realtime ---------------------------------------------------------------

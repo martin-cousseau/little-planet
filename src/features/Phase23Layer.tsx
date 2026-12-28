@@ -36,12 +36,15 @@ function useFeatureData(grid: WalkGrid) {
 
   useEffect(() => {
     const scope = { spaceId, userId, worldId };
-    const stores = [useBuildStore.getState(), usePetStore.getState(), useLifeStore.getState()];
-    for (const store of stores) void store.hydrate(scope);
+    void useBuildStore.getState().hydrate(scope);
+    void usePetStore.getState().hydrate(scope, { sweepStale: true });
+    void useLifeStore.getState().hydrate(scope);
     // The partner may have been busy while this tab was away.
     function onVisible() {
       if (document.visibilityState !== 'visible') return;
-      for (const store of stores) void store.refresh();
+      void useBuildStore.getState().refresh();
+      void usePetStore.getState().sweepStaleAndRefresh();
+      void useLifeStore.getState().refresh();
     }
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
