@@ -1,0 +1,191 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createAtriumWorld } from '@/engine/atriumWorld';
+import { getElevationAt, isWalkable, type WalkGrid } from '@/engine/pathfinding';
+import type { PetSpecies } from '@/lib/supabase/client';
+import { mockProxy, SCOPE } from '../../shared/__tests__/server';
+import { callTo, createMotion, LOVED_SECONDS, pat, random, stepPet, type PetMotion } from '../petAi';
+import { PET_HOME, PET_NAME_MAX, usePetStore } from '../petStore';
+import { PET_CANVAS, PET_SPECIES, petSprite, type PetPose } from '../species';
+
+const { grid } = createAtriumWorld();
+const store = usePetStore.getState;
+const POSES: PetPose[] = ['idle', 'happy', 'rest', 'walk-a', 'walk-b'];
+
+beforeEach(() => store().reset());
+afterEach(() => vi.unstubAllGlobals());
+
+describe('species', () => {
+  it('has all six, each with coats and names', () => {
+    expect(PET_SPECIES.map((info) => info.id)).toEqual(['cat', 'dog', 'bunny', 'fox', 'shiba', 'owl']);
+    for (const { coats, names } of PET_SPECIES) {
+      expect(coats[0].id).toBe('classic');
+      expect(new Set(coats.map((coat) => coat.id)).size).toBe(coats.length);
+      expect(coats.length).toBeGreaterThanOrEqual(3);
+      for (const name of names) expect(name.length).toBeLessThanOrEqual(PET_NAME_MAX);
+    }
+  });
+
+  it.each(PET_SPECIES.map((info) => [info.id, info] as const))('draws the %s in every pose', (id, info) => {
+    for (const layer of [info.body, info.head, info.tail]) {
+      if (layer) expect(new Set(layer.rows.map((row) => row.length)).size).toBe(1);
+    }
+    const drawn = POSES.map((pose) => petSprite(id, 'classic', pose));
+    for (const paths of drawn) {
+      for (const { fill, d } of paths) {
+        expect(fill).toMatch(/^#[0-9a-f]{6}$/);
+        for (const [, x, y, w] of d.matchAll(/M(\d+) (\d+)h(\d+)/g)) {
+          expect(Number(x) + Number(w)).toBeLessThanOrEqual(PET_CANVAS.width);
+          expect(Number(y)).toBeLessThan(PET_CANVAS.height);
+        }
+      }
+    }
+    expect(new Set(drawn.map((paths) => JSON.stringify(paths))).size).toBe(POSES.length);
+    expect(new Set(info.coats.map((coat) => JSON.stringify(petSprite(id, coat.id, 'idle')))).size)
+      .toBe(info.coats.length);
+  });
+});
+
+describe('store', () => {
+  it.each(PET_SPECIES.map((info) => info.id))('adopts a %s', async (species: PetSpecies) => {
+    const pet = await store().adoptPet({ species });
+    expect(pet).toMatchObject({
+      species, species_id: species, variant: 'classic', mood: 'happy', energy: 80, ...PET_HOME,
+      name: PET_SPECIES.find((info) => info.id === species)!.names[0],
+    });
+    expect(store().pets).toEqual([pet]);
+  });
+
+  it('renames, recolors and removes', async () => {
+    const { id } = (await store().adoptPet({ species: 'fox', name: '  Little   Red ' }))!;
+    expect(store().pets[0]!.name).toBe('Little Red');
+    expect(store().renamePet(id, 'Ember')).toBe(true);
+    expect(store().renamePet(id, '   ')).toBe(false);
+    expect(store().customizePet(id, 'arctic')).toBe(true);
+    expect(store().customizePet(id, 'tuxedo')).toBe(false);
+    expect(store().pets[0]).toMatchObject({ name: 'Ember', variant: 'arctic' });
+    store().removePet(id);
+    expect(store().pets).toEqual([]);
+  });
+
+  it('a pat makes a pet feel loved and adds 15 energy, up to 100', async () => {
+    const { id } = (await store().adoptPet({ species: 'cat' }))!;
+    store().setVitals(id, { mood: 'sleepy', energy: 40 });
+    expect(store().petInteraction(id, { x: 20.123, y: 22 })).toMatchObject({ mood: 'loved', energy: 55, x: 20.12 });
+    expect(Date.parse(store().pets[0]!.last_petted_at!)).toBeGreaterThan(Date.now() - 5000);
+    store().setVitals(id, { mood: 'happy', energy: 93 });
+    expect(store().petInteraction(id)!.energy).toBe(100);
+    expect(store().petInteraction('nobody')).toBeNull();
+  });
+
+  it('saves for the space, and keeps drifting energy on this device', async () => {
+    const calls = mockProxy();
+    await store().hydrate(SCOPE);
+    const { id } = (await store().adoptPet({ species: 'owl', name: 'Pip' }))!;
+    store().setVitals(id, { mood: 'sleepy', energy: 12 });
+    store().petInteraction(id);
+    await store().refresh();
+    expect(calls.map((call) => call.method)).toEqual(['select', 'insert', 'update', 'select']);
+    expect(calls[1]!.values).toMatchObject({
+      species: 'owl', species_id: 'owl', space_id: 'space', world_id: 'world', created_by: 'me',
+    });
+    expect(calls[2]!.values).toMatchObject({ mood: 'loved', energy: 27 });
+  });
+
+  it('a pet that could not be saved does not stay', async () => {
+    mockProxy((call) => {
+      if (call.method === 'insert') throw 500;
+    });
+    await store().hydrate(SCOPE);
+    expect(await store().adoptPet({ species: 'dog' })).toBeNull();
+    expect(store().pets).toEqual([]);
+    expect(store().notice).toBeTruthy();
+  });
+});
+
+describe('roaming', () => {
+  const born = (id: string, at = PET_HOME, energy = 80) =>
+    createMotion({ id, ...at, mood: 'happy', energy }, grid);
+
+  function run(start: PetMotion, seconds: number, visit: (now: PetMotion, before: PetMotion) => void, floor = grid) {
+    let motion = start;
+    for (let t = 0; t < seconds; t += 1 / 20) {
+      const next = stepPet(motion, 1 / 20, floor);
+      visit(next, motion);
+      motion = next;
+    }
+    return motion;
+  }
+  const onFloor = (floor: WalkGrid, { x, y }: { x: number; y: number }) =>
+    isWalkable(floor, Math.floor(x), Math.floor(y));
+
+  it('gives the same walk for the same seed, and another for another', () => {
+    const walk = (id: string) => run(born(id), 40, () => {}).position;
+    expect(walk('a')).toEqual(walk('a'));
+    expect(walk('a')).not.toEqual(walk('b'));
+    expect(random(7)).toEqual(random(7));
+  });
+
+  it('stays on open tiles for ten minutes, in all six cases', () => {
+    for (const { id } of PET_SPECIES) {
+      let steps = 0;
+      run(born(id), 600, (now, before) => {
+        expect(onFloor(grid, now.position)).toBe(true);
+        expect(now.position.z).toBe(getElevationAt(grid, now.position.x, now.position.y));
+        const distance = Math.hypot(now.position.x - before.position.x, now.position.y - before.position.y);
+        // Smooth: never more than a fast walk in one step.
+        expect(distance).toBeLessThan(0.12);
+        expect(now.energy).toBeGreaterThanOrEqual(0);
+        expect(now.energy).toBeLessThanOrEqual(100);
+        if (distance > 0) steps++;
+      });
+      expect(steps).toBeGreaterThan(600);
+    }
+  });
+
+  it('goes through its moods, and naps when it is tired', () => {
+    const moods = new Set<string>();
+    run(born('moody'), 900, (now) => moods.add(now.mood));
+    expect([...moods].sort()).toEqual(['curious', 'happy', 'playful', 'sleepy']);
+
+    let slept = false;
+    const rested = run(born('tired', PET_HOME, 5), 90, (now) => { slept ||= now.activity === 'rest'; });
+    expect(slept).toBe(true);
+    expect(rested.energy).toBeGreaterThan(40);
+  });
+
+  it('loses energy while walking', () => {
+    const walking = callTo(born('w'), grid, { x: 28.5, y: 27.5 });
+    expect(stepPet(walking, 1, grid).energy).toBeLessThan(walking.energy);
+  });
+
+  it('stops for a pat, glows, and then is happy', () => {
+    const patted = pat(callTo(born('p'), grid, { x: 28, y: 27 }), 95);
+    expect(patted).toMatchObject({ activity: 'idle', mood: 'loved', energy: 95 });
+    let glowing = 0;
+    const after = run(patted, LOVED_SECONDS + 1, (now) => { if (now.mood === 'loved') glowing++; });
+    expect(glowing).toBeGreaterThan((LOVED_SECONDS - 0.5) * 20);
+    expect(after.mood).not.toBe('loved');
+  });
+
+  it('comes when it is called', () => {
+    const target = { x: 28.5, y: 27.5 };
+    let nearest = Infinity;
+    run(callTo(born('c'), grid, target), 15, ({ position }) => {
+      nearest = Math.min(nearest, Math.hypot(position.x - target.x, position.y - target.y));
+    });
+    expect(nearest).toBeLessThan(2);
+  });
+
+  it('starts on open floor, wherever it was saved', () => {
+    for (const at of [{ x: 22.5, y: 12.5 }, { x: -4, y: 90 }, { x: 0, y: 0 }]) {
+      expect(onFloor(grid, born('lost', at).position)).toBe(true);
+    }
+  });
+
+  it('gets out from under new furniture, and never walks through it', () => {
+    const pet = born('sofa', { x: 20.5, y: 24.5 });
+    const floor = { ...grid, tiles: grid.tiles.map((row, y) => row.map((tile, x) =>
+      (x >= 20 && x < 24 && y >= 24 && y < 26 ? { ...tile, walkable: false } : tile))) };
+    run(pet, 120, ({ position }) => expect(onFloor(floor, position)).toBe(true), floor);
+  });
+});

@@ -83,7 +83,18 @@ export type Pet = {
   affection: number;
   last_cared_at: string | null;
   created_at: string;
+  world_id: string | null;
+  species: PetSpecies;
+  variant: string;
+  x: number;
+  y: number;
+  mood: PetMood;
+  energy: number;
+  last_petted_at: string | null;
+  created_by: string | null;
 };
+export type PetSpecies = 'cat' | 'dog' | 'bunny' | 'fox' | 'shiba' | 'owl';
+export type PetMood = 'happy' | 'playful' | 'sleepy' | 'curious' | 'loved';
 export type RoomMessage = {
   id: string;
   space_id: string;
@@ -103,7 +114,87 @@ export type CoinLedgerEntry = {
   created_at: string;
 };
 
-type Tables = {
+type Timestamps = { created_at: string; updated_at: string };
+
+export type DailyCheckin = Timestamps & {
+  id: string;
+  space_id: string;
+  user_id: string;
+  /** Calendar days are `YYYY-MM-DD` throughout. */
+  checkin_date: string;
+  mood: string;
+  energy: number;
+  sleep_hours: number | null;
+  note: string | null;
+  shared_with_partner: boolean;
+};
+export type GymExercise = {
+  id: string;
+  name: string;
+  sets: number | null;
+  reps: number | null;
+  weight_kg: number | null;
+};
+export type GymSession = Timestamps & {
+  id: string;
+  space_id: string;
+  user_id: string;
+  session_date: string;
+  title: string;
+  exercises: GymExercise[];
+  duration_min: number | null;
+  notes: string | null;
+};
+export type GoalStatus = 'active' | 'paused' | 'done';
+export type ProjectGoal = Timestamps & {
+  id: string;
+  space_id: string;
+  user_id: string;
+  title: string;
+  category: string;
+  status: GoalStatus;
+  progress_pct: number;
+  target_date: string | null;
+  shared_with_partner: boolean;
+};
+export type TripStatus = 'idea' | 'planned' | 'booked' | 'done';
+export type ChecklistItem = { id: string; text: string; done: boolean };
+export type Trip = Timestamps & {
+  id: string;
+  space_id: string;
+  created_by: string | null;
+  title: string;
+  destination: string;
+  start_date: string | null;
+  end_date: string | null;
+  status: TripStatus;
+  notes: string | null;
+  checklist: ChecklistItem[];
+};
+/** Only ever readable by its author. */
+export type JournalEntry = Timestamps & {
+  id: string;
+  user_id: string;
+  entry_date: string;
+  title: string;
+  body: string;
+  tags: string[];
+};
+export type FlowLevel = 'spotting' | 'light' | 'medium' | 'heavy';
+/** Only ever readable by its author. See `getPartnerCycleSummary` for what may be shared. */
+export type CycleLog = Timestamps & {
+  id: string;
+  user_id: string;
+  space_id: string | null;
+  start_date: string;
+  end_date: string | null;
+  flow_level: FlowLevel;
+  symptoms: string[];
+  notes: string | null;
+  share_phase_summary: boolean;
+};
+
+export type Tables = {
   profiles: Profile;
   spaces: Space;
   space_members: SpaceMember;
@@ -113,11 +204,38 @@ type Tables = {
   pets: Pet;
   room_messages: RoomMessage;
   coin_ledger: CoinLedgerEntry;
+  daily_checkins: DailyCheckin;
+  gym_sessions: GymSession;
+  project_goals: ProjectGoal;
+  trips: Trip;
+  journal_entries: JournalEntry;
+  cycle_logs: CycleLog;
 };
 
+type LifeTable =
+  | 'daily_checkins'
+  | 'gym_sessions'
+  | 'project_goals'
+  | 'trips'
+  | 'journal_entries'
+  | 'cycle_logs';
+
 /** Operations the proxy accepts. RLS and column grants narrow them further. */
-type Insertable = 'wardrobe_state' | 'worlds' | 'world_placements' | 'pets' | 'room_messages';
-type Updatable = 'profiles' | 'spaces' | 'wardrobe_state' | 'worlds' | 'world_placements' | 'pets';
+type Insertable =
+  | 'wardrobe_state'
+  | 'worlds'
+  | 'world_placements'
+  | 'pets'
+  | 'room_messages'
+  | LifeTable;
+type Updatable =
+  | 'profiles'
+  | 'spaces'
+  | 'wardrobe_state'
+  | 'worlds'
+  | 'world_placements'
+  | 'pets'
+  | LifeTable;
 type Deletable = Exclude<Insertable, 'wardrobe_state'> | 'space_members';
 
 type Scalar = string | number | boolean;
@@ -370,6 +488,17 @@ export function ensurePlayerBootstrap(
     name: 'ensure_player_bootstrap',
     args: { p_display_name: options.displayName, p_invite_code: options.inviteCode },
   });
+}
+
+/** The dates of the partner's latest period, if they share them. Never anything else. */
+export async function getPartnerCycleSummary(
+  spaceId: string,
+): Promise<Pick<CycleLog, 'start_date' | 'end_date'> | null> {
+  const rows = await call<Pick<CycleLog, 'start_date' | 'end_date'>[]>('rpc', {
+    name: 'get_partner_cycle_phase_summary',
+    args: { p_space_id: spaceId },
+  });
+  return rows[0] ?? null;
 }
 
 // --- Realtime ---------------------------------------------------------------

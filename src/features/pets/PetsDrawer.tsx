@@ -1,0 +1,237 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { CheckIcon, PencilIcon } from '@/hud/icons';
+import type { Pet, PetSpecies } from '@/lib/supabase/client';
+import { useWorldStore } from '@/store/worldStore';
+import { HeartIcon, TrashIcon } from '../shared/icons';
+import {
+  DeleteButton, DrawerBody, Empty, Field, GlassDrawer, Group, ICON_BUTTON, Notice, PRIMARY_BUTTON,
+  QUIET, QUIET_BUTTON, Tabs, TextInput,
+} from '../shared/ui';
+import { PET_NAME_MAX, usePetStore } from './petStore';
+import { PetSprite } from './PetSprite';
+import { findCoat, MOOD_LABELS, PET_SPECIES, speciesInfo } from './species';
+
+function Coats({
+  species, value, onChange,
+}: { species: PetSpecies; value: string; onChange: (coat: string) => void }) {
+  return (
+    <div className="-ml-1.5 flex flex-wrap">
+      {speciesInfo(species).coats.map((coat) => (
+        <button
+          key={coat.id}
+          type="button"
+          onClick={() => onChange(coat.id)}
+          aria-pressed={coat.id === value}
+          aria-label={coat.label}
+          title={coat.label}
+          className="flex h-10 w-10 items-center justify-center"
+        >
+          <span
+            aria-hidden="true"
+            className={`h-6 w-6 rounded-full ${
+              coat.id === value
+                ? 'shadow-[0_0_0_2px_var(--lp-espresso),0_0_0_3.5px_var(--lp-cream)]'
+                : 'shadow-[inset_0_0_0_1px_rgba(255,246,232,0.3)]'
+            }`}
+            style={{ background: `linear-gradient(135deg, ${coat.base} 55%, ${coat.light} 55%)` }}
+          />
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function PetCard({ pet }: { pet: Pet }) {
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState(pet.name);
+  const { petInteraction, callPet, customizePet, renamePet, removePet } = usePetStore.getState();
+
+  function finish() {
+    renamePet(pet.id, name);
+    setEditing(false);
+  }
+
+  return (
+    <li className="lp-card p-3">
+      <div className="flex items-center gap-3">
+        <PetSprite
+          species={pet.species} variant={pet.variant}
+          pose={pet.mood === 'loved' ? 'happy' : pet.mood === 'sleepy' ? 'rest' : 'idle'}
+          className="h-14 w-[70px] shrink-0"
+        />
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-semibold">{pet.name}</p>
+          <p className={`truncate text-xs ${QUIET}`}>
+            {findCoat(pet.species, pet.variant).label} {speciesInfo(pet.species).label.toLowerCase()} · {MOOD_LABELS[pet.mood]}
+          </p>
+          <div
+            role="meter" aria-label={`Energy of ${pet.name}`}
+            aria-valuemin={0} aria-valuemax={100} aria-valuenow={pet.energy}
+            className="mt-2 h-1 overflow-hidden rounded-full bg-[var(--lp-glass-ink)]/14"
+          >
+            <div
+              className="h-full rounded-full bg-[var(--lp-live)] transition-[width] duration-500"
+              style={{ width: `${pet.energy}%` }}
+            />
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setName(pet.name);
+            setEditing(!editing);
+          }}
+          aria-expanded={editing}
+          aria-label={`Edit ${pet.name}`}
+          className={ICON_BUTTON}
+        >
+          <PencilIcon size={16} />
+        </button>
+      </div>
+
+      {editing ? (
+        <form
+          className="mt-3 space-y-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            finish();
+          }}
+        >
+          <Field label="Name">
+            <TextInput value={name} maxLength={PET_NAME_MAX} onChange={(event) => setName(event.target.value)} />
+          </Field>
+          <Group label="Coat">
+            <Coats species={pet.species} value={pet.variant} onChange={(coat) => customizePet(pet.id, coat)} />
+          </Group>
+          <div className="flex items-center gap-2">
+            <button type="submit" disabled={!name.trim()} className={`${QUIET_BUTTON} flex-1`}>
+              <CheckIcon size={15} />
+              Save
+            </button>
+            <DeleteButton label={`Say goodbye to ${pet.name}`} icon={<TrashIcon size={16} />} onDelete={() => removePet(pet.id)} />
+          </div>
+        </form>
+      ) : (
+        <div className="mt-3 flex gap-2">
+          <button type="button" onClick={() => petInteraction(pet.id)} className={`${QUIET_BUTTON} flex-1`}>
+            <HeartIcon size={15} />
+            Pet
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const { x, y } = useWorldStore.getState().localPlayer;
+              callPet(pet.id, { x, y });
+            }}
+            className={`${QUIET_BUTTON} flex-1`}
+          >
+            Call over
+          </button>
+        </div>
+      )}
+    </li>
+  );
+}
+
+function AdoptForm({ onAdopted }: { onAdopted: () => void }) {
+  const [species, setSpecies] = useState<PetSpecies>('cat');
+  const [coat, setCoat] = useState('classic');
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const info = speciesInfo(species);
+
+  async function adopt() {
+    setBusy(true);
+    // It walks in next to the player, where it can be seen.
+    const { x, y } = useWorldStore.getState().localPlayer;
+    const pet = await usePetStore.getState().adoptPet({ species, variant: coat, name, x: x + 1, y: y + 1 });
+    setBusy(false);
+    if (pet) onAdopted();
+  }
+
+  return (
+    <form
+      className="space-y-5"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void adopt();
+      }}
+    >
+      <div role="group" aria-label="Species" className="grid grid-cols-3 gap-1.5">
+        {PET_SPECIES.map((option) => {
+          const chosen = option.id === species;
+          return (
+            <button
+              key={option.id}
+              type="button"
+              aria-pressed={chosen}
+              onClick={() => {
+                setSpecies(option.id);
+                setCoat(option.coats[0].id);
+              }}
+              className={`flex flex-col items-center gap-1 rounded-2xl px-2 pb-2.5 pt-3 text-xs font-semibold transition-colors ${
+                chosen ? 'bg-[var(--lp-glass-ink)]/14' : `${QUIET} hover:bg-[var(--lp-glass-wash)]`
+              }`}
+            >
+              <PetSprite
+                species={option.id} variant={chosen ? coat : option.coats[0].id}
+                pose={chosen ? 'happy' : 'idle'} className="h-14 w-[70px]"
+              />
+              {option.label}
+            </button>
+          );
+        })}
+      </div>
+      <Group label={`Coat · ${findCoat(species, coat).label}`}>
+        <Coats species={species} value={coat} onChange={setCoat} />
+      </Group>
+      <Field label="Name">
+        <TextInput
+          value={name} maxLength={PET_NAME_MAX} placeholder={info.names[0]}
+          onChange={(event) => setName(event.target.value)}
+        />
+      </Field>
+      <button type="submit" disabled={busy} className={`${PRIMARY_BUTTON} w-full`}>
+        Adopt {name.trim() || info.names[0]}
+      </button>
+    </form>
+  );
+}
+
+type PetsTab = 'home' | 'adopt';
+
+export function PetsDrawer({ onClose }: { onClose: () => void }) {
+  const pets = usePetStore((state) => state.pets);
+  const notice = usePetStore((state) => state.notice);
+  const [tab, setTab] = useState<PetsTab>(pets.length > 0 ? 'home' : 'adopt');
+
+  useEffect(() => {
+    void usePetStore.getState().refresh();
+  }, []);
+
+  return (
+    <GlassDrawer title="Pets" placement="side" onClose={onClose}>
+      <Tabs
+        label="Pets" idPrefix="lp-pets" value={tab} onChange={setTab}
+        items={[
+          { id: 'home', label: pets.length > 0 ? `At home (${pets.length})` : 'At home' },
+          { id: 'adopt', label: 'Adopt' },
+        ]}
+      />
+      <Notice text={notice} onDismiss={() => usePetStore.getState().setNotice(null)} />
+      <DrawerBody labelledBy={`lp-pets-${tab}`}>
+        {tab === 'adopt' ? (
+          <AdoptForm onAdopted={() => setTab('home')} />
+        ) : pets.length === 0 ? (
+          <Empty>Nobody lives here yet. Adopt a pet and it will roam the conservatory.</Empty>
+        ) : (
+          <ul className="space-y-2.5">
+            {pets.map((pet) => <PetCard key={pet.id} pet={pet} />)}
+          </ul>
+        )}
+      </DrawerBody>
+    </GlassDrawer>
+  );
+}
