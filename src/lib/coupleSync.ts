@@ -1,17 +1,45 @@
 import { createLatestWriter } from '@/lib/latestWriter';
-import { toEquipped } from '@/lib/outfitAdapter';
+import { parseEquipped, toEquipped } from '@/lib/outfitAdapter';
 import { DEFAULT_PARTNER_NICKNAME } from '@/lib/partnerNickname';
 import type { EmoteId, OutfitConfig } from '@/lib/realtime/interpolation';
 import type { CoupleRealtimeManager } from '@/lib/realtime/presence';
-import { saveWardrobeState, setPartnerNickname } from '@/lib/supabase/client';
+import {
+  RequestError,
+  saveWardrobeState,
+  setPartnerNickname,
+  updateMemberOutfit,
+  type Json,
+  type WardrobeState,
+} from '@/lib/supabase/client';
 import { useWorldStore, type AvatarTarget } from '@/store/worldStore';
 
-type Channel = Pick<CoupleRealtimeManager, 'sendChat' | 'sendEmote' | 'sendOutfit'>;
+type Channel = Pick<CoupleRealtimeManager, 'sendChat' | 'sendEmote' | 'sendOutfit'> &
+  Partial<Pick<CoupleRealtimeManager, 'seedOutfit'>>;
 
 interface CoupleSyncOptions {
   /** Null while Realtime is connecting or in the local preview. */
   channel: () => Channel | null;
   onError: (message: string, error: unknown) => void;
+}
+
+/** True only when the `update_member_outfit` RPC has not been migrated yet. */
+function isMissingRpcError(error: unknown): boolean {
+  return (
+    error instanceof RequestError &&
+    (error.status === 404 || error.code === 'PGRST202')
+  );
+}
+
+function toOutfitPatch(outfit: OutfitConfig): Record<string, Json> {
+  return {
+    skinTone: outfit.skinTone,
+    hairStyle: outfit.hairStyle,
+    hairColor: outfit.hairColor,
+    top: outfit.top,
+    bottom: outfit.bottom,
+    accessory: outfit.accessory,
+    ...(outfit.presentation ? { presentation: outfit.presentation } : {}),
+  };
 }
 
 /**
@@ -24,23 +52,39 @@ export function createCoupleSync({ channel, onError }: CoupleSyncOptions) {
   let savedNickname = store().partnerNickname;
 
   function outfitWriter(spaceId: string, userId: string) {
-    let writer = outfitWriters.get(userId);
+    const key = `${spaceId}:${userId}`;
+    let writer = outfitWriters.get(key);
     if (!writer) {
       writer = createLatestWriter(
         async (outfit: OutfitConfig) => {
-          const saved = await saveWardrobeState({
-            spaceId,
-            userId,
-            equipped: toEquipped(outfit, store().wardrobes[userId]),
-          });
-          store().setWardrobeEquipped(userId, saved.equipped);
+          let saved: WardrobeState;
+          try {
+            saved = await updateMemberOutfit({
+              spaceId,
+              targetUserId: userId,
+              outfit: toOutfitPatch(outfit),
+            });
+          } catch (error) {
+            if (!isMissingRpcError(error)) throw error;
+            saved = await saveWardrobeState({
+              spaceId,
+              userId,
+              equipped: toEquipped(outfit, store().wardrobes[userId]),
+            });
+          }
+          const savedEquipped = saved.equipped ?? toEquipped(outfit, store().wardrobes[userId]);
+          store().setWardrobeEquipped(userId, savedEquipped);
+          const savedRev = Date.parse(saved.updated_at ?? '') || 0;
+          if (savedRev > 0) {
+            channel()?.seedOutfit?.(userId, parseEquipped(savedEquipped, outfit), savedRev);
+          }
           return saved;
         },
         (error, _outfit, superseded) => {
           if (!superseded) onError('That outfit wasn’t saved. Change it again to retry.', error);
         },
       );
-      outfitWriters.set(userId, writer);
+      outfitWriters.set(key, writer);
     }
     return writer;
   }

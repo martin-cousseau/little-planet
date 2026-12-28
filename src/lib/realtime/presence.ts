@@ -79,13 +79,24 @@ export interface EmoteBroadcastPayload {
   expiresAt: number;
 }
 
+export interface WardrobeChangePayload {
+  userId: string;
+  spaceId: string | null;
+  equipped: Record<string, unknown>;
+  outfit: OutfitConfig;
+  rev: number;
+}
+
 export interface CoupleRealtimeCallbacks {
   onPartnerPresence?: (partner: PresenceStatePayload | null) => void;
+  onOnlineMembersChange?: (onlineUserIds: string[]) => void;
   onPartnerMove?: (sample: PositionSample) => void;
   onChat?: (payload: ChatBroadcastPayload) => void;
   onEmote?: (payload: EmoteBroadcastPayload) => void;
   /** The partner dressed themselves, or dressed the local player. */
   onOutfit?: (payload: OutfitBroadcastPayload) => void;
+  /** Durable DB backup from `postgres_changes` on `public.wardrobe_state`. */
+  onWardrobeChange?: (payload: WardrobeChangePayload) => void;
   onStatusChange?: (status: ConnectionStatus) => void;
   /** Optional observer for locally emitted move packets (useful for diagnostics & tests). */
   onLocalMoveBroadcast?: (payload: MoveBroadcastPayload) => void;
@@ -100,6 +111,10 @@ export interface CoupleRealtimeOptions extends CoupleRealtimeCallbacks {
   outfit: OutfitConfig;
   /** When the local outfit was last saved, in Unix ms. */
   outfitRev?: number;
+  /** Seeded persisted outfits & revisions for every member in the space. */
+  initialOutfits?: Record<string, { outfit: OutfitConfig; rev: number }>;
+  /** Selected partner to prefer in multi-member spaces (>2 members). */
+  preferredPartnerUserId?: string | null;
   supabaseUrl?: string;
   supabaseAnonKey?: string;
   /** Optional in-memory JWT passed directly to Realtime; never persisted to localStorage. */
@@ -112,6 +127,10 @@ export interface CoupleRealtimeOptions extends CoupleRealtimeCallbacks {
 
 export function buildWorldChannelName(spaceId: string, worldId: string): string {
   return `space:${spaceId}:world:${worldId}`;
+}
+
+export function buildWardrobeChannelName(spaceId: string): string {
+  return `space:${spaceId}:wardrobe`;
 }
 
 const POSITION_EPSILON = 1e-4;
@@ -151,6 +170,44 @@ function isOutfit(value: unknown): value is OutfitConfig {
   );
 }
 
+const BASE_OUTFIT: OutfitConfig = {
+  skinTone: 'warm-ivory',
+  hairStyle: 'soft-bob',
+  hairColor: 'espresso',
+  top: 'cream-cardigan',
+  bottom: 'charcoal-trousers',
+  accessory: 'none',
+};
+
+const OUTFIT_SLOTS = [
+  'skinTone',
+  'hairStyle',
+  'hairColor',
+  'top',
+  'bottom',
+  'accessory',
+] as const;
+
+function mergeEquippedIntoOutfit(
+  equipped: Record<string, unknown>,
+  fallback: OutfitConfig = BASE_OUTFIT,
+): OutfitConfig | null {
+  const next: OutfitConfig = { ...fallback };
+  let matched = false;
+  for (const slot of OUTFIT_SLOTS) {
+    if (Object.hasOwn(equipped, slot) && typeof equipped[slot] === 'string') {
+      next[slot] = equipped[slot] as string;
+      matched = true;
+    }
+  }
+  const rawPres = Object.hasOwn(equipped, 'presentation') ? equipped.presentation : undefined;
+  if (rawPres === 'male' || rawPres === 'female') {
+    next.presentation = rawPres;
+    matched = true;
+  }
+  return matched ? next : null;
+}
+
 const DEMO_PARTNER_OUTFIT: OutfitConfig = {
   skinTone: 'warm-honey',
   hairStyle: 'messy-crop',
@@ -164,6 +221,7 @@ export class CoupleRealtimeManager {
   private readonly spaceId: string;
   private worldId: string;
   private readonly userId: string;
+  private preferredPartnerUserId: string | null;
   private localPresence: PresenceStatePayload;
   private supabaseUrl: string;
   private supabaseAnonKey: string;
@@ -174,6 +232,7 @@ export class CoupleRealtimeManager {
 
   private client: SupabaseClient | null = null;
   private channel: RealtimeChannel | null = null;
+  private wardrobeChannel: RealtimeChannel | null = null;
   private status: ConnectionStatus = 'offline-demo';
   private isDemoSession = false;
 
@@ -184,7 +243,7 @@ export class CoupleRealtimeManager {
   private pendingMove: MoveBroadcastInput | null = null;
   private trailingFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
-  /** Newest outfit known for each player. Presence can lag behind a broadcast. */
+  /** Newest outfit known for each player. Presence can lag behind a broadcast or DB row. */
   private readonly outfits = new Map<string, { outfit: OutfitConfig; rev: number }>();
 
   // Ephemeral message id counter
@@ -197,18 +256,30 @@ export class CoupleRealtimeManager {
     this.spaceId = options.spaceId;
     this.worldId = options.worldId;
     this.userId = options.userId;
+    this.preferredPartnerUserId = options.preferredPartnerUserId ?? null;
+    const localRev = Math.max(
+      options.outfitRev ?? 0,
+      options.initialOutfits?.[options.userId]?.rev ?? 0,
+    );
     this.localPresence = {
       userId: options.userId,
       displayName: options.displayName,
       worldId: options.worldId,
       activity: options.activity,
       outfit: { ...options.outfit },
-      outfitRev: options.outfitRev ?? 0,
+      outfitRev: localRev,
     };
     this.outfits.set(options.userId, {
       outfit: this.localPresence.outfit,
-      rev: options.outfitRev ?? 0,
+      rev: localRev,
     });
+    if (options.initialOutfits) {
+      for (const [memberId, entry] of Object.entries(options.initialOutfits)) {
+        if (memberId === options.userId) continue;
+        const rev = Number.isFinite(entry.rev) ? entry.rev : 0;
+        this.outfits.set(memberId, { outfit: { ...entry.outfit }, rev });
+      }
+    }
     this.supabaseUrl = options.supabaseUrl?.trim() ?? '';
     this.supabaseAnonKey = options.supabaseAnonKey?.trim() ?? '';
     this.accessToken = options.accessToken;
@@ -216,13 +287,45 @@ export class CoupleRealtimeManager {
     this.now = options.now ?? (() => Date.now());
     this.callbacks = {
       onPartnerPresence: options.onPartnerPresence,
+      onOnlineMembersChange: options.onOnlineMembersChange,
       onPartnerMove: options.onPartnerMove,
       onChat: options.onChat,
       onEmote: options.onEmote,
       onOutfit: options.onOutfit,
+      onWardrobeChange: options.onWardrobeChange,
       onStatusChange: options.onStatusChange,
       onLocalMoveBroadcast: options.onLocalMoveBroadcast,
     };
+  }
+
+  /**
+   * Seeds or monotonically advances the known outfit revision for a member
+   * (e.g., after DB hydration or an RPC save) so stale presence cannot overwrite it.
+   */
+  seedOutfit(targetUserId: string, outfit: OutfitConfig, rev: number): void {
+    if (!Number.isFinite(rev)) return;
+    const known = this.outfits.get(targetUserId);
+    if (known && rev <= known.rev) return;
+    this.outfits.set(targetUserId, { outfit: { ...outfit }, rev });
+    if (targetUserId === this.userId) {
+      this.localPresence = {
+        ...this.localPresence,
+        outfit: { ...outfit },
+        outfitRev: rev,
+      };
+    }
+  }
+
+  /**
+   * Sets which co-member Presence & movement should track in spaces with >2 members.
+   * Re-emits presence from the active channel immediately so UI reflects the switch.
+   */
+  setPreferredPartnerUserId(partnerUserId: string | null): void {
+    if (this.preferredPartnerUserId === partnerUserId) return;
+    this.preferredPartnerUserId = partnerUserId;
+    if (this.channel && this.status === 'connected') {
+      this.emitPartnerPresenceFromChannel(this.channel);
+    }
   }
 
   getChannelName(): string {
@@ -332,6 +435,12 @@ export class CoupleRealtimeManager {
       const move = payload as Partial<MoveBroadcastPayload> | undefined;
       if (!move || move.userId === this.userId) return;
       if (
+        this.preferredPartnerUserId !== null &&
+        move.userId !== this.preferredPartnerUserId
+      ) {
+        return;
+      }
+      if (
         typeof move.x === 'number' &&
         typeof move.y === 'number' &&
         typeof move.z === 'number' &&
@@ -437,20 +546,98 @@ export class CoupleRealtimeManager {
         }
       }
     });
+
+    this.subscribeWardrobeChanges();
+  }
+
+  private subscribeWardrobeChanges(): void {
+    if (!this.client || this.wardrobeChannel) return;
+    const wardrobeChannel = this.client.channel(buildWardrobeChannelName(this.spaceId), {
+      config: {
+        broadcast: { self: false },
+        presence: { key: `${this.userId}:wardrobe` },
+      },
+    });
+
+    const handleChange = (payload: { new?: unknown }) => {
+      const row = payload?.new;
+      if (typeof row !== 'object' || row === null) return;
+      const record = row as Record<string, unknown>;
+      const targetUserId = record.user_id;
+      const equipped = record.equipped;
+      if (
+        typeof targetUserId !== 'string' ||
+        typeof equipped !== 'object' ||
+        equipped === null ||
+        Array.isArray(equipped)
+      ) {
+        return;
+      }
+      const known = this.outfits.get(targetUserId);
+      const merged = mergeEquippedIntoOutfit(
+        equipped as Record<string, unknown>,
+        known?.outfit ?? BASE_OUTFIT,
+      );
+      if (!merged) return;
+      const parsedRev =
+        typeof record.updated_at === 'string' ? Date.parse(record.updated_at) : Number.NaN;
+      const rev = Number.isFinite(parsedRev) ? parsedRev : this.now();
+      if (!this.recordOutfit(targetUserId, merged, rev)) return;
+      this.callbacks.onWardrobeChange?.({
+        userId: targetUserId,
+        spaceId: typeof record.space_id === 'string' ? record.space_id : null,
+        equipped: equipped as Record<string, unknown>,
+        outfit: merged,
+        rev,
+      });
+    };
+
+    const filter = `space_id=eq.${this.spaceId}`;
+    wardrobeChannel.on(
+      'postgres_changes',
+      { event: 'INSERT', schema: 'public', table: 'wardrobe_state', filter },
+      handleChange,
+    );
+    wardrobeChannel.on(
+      'postgres_changes',
+      { event: 'UPDATE', schema: 'public', table: 'wardrobe_state', filter },
+      handleChange,
+    );
+
+    this.wardrobeChannel = wardrobeChannel;
+    wardrobeChannel.subscribe(() => {});
   }
 
   private emitPartnerPresenceFromChannel(channel: RealtimeChannel): void {
     const state = channel.presenceState<PresenceStatePayload>();
+    const byUserId = new Map<string, PresenceStatePayload>();
     for (const [presenceKey, entries] of Object.entries(state)) {
       if (presenceKey === this.userId) continue;
       const latest = entries[entries.length - 1];
       if (isPresencePayload(latest) && latest.userId !== this.userId) {
-        // Not inline: an absent callback would skip its argument too.
-        const presence = this.reconcileOutfit(latest);
-        this.callbacks.onPartnerPresence?.(presence);
-        return;
+        byUserId.set(latest.userId, latest);
       }
     }
+
+    this.callbacks.onOnlineMembersChange?.([...byUserId.keys()]);
+
+    // Reconcile all online members so stale presence on any co-member receives our newer outfit.
+    const selectedRaw =
+      this.preferredPartnerUserId !== null
+        ? byUserId.get(this.preferredPartnerUserId)
+        : byUserId.values().next().value;
+
+    for (const [memberId, entry] of byUserId.entries()) {
+      if (selectedRaw && memberId === selectedRaw.userId) continue;
+      this.reconcileOutfit(entry);
+    }
+
+    if (selectedRaw) {
+      const presence = this.reconcileOutfit(selectedRaw);
+      this.callbacks.onPartnerPresence?.(presence);
+      return;
+    }
+
     this.callbacks.onPartnerPresence?.(null);
   }
 
@@ -726,5 +913,9 @@ export class CoupleRealtimeManager {
       void this.client.removeChannel(this.channel);
     }
     this.channel = null;
+    if (this.wardrobeChannel && this.client) {
+      void this.client.removeChannel(this.wardrobeChannel);
+    }
+    this.wardrobeChannel = null;
   }
 }

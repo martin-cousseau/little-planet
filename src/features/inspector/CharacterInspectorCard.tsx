@@ -59,6 +59,7 @@ function Header({ identity, onClose }: { identity: InspectorIdentity; onClose: (
       >
         <Nb3CharacterPreview
           presentation={identity.presentation}
+          outfit={identity.outfit}
           variant="avatar"
           className="h-full w-full"
         />

@@ -12,6 +12,7 @@
 
 import { resolveNb3Presentation } from '@/engine/paperDoll';
 import { deviceTimeZone, localDateInTimeZone } from '@/lib/localDate';
+import type { OutfitConfig } from '@/lib/realtime/interpolation';
 import { checkinsApi, cycleApi, goalsApi, gymApi, type FeatureScope } from '@/lib/supabase/features';
 import { addDays, summarizeCycle, type CyclePhase } from '../life/cycleMath';
 import {
@@ -43,6 +44,8 @@ export interface InspectorIdentity {
   online: boolean | null;
   /** Resolved NB3 sprite presentation derived from the subject's outfit (no private data). */
   presentation: 'male' | 'female';
+  /** Live store outfit when available, used to tint the NB3 avatar preview. */
+  outfit?: OutfitConfig;
 }
 
 export interface InspectorCheckin {
@@ -247,6 +250,18 @@ function cycleFrom(
   return { source, cycleDay: summary.cycleDay, phase: summary.phase, averageCycleDays: summary.averageCycleDays };
 }
 
+function isFullStoreOutfit(outfit: InspectorOutfit): outfit is OutfitConfig {
+  const candidate = outfit as Record<string, unknown>;
+  return (
+    typeof candidate.skinTone === 'string' &&
+    typeof candidate.hairStyle === 'string' &&
+    typeof candidate.hairColor === 'string' &&
+    typeof candidate.top === 'string' &&
+    typeof candidate.bottom === 'string' &&
+    typeof candidate.accessory === 'string'
+  );
+}
+
 function identityOf({ target, displayName, online = null, outfit }: InspectorSubject): InspectorIdentity {
   return {
     target,
@@ -254,6 +269,7 @@ function identityOf({ target, displayName, online = null, outfit }: InspectorSub
     roleLabel: target === 'self' ? 'You' : 'Partner',
     online,
     presentation: resolveNb3Presentation(outfit),
+    ...(isFullStoreOutfit(outfit) ? { outfit: { ...outfit } } : {}),
   };
 }
 

@@ -3,7 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GET as cron } from '../../../../app/api/cron/daily/route';
 import { POST } from '../../../../app/api/supabase/route';
 import { localDateInTimeZone } from '../../localDate';
-import { getSpaceWardrobes, saveWardrobeState, setPartnerNickname } from '../client';
+import {
+  getSpaceWardrobes,
+  saveWardrobeState,
+  setPartnerNickname,
+  updateMemberOutfit,
+} from '../client';
 
 vi.mock('server-only', () => ({}));
 
@@ -275,6 +280,40 @@ describe('partner wardrobe', () => {
     expect(sent(0).body).toEqual({ equipped });
     expect(sent(1)).toMatchObject({ method: 'POST', url: `${upstream}/rest/v1/wardrobe_state` });
     expect(sent(1).body).toEqual({ space_id: spaceId, user_id: partnerId, equipped });
+  });
+
+  it('allows update_member_outfit RPC through the proxy and rejects malformed arguments', async () => {
+    connectClient();
+    const row = wardrobe(partnerId);
+    answer({ body: [row] });
+    const saved = await updateMemberOutfit({
+      spaceId,
+      targetUserId: partnerId,
+      outfit: { top: 'sage-knit', presentation: 'female' },
+    });
+    expect(saved.user_id).toBe(partnerId);
+    expect(sent(0)).toMatchObject({
+      method: 'POST',
+      url: `${upstream}/rest/v1/rpc/update_member_outfit`,
+      body: {
+        p_space_id: spaceId,
+        p_target_user_id: partnerId,
+        p_outfit: { top: 'sage-knit', presentation: 'female' },
+      },
+    });
+
+    for (const badArgs of [
+      { p_space_id: 'not-a-uuid', p_target_user_id: partnerId, p_outfit: { top: 'sage-knit' } },
+      { p_space_id: spaceId, p_target_user_id: 'not-a-uuid', p_outfit: { top: 'sage-knit' } },
+      { p_space_id: spaceId, p_target_user_id: partnerId, p_outfit: 'sage-knit' },
+    ]) {
+      const response = await post(
+        { action: 'rpc', name: 'update_member_outfit', args: badArgs },
+        { 'lp-access': jwt(3600) },
+      );
+      expect(response.status).toBe(400);
+    }
+    expect(network).toHaveBeenCalledTimes(1);
   });
 
   it.each([

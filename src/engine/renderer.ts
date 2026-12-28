@@ -9,6 +9,7 @@ import {
   projectAABBToScreenBounds, screenToWorld, TILE_HEIGHT, TILE_WIDTH, worldToScreen,
   type CameraState, type ScreenPoint, type WorldPoint,
 } from './isoMath';
+import { Nb3OutfitSheetCache } from './nb3OutfitRecolor';
 import {
   AVATAR_SCALE, CELL_SIZE, createCanvas, drawProceduralPet,
   drawProceduralStudio64, isValidNb3Sheet, loadImage, NB3_CELL_HEIGHT,
@@ -481,6 +482,7 @@ function wheelTravel({ deltaY, deltaMode, ctrlKey }: WheelEvent) {
 export class IsoRenderer {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly cache: PaperDollCache;
+  private readonly nb3Cache: Nb3OutfitSheetCache;
   /** Undefined while an image loads, null once that has failed. */
   private readonly images = new Map<string, SpriteImage | null | undefined>();
   private readonly gestures: HTMLElement;
@@ -537,6 +539,7 @@ export class IsoRenderer {
     if (!ctx) throw new Error('Canvas2D is unavailable');
     this.ctx = ctx;
     this.cache = new PaperDollCache({ imageLoader: options.imageLoader, canvasFactory: options.canvasFactory });
+    this.nb3Cache = new Nb3OutfitSheetCache({ canvasFactory: options.canvasFactory });
     this.loadScene();
     this.resize();
     this.gestures = options.gestureTarget ?? canvas;
@@ -558,6 +561,7 @@ export class IsoRenderer {
     if (!changedHub) return;
     this.images.clear();
     this.furnitureTints.clear();
+    this.nb3Cache.clear();
     this.floor = undefined;
     this.plate = undefined;
     this.depthMap = undefined;
@@ -646,7 +650,8 @@ export class IsoRenderer {
 
   private playerNb3Sheet(player: PlayerEntity): SpriteImage | null {
     const sheet = this.image(nb3SheetUrl(player.outfit));
-    return isValidNb3Sheet(sheet) ? sheet : null;
+    if (!isValidNb3Sheet(sheet)) return null;
+    return this.nb3Cache.getSheet(sheet, player.outfit);
   }
 
   private petNb3Sheet(pet: PetEntity): SpriteImage | null {
@@ -1859,6 +1864,7 @@ export class IsoRenderer {
     this.images.clear();
     this.furnitureTints.clear();
     this.cache.clear();
+    this.nb3Cache.clear();
     this.floor = undefined;
     this.depthMap = undefined;
     this.depthScratches.clear();

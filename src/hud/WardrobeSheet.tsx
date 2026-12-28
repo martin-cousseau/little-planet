@@ -128,12 +128,16 @@ export function WardrobeSheet({ onClose, onOutfitChange, onRenamePartner }: Ward
     target === 'me' ? state.localPlayer.outfit : state.partner.outfit,
   );
   const partnerNickname = useWorldStore((state) => state.partnerNickname);
+  const partnerUserId = useWorldStore((state) => state.partnerUserId);
+  const spaceMembers = useWorldStore((state) => state.spaceMembers);
+  const selectPartner = useWorldStore((state) => state.selectPartner);
   // Signed in, but nobody has joined yet: there is no wardrobe to save to.
   const partnerMissing = useWorldStore(
     (state) => state.spaceId !== null && state.partnerUserId === null,
   );
   const updateOutfitPart = useWorldStore((state) => state.updateOutfitPart);
   const applyOutfitPreset = useWorldStore((state) => state.applyOutfitPreset);
+  const presentation = resolveNb3Presentation(outfit);
 
   const [activeTab, setActiveTab] = useState<WardrobeTab>('body-hair');
   const [dragOffsetY, setDragOffsetY] = useState(0);
@@ -212,6 +216,19 @@ export function WardrobeSheet({ onClose, onOutfitChange, onRenamePartner }: Ward
     const bottomLabel = findSwatch(WARDROBE_CATALOG.bottoms, outfit.bottom).label;
     return `${topLabel} and ${bottomLabel}`;
   }, [outfit.bottom, outfit.top]);
+
+  const activeSwatches = useMemo(() => {
+    const colors = [
+      findSwatch(WARDROBE_CATALOG.skinTones, outfit.skinTone).hex,
+      findSwatch(WARDROBE_CATALOG.hairColors, outfit.hairColor).hex,
+      findSwatch(WARDROBE_CATALOG.tops, outfit.top).hex,
+      findSwatch(WARDROBE_CATALOG.bottoms, outfit.bottom).hex,
+    ];
+    if (outfit.accessory && outfit.accessory !== 'none') {
+      colors.push(findSwatch(WARDROBE_CATALOG.accessories, outfit.accessory).hex);
+    }
+    return colors;
+  }, [outfit.accessory, outfit.bottom, outfit.hairColor, outfit.skinTone, outfit.top]);
 
   return (
     <div className="pointer-events-auto fixed inset-0 z-40 flex items-end justify-center md:items-start md:justify-end">
@@ -311,6 +328,38 @@ export function WardrobeSheet({ onClose, onOutfitChange, onRenamePartner }: Ward
               </>
             )}
           </div>
+          {target === 'partner' && spaceMembers.length > 1 && (
+            <div
+              role="group"
+              aria-label="Choose member to dress"
+              className="mt-2 flex flex-wrap items-center gap-1.5"
+            >
+              {spaceMembers.map((member) => {
+                const selected = member.userId === partnerUserId;
+                return (
+                  <button
+                    key={member.userId}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => selectPartner(member.userId)}
+                    className={`flex h-7 max-w-[160px] items-center gap-1.5 rounded-full px-2.5 text-xs font-medium transition-colors ${
+                      selected
+                        ? 'bg-[var(--lp-sheet-ink)] text-[var(--lp-sheet-bg)]'
+                        : 'bg-[var(--lp-sheet-card)] text-[var(--lp-sheet-muted)] hover:text-[var(--lp-sheet-ink)]'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                        member.online ? 'bg-[var(--lp-live)]' : 'bg-current opacity-40'
+                      }`}
+                    />
+                    <span className="truncate">{member.displayName}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
           {target === 'partner' && partnerMissing && (
             <p className="mt-2.5 text-xs leading-relaxed text-[var(--lp-sheet-muted)]">
               Your partner hasn’t joined yet, so this look is only a preview and won’t be saved.
@@ -322,15 +371,25 @@ export function WardrobeSheet({ onClose, onOutfitChange, onRenamePartner }: Ward
         <div className="flex shrink-0 flex-col items-center px-5 pb-4 pt-3 [@media(max-height:600px)]:hidden">
           <div className="px-10 dark:bg-[radial-gradient(closest-side,rgba(245,237,228,0.17),transparent)]">
             <Nb3CharacterPreview
-              presentation={resolveNb3Presentation(outfit)}
+              presentation={presentation}
+              outfit={outfit}
               variant="full"
               ariaLabel="Live avatar outfit preview"
               className="h-[156px] w-[104px] [@media(max-height:720px)]:h-[132px] [@media(max-height:720px)]:w-[88px]"
             />
           </div>
-          <p className="mt-1 max-w-full truncate text-[13px] text-[var(--lp-sheet-muted)]">
-            {summary}
-          </p>
+          <div className="mt-1 flex max-w-full items-center gap-2">
+            <span aria-hidden="true" className="flex shrink-0 items-center gap-1">
+              {activeSwatches.map((hex, index) => (
+                <span
+                  key={`${hex}-${index}`}
+                  className="h-2.5 w-2.5 rounded-full shadow-[inset_0_0_0_1px_var(--lp-sheet-border)]"
+                  style={{ backgroundColor: hex }}
+                />
+              ))}
+            </span>
+            <p className="truncate text-[13px] text-[var(--lp-sheet-muted)]">{summary}</p>
+          </div>
         </div>
 
         <div className="shrink-0 border-b border-[var(--lp-sheet-border)] px-5 [@media(max-height:600px)]:mt-2">
@@ -365,6 +424,38 @@ export function WardrobeSheet({ onClose, onOutfitChange, onRenamePartner }: Ward
         <div className="h-[290px] min-h-0 overflow-y-auto overscroll-contain px-5 pt-4">
           {activeTab === 'body-hair' && (
             <div className="space-y-4">
+              <div>
+                <p className={GROUP_TITLE}>Avatar style</p>
+                <div
+                  role="group"
+                  aria-label="Avatar style"
+                  className="grid grid-cols-2 gap-1.5 rounded-xl bg-[var(--lp-sheet-card)] p-1"
+                >
+                  {(
+                    [
+                      { id: 'male', label: 'Male' },
+                      { id: 'female', label: 'Female' },
+                    ] as const
+                  ).map((option) => {
+                    const active = presentation === option.id;
+                    return (
+                      <button
+                        key={option.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => handleSelectPart('presentation', option.id)}
+                        className={`h-9 rounded-[9px] text-[13px] font-semibold transition-colors ${
+                          active
+                            ? 'bg-[var(--lp-sheet-raised)] text-[var(--lp-sheet-ink)] shadow-[0_1px_3px_rgba(35,26,23,0.12)]'
+                            : 'text-[var(--lp-sheet-muted)] hover:text-[var(--lp-sheet-ink)]'
+                        }`}
+                      >
+                        {option.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
               <ColorRow
                 title="Skin tone"
                 labelPrefix="Skin tone"
