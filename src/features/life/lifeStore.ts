@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import {
   checkinsApi, cycleApi, goalsApi, gymApi, journalApi, tripsApi, type FeatureApi, type FeatureScope,
 } from '@/lib/supabase/features';
+import { usePlanetRewardsStore } from '../rewards/checkinRewards';
 import type { LifeTab } from '../shared/featureUi';
 import { createSyncQueue, LOCAL_OWNER, newId, patchRow, revertRow, syncMessage } from '../shared/sync';
 import {
@@ -286,12 +287,14 @@ export const useLifeStore = create<LifeStore>()((set, get) => {
         set({ ...initialState(), ownerId: next.userId ?? LOCAL_OWNER });
       }
       scope = next;
+      usePlanetRewardsStore.getState().setScope(next);
       await get().refresh();
     },
 
     async refresh() {
       if (!scope.spaceId || !scope.userId) {
         set({ status: 'ready' });
+        await usePlanetRewardsStore.getState().refresh();
         return;
       }
       const mine = session;
@@ -302,6 +305,7 @@ export const useLifeStore = create<LifeStore>()((set, get) => {
       const [lists, partner] = await Promise.all([
         Promise.allSettled(KINDS.map((kind) => APIS[kind].list(target))),
         cycleApi.partnerSummary(target).catch(() => null),
+        usePlanetRewardsStore.getState().refresh(),
       ]);
       if (mine !== session) return;
       const failed = lists.find((result) => result.status === 'rejected');
@@ -322,9 +326,17 @@ export const useLifeStore = create<LifeStore>()((set, get) => {
       const { checkins, ownerId } = get();
       const same = checkins.find((item) =>
         item.user_id === ownerId && item.checkin_date === row.checkin_date);
-      return same
-        ? updateRow('checkins', same.id, row)
-        : createRow('checkins', { ...owned(), ...row });
+      if (same) {
+        usePlanetRewardsStore.getState().dismissToast();
+        return updateRow('checkins', same.id, row);
+      }
+      const mine = session;
+      return createRow('checkins', { ...owned(), ...row }).then(async (saved) => {
+        if (saved && mine === session) {
+          await usePlanetRewardsStore.getState().awardDailyCheckin(row.checkin_date);
+        }
+        return saved;
+      });
     },
     updateCheckin: (id, patch) => updateRow('checkins', id, tidyCheckin(patch)),
     deleteCheckin: (id) => removeRow('checkins', id),
@@ -436,6 +448,7 @@ export const useLifeStore = create<LifeStore>()((set, get) => {
       session++;
       scope = NO_SCOPE;
       queue = createSyncQueue();
+      usePlanetRewardsStore.getState().reset();
       set(initialState());
     },
   };

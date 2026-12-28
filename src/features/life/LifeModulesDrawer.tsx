@@ -3,6 +3,8 @@
 import { useEffect, useMemo, type ComponentType } from 'react';
 import { resolveNb3Presentation } from '@/engine/paperDoll';
 import { useWorldStore } from '@/store/worldStore';
+import { usePlanetRewardsStore } from '../rewards/checkinRewards';
+import { PlanetBalanceBadge } from '../rewards/PlanetBalanceBadge';
 import { useFeatureUi, type LifeTab } from '../shared/featureUi';
 import { BookIcon, DumbbellIcon, MoonIcon, PlaneIcon, SunIcon, TargetIcon } from '../shared/icons';
 import { DrawerBody, GlassDrawer, Notice, Tabs, type TabItem } from '../shared/ui';
@@ -35,6 +37,7 @@ export function LifeModulesDrawer({ onClose }: { onClose: () => void }) {
   const activeTab: LifeTab = hideCycle && tab === 'cycle' ? 'checkin' : tab;
   const notice = useLifeStore((state) => state.notice);
   const loading = useLifeStore((state) => state.status === 'loading');
+  const planetBalance = usePlanetRewardsStore((state) => state.balance);
   const { title, Panel } = visibleTabs.find((item) => item.id === activeTab) ?? visibleTabs[0]!;
 
   useEffect(() => {
@@ -48,7 +51,12 @@ export function LifeModulesDrawer({ onClose }: { onClose: () => void }) {
   }, [hideCycle, setTab, tab]);
 
   return (
-    <GlassDrawer title={title} placement="side" onClose={onClose}>
+    <GlassDrawer
+      title={title}
+      placement="side"
+      onClose={onClose}
+      actions={<PlanetBalanceBadge balance={planetBalance} compact />}
+    >
       <Tabs label="Life modules" idPrefix="lp-life" items={visibleTabs} value={activeTab} onChange={setTab} />
       <Notice text={notice} onDismiss={() => useLifeStore.getState().setNotice(null)} />
       <DrawerBody key={activeTab} labelledBy={`lp-life-${activeTab}`}>

@@ -514,6 +514,42 @@ export async function getPartnerCycleSummary(
   return rows[0] ?? null;
 }
 
+export type DailyCheckinAwardResult = {
+  awarded: boolean;
+  balance: number;
+};
+
+/**
+ * Awards +25 Sunlit Coins to the shared space balance on the caller's first
+ * daily check-in of `checkinDate` (YYYY-MM-DD). Safe to retry; subsequent calls
+ * for the same day return `{ awarded: false, balance }`.
+ */
+export async function awardDailyCheckin(
+  spaceId: string,
+  checkinDate: string,
+): Promise<DailyCheckinAwardResult> {
+  const result = await call<DailyCheckinAwardResult | DailyCheckinAwardResult[]>('rpc', {
+    name: 'award_daily_checkin',
+    args: { p_space_id: spaceId, p_checkin_date: checkinDate },
+  });
+  const row = Array.isArray(result) ? result[0] : result;
+  return {
+    awarded: Boolean(row?.awarded),
+    balance: typeof row?.balance === 'number' ? row.balance : 0,
+  };
+}
+
+/** Reads the shared Sunlit Coin balance for a space. */
+export async function getSpaceCoinBalance(spaceId: string): Promise<number> {
+  const result = await call<number | { balance: number } | { balance: number }[]>('rpc', {
+    name: 'get_space_coin_balance',
+    args: { p_space_id: spaceId },
+  });
+  if (typeof result === 'number') return result;
+  const row = Array.isArray(result) ? result[0] : result;
+  return typeof row?.balance === 'number' ? row.balance : 0;
+}
+
 // --- Realtime ---------------------------------------------------------------
 
 export type RealtimeToken = {
