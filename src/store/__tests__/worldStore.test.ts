@@ -133,6 +133,19 @@ describe('useWorldStore', () => {
     expect(useWorldStore.getState().emoteWheelOpen).toBe(false);
     store.setEmoteWheelOpen(true);
     expect(useWorldStore.getState().activeSheet).toBe('none');
+
+    // Rewards popover integrates with sheet mutual exclusion.
+    store.toggleSheet('rewards');
+    expect(useWorldStore.getState().activeSheet).toBe('rewards');
+    expect(useWorldStore.getState().emoteWheelOpen).toBe(false);
+
+    store.toggleSheet('hub-switcher');
+    expect(useWorldStore.getState().activeSheet).toBe('hub-switcher');
+
+    store.toggleSheet('rewards');
+    expect(useWorldStore.getState().activeSheet).toBe('rewards');
+    store.setEmoteWheelOpen(true);
+    expect(useWorldStore.getState().activeSheet).toBe('none');
   });
 
   it('switches hubs only for valid hub IDs, clears bubbles on switch, and updates connection status', () => {

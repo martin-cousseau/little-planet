@@ -67,7 +67,7 @@ export function GlassDrawer({
       tabIndex={-1}
       className={`lp-glass-panel lp-arrive fixed z-40 flex flex-col overflow-hidden outline-none ${
         placement === 'side'
-          ? 'inset-x-0 bottom-0 h-[min(78dvh,680px)] rounded-t-[26px] md:inset-x-auto md:right-[calc(var(--safe-right)+14px)] md:top-[calc(var(--safe-top)+64px)] md:bottom-[calc(var(--safe-bottom)+14px)] md:h-auto md:w-[400px] md:rounded-[26px]'
+          ? 'inset-x-0 bottom-0 h-[min(78dvh,680px,max(240px,calc(100dvh-var(--safe-top)-116px)))] rounded-t-[26px] md:inset-x-auto md:right-[calc(var(--safe-right)+14px)] md:top-[calc(var(--safe-top)+64px)] md:bottom-[calc(var(--safe-bottom)+14px)] md:h-auto md:w-[400px] md:rounded-[26px]'
           : 'inset-x-0 bottom-0 mx-auto max-w-[720px] rounded-t-[26px] md:bottom-[calc(var(--safe-bottom)+14px)] md:rounded-[26px]'
       }`}
     >

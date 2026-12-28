@@ -5,6 +5,7 @@ import {
   isNotConfigured,
 } from '@/lib/supabase/client';
 import type { FeatureScope } from '@/lib/supabase/features';
+import { deviceStorage, GUEST, loadCachedState, ownerStorage } from '../gym/offlineQueue';
 import { LOCAL_OWNER } from '../shared/sync';
 
 export const DAILY_CHECKIN_COIN_REWARD = 25;
@@ -136,8 +137,16 @@ export interface PlanetRewardsState {
   spaceId: string | null;
   userId: string | null;
   balance: number;
+  /** Independent guest-only Gym balance shown additively in genuine unscoped local preview. */
+  localGymBalance: number;
   mode: 'local' | 'remote';
   status: 'idle' | 'loading' | 'ready';
+  /** True once a real balance is known (always true in local preview; true after first remote read/award). */
+  hasBalance: boolean;
+  /** True when the most recent remote balance read failed. */
+  balanceError: boolean;
+  /** Confirmed calendar-day reward claims (`YYYY-MM-DD -> true`) for the active user/space. */
+  confirmedClaims: Readonly<Record<string, boolean>>;
   localLedger: readonly SharedCoinLedgerEntry[];
   toast: PlanetRewardToast | null;
 }
@@ -147,11 +156,55 @@ export interface PlanetRewardsActions {
   hydrate: (scope: Pick<FeatureScope, 'spaceId' | 'userId'>) => Promise<void>;
   refresh: () => Promise<void>;
   awardDailyCheckin: (checkinDate: string) => Promise<DailyCheckinRewardResult>;
+  recordConfirmedClaim: (checkinDate: string, claimed: boolean) => void;
+  syncLocalGymBalance: () => void;
   dismissToast: () => void;
   reset: () => void;
 }
 
 export type PlanetRewardsStore = PlanetRewardsState & PlanetRewardsActions;
+
+/**
+ * Returns the displayed balance for the world HUD and rewards popover.
+ * In genuine unscoped local preview, combines guest Gym earnings with local check-in earnings.
+ * In remote/scoped modes, always returns the canonical shared ledger balance (never double-counted).
+ */
+export function selectDisplayedPlanetBalance(
+  state: Pick<PlanetRewardsState, 'balance' | 'localGymBalance' | 'mode' | 'spaceId' | 'userId'>,
+): number {
+  if (state.mode === 'local' && state.spaceId === null && state.userId === null) {
+    return state.balance + state.localGymBalance;
+  }
+  return state.balance;
+}
+
+/** Reads only the guest-scoped Gym cache; never exposes a previously signed-in player's balance. */
+export function readGuestGymCoinBalance(): number {
+  const cached = loadCachedState(ownerStorage(deviceStorage(), GUEST));
+  const value = cached?.coinBalance;
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+type RemoteAwardListener = (spaceId: string) => void;
+const remoteAwardListeners = new Set<RemoteAwardListener>();
+
+/** Registers a listener notified after a confirmed remote daily check-in award. */
+export function onRemoteRewardAwarded(listener: RemoteAwardListener): () => void {
+  remoteAwardListeners.add(listener);
+  return () => {
+    remoteAwardListeners.delete(listener);
+  };
+}
+
+function notifyRemoteAwardListeners(spaceId: string): void {
+  for (const listener of remoteAwardListeners) {
+    try {
+      listener(spaceId);
+    } catch {
+      // Synchronization hints must never disrupt the award flow.
+    }
+  }
+}
 
 const NO_SCOPE: Pick<FeatureScope, 'spaceId' | 'userId'> = { spaceId: null, userId: null };
 
@@ -160,8 +213,12 @@ function initialState(): PlanetRewardsState {
     spaceId: null,
     userId: null,
     balance: 0,
+    localGymBalance: 0,
     mode: 'local',
     status: 'idle',
+    hasBalance: true,
+    balanceError: false,
+    confirmedClaims: {},
     localLedger: [],
     toast: null,
   };
@@ -171,6 +228,7 @@ export const usePlanetRewardsStore = create<PlanetRewardsStore>()((set, get) => 
   let scope = NO_SCOPE;
   let session = 0;
   let revision = 0;
+  let pendingAwards = 0;
   let toastSeq = 0;
 
   function applyLocalAward(
@@ -178,10 +236,11 @@ export const usePlanetRewardsStore = create<PlanetRewardsStore>()((set, get) => 
     userId: string,
     checkinDate: string,
   ): DailyCheckinRewardResult {
+    const day = normalizeCheckinDate(checkinDate);
     const applied = applyDailyCheckinReward(get().localLedger, {
       spaceId,
       userId,
-      date: checkinDate,
+      date: day,
       createdAt: new Date().toISOString(),
     });
     set({
@@ -189,13 +248,16 @@ export const usePlanetRewardsStore = create<PlanetRewardsStore>()((set, get) => 
       balance: applied.balance,
       mode: 'local',
       status: 'ready',
+      hasBalance: true,
+      balanceError: false,
+      confirmedClaims: { ...get().confirmedClaims, [day]: true },
       toast: applied.awarded
         ? {
             id: ++toastSeq,
             message: DAILY_CHECKIN_TOAST_MESSAGE,
             amount: DAILY_CHECKIN_COIN_REWARD,
             balance: applied.balance,
-            date: normalizeCheckinDate(checkinDate),
+            date: day,
           }
         : null,
     });
@@ -208,14 +270,21 @@ export const usePlanetRewardsStore = create<PlanetRewardsStore>()((set, get) => 
     setScope(next) {
       if (next.spaceId === scope.spaceId && next.userId === scope.userId) return;
       session++;
+      revision++;
+      pendingAwards = 0;
       scope = { spaceId: next.spaceId, userId: next.userId };
+      const isRemote = Boolean(next.spaceId && next.userId);
       const effectiveSpace = next.spaceId ?? LOCAL_OWNER;
       set({
         spaceId: next.spaceId,
         userId: next.userId,
-        balance: getSpaceBalance(get().localLedger, effectiveSpace),
-        mode: next.spaceId && next.userId ? 'remote' : 'local',
+        balance: isRemote ? 0 : getSpaceBalance(get().localLedger, effectiveSpace),
+        localGymBalance: !next.spaceId && !next.userId ? readGuestGymCoinBalance() : 0,
+        mode: isRemote ? 'remote' : 'local',
         status: 'idle',
+        hasBalance: !isRemote,
+        balanceError: false,
+        confirmedClaims: {},
         toast: null,
       });
     },
@@ -231,31 +300,46 @@ export const usePlanetRewardsStore = create<PlanetRewardsStore>()((set, get) => 
       if (!target.spaceId || !target.userId) {
         set({
           balance: getSpaceBalance(get().localLedger, effectiveSpace),
+          localGymBalance: !target.spaceId && !target.userId ? readGuestGymCoinBalance() : 0,
           mode: 'local',
           status: 'ready',
+          hasBalance: true,
+          balanceError: false,
         });
         return;
       }
 
       const mine = session;
       const before = revision;
-      if (get().status === 'idle') set({ status: 'loading' });
+      if (pendingAwards > 0) return;
+      if (!get().hasBalance && get().status === 'idle') set({ status: 'loading' });
       try {
         const balance = await getSpaceCoinBalance(target.spaceId);
-        if (mine !== session || before !== revision) return;
-        set({ balance, mode: 'remote', status: 'ready' });
+        if (mine !== session || before !== revision || pendingAwards > 0) return;
+        set({
+          balance,
+          localGymBalance: 0,
+          mode: 'remote',
+          status: 'ready',
+          hasBalance: true,
+          balanceError: false,
+        });
       } catch (error) {
         if (mine !== session) return;
         if (isNotConfigured(error)) {
-          if (before !== revision) return;
+          if (before !== revision || pendingAwards > 0) return;
           set({
             balance: getSpaceBalance(get().localLedger, target.spaceId),
+            localGymBalance: 0,
             mode: 'local',
             status: 'ready',
+            hasBalance: true,
+            balanceError: false,
           });
           return;
         }
-        set({ status: 'ready' });
+        if (before !== revision || pendingAwards > 0) return;
+        set({ status: 'ready', balanceError: true });
       }
     },
 
@@ -269,13 +353,21 @@ export const usePlanetRewardsStore = create<PlanetRewardsStore>()((set, get) => 
         return applyLocalAward(target.spaceId ?? LOCAL_OWNER, target.userId ?? LOCAL_OWNER, day);
       }
 
+      pendingAwards++;
       try {
         const result = await awardDailyCheckinRpc(target.spaceId, day);
         if (mine !== session) return { awarded: false, balance: get().balance };
+        revision++;
         set({
           balance: result.balance,
+          localGymBalance: 0,
           mode: 'remote',
           status: 'ready',
+          hasBalance: true,
+          balanceError: false,
+          confirmedClaims: result.awarded
+            ? { ...get().confirmedClaims, [day]: true }
+            : get().confirmedClaims,
           toast: result.awarded
             ? {
                 id: ++toastSeq,
@@ -286,6 +378,9 @@ export const usePlanetRewardsStore = create<PlanetRewardsStore>()((set, get) => 
               }
             : null,
         });
+        if (result.awarded) {
+          notifyRemoteAwardListeners(target.spaceId);
+        }
         return result;
       } catch (error) {
         if (mine !== session) return { awarded: false, balance: get().balance };
@@ -294,6 +389,27 @@ export const usePlanetRewardsStore = create<PlanetRewardsStore>()((set, get) => 
         }
         // Keep the saved check-in intact even if the reward RPC is unreachable or not migrated yet.
         return { awarded: false, balance: get().balance };
+      } finally {
+        if (mine === session && pendingAwards > 0) {
+          pendingAwards--;
+        }
+      }
+    },
+
+    recordConfirmedClaim(checkinDate, claimed) {
+      const day = normalizeCheckinDate(checkinDate);
+      if (get().confirmedClaims[day] === claimed) return;
+      set((state) => ({
+        confirmedClaims: { ...state.confirmedClaims, [day]: claimed },
+      }));
+    },
+
+    syncLocalGymBalance() {
+      const state = get();
+      if (state.mode !== 'local' || state.spaceId !== null || state.userId !== null) return;
+      const next = readGuestGymCoinBalance();
+      if (next !== state.localGymBalance) {
+        set({ localGymBalance: next });
       }
     },
 
@@ -302,6 +418,7 @@ export const usePlanetRewardsStore = create<PlanetRewardsStore>()((set, get) => 
     reset() {
       session++;
       revision++;
+      pendingAwards = 0;
       scope = NO_SCOPE;
       set(initialState());
     },

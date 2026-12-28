@@ -31,7 +31,7 @@ Pending the pilot PNGs, `sheetCell` maps columns to S, SE, E, NE, N, NW, W, SW f
 
 ## 3. Infinite Hubs & Portals
 
-Every world hub is a row in `public.worlds`. Hubs connect via placeable portal props (`portal_target_world_id`, `portal_target_x`, `portal_target_y`) or instant fast-travel from the top-left Hub Switcher pill.
+Every world hub is a row in `public.worlds`. Hubs connect via placeable portal props (`portal_target_world_id`, `portal_target_x`, `portal_target_y`) or instant fast-travel from the Hub Switcher pill beside the top-left Sunlit Coin rewards pill.
 
 The starter hub is the **University Coffee Atrium** (`24×20` tiles, two elevations `z = 0.0` and `z = 2.0`), where each cozy architectural zone maps directly to a digital-twin life module.
 

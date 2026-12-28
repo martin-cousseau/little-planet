@@ -27,11 +27,11 @@ import {
 } from '@/features/inspector';
 import {
   KissController,
-  MoodBoostToast,
   PartnerActionMenu,
   type KissPhase,
 } from '@/features/interactions';
 import { useLifeStore } from '@/features/life/lifeStore';
+import { LiveWorldNotices } from '@/features/rewards/RewardToast';
 import { useFeatureUi } from '@/features/shared/featureUi';
 import { PetDeathOverlay, type PetDeathOverlayHandle } from '@/features/pets/PetDeathOverlay';
 import { usePetStore } from '@/features/pets/petStore';
@@ -124,13 +124,6 @@ function LivePartnerActionMenu({
       onClose={onClose}
     />
   );
-}
-
-/** Subscribes to mood boost toast updates without re-rendering WorldStage. */
-function LiveMoodToast() {
-  const toast = useWorldStore((state) => state.moodToast);
-  const dismiss = useWorldStore((state) => state.dismissMoodToast);
-  return <MoodBoostToast toast={toast} onDismiss={dismiss} />;
 }
 
 /** Keeps an open inspector card synced with live outfit, presentation, name & presence changes. */
@@ -875,7 +868,7 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
           onClose={closePartnerMenu}
         />
       )}
-      <LiveMoodToast />
+      <LiveWorldNotices suppressed={inspector !== null} />
       {inspector && (
         <LiveCharacterInspector
           target={inspector.target}

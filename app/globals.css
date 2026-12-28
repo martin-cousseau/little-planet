@@ -41,6 +41,19 @@
   --safe-right: env(safe-area-inset-right, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
+
+  /* Sunlit Coin & Rewards HUD */
+  --lp-coin-highlight: #fff3ba;
+  --lp-coin-light: #ffda73;
+  --lp-coin-face: #f6b942;
+  --lp-coin-rim: #d88a25;
+  --lp-coin-depth: #91501c;
+  --lp-coin-engraving: #a45d20;
+
+  --lp-hud-height: 40px;
+  --lp-hud-offset: 12px;
+  --lp-hud-edge: 14px;
+  --lp-hud-overlay-top: calc(var(--safe-top) + 64px);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -178,6 +191,204 @@ body {
   .lp-connecting {
     animation: lp-connecting 1.8s ease-in-out infinite;
   }
+
+  /* Responsive three-column top HUD header: [Coin] [Hub + Partner] [Wardrobe] */
+  .lp-hud-scope {
+    container-type: inline-size;
+    width: 100%;
+  }
+
+  .lp-hud-row {
+    --lp-coin-width: 88px;
+    --lp-hud-gap: 8px;
+    --lp-partner-min: 96px;
+    --lp-coin-icon-size: 20px;
+    --lp-coin-font-size: 12px;
+    display: grid;
+    grid-template-columns: var(--lp-coin-width) minmax(0, 1fr) 40px;
+    align-items: center;
+    column-gap: var(--lp-hud-gap);
+    width: 100%;
+  }
+
+  .lp-hud-identity {
+    min-width: 0;
+    max-width: 100%;
+    justify-self: start;
+  }
+
+  .lp-hud-hub-full,
+  .lp-hud-hub-short {
+    display: none;
+  }
+
+  .lp-hud-hub-icon {
+    display: inline-flex;
+  }
+
+  .lp-hud-partner-slot {
+    min-width: var(--lp-partner-min);
+  }
+
+  @container (min-width: 344px) {
+    .lp-hud-row {
+      --lp-coin-width: 104px;
+      --lp-hud-gap: 12px;
+      --lp-partner-min: 104px;
+      --lp-coin-icon-size: 24px;
+      --lp-coin-font-size: 13px;
+    }
+
+    .lp-hud-hub-short {
+      display: inline;
+    }
+
+    .lp-hud-hub-icon {
+      display: none;
+    }
+  }
+
+  @container (min-width: 600px) {
+    .lp-hud-row {
+      --lp-coin-width: 144px;
+      --lp-hud-gap: 12px;
+      --lp-partner-min: 104px;
+      --lp-coin-icon-size: 26px;
+      --lp-coin-font-size: 14px;
+    }
+
+    .lp-hud-hub-full {
+      display: inline;
+    }
+
+    .lp-hud-hub-short {
+      display: none;
+    }
+  }
+
+  .lp-coin-pill {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: 100%;
+    height: var(--lp-hud-height);
+    min-width: 0;
+    padding: 0 10px;
+    border-radius: 9999px;
+    border-color: rgb(255 218 115 / 26%);
+    color: var(--lp-cream);
+    touch-action: manipulation;
+  }
+
+  .lp-coin-pill:hover {
+    background-color: var(--lp-glass-bg-hover);
+    border-color: rgb(255 218 115 / 42%);
+  }
+
+  .lp-coin-pill[aria-expanded='true'] {
+    background-color: var(--lp-glass-bg-dense);
+    border-color: rgb(255 218 115 / 50%);
+  }
+
+  .lp-coin-pill::after {
+    content: '';
+    position: absolute;
+    inset: -3px 0;
+    border-radius: inherit;
+  }
+
+  .lp-coin-emblem {
+    position: relative;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--lp-coin-icon-size, 24px);
+    height: var(--lp-coin-icon-size, 24px);
+    border-radius: 9999px;
+    overflow: hidden;
+    transform-origin: center;
+  }
+
+  .lp-coin-emblem > svg {
+    width: 100%;
+    height: 100%;
+  }
+
+  .lp-coin-emblem[data-celebrating='true'] {
+    animation: lp-coin-bump 450ms var(--lp-ease-spring);
+  }
+
+  .lp-coin-gleam {
+    position: absolute;
+    inset: -20%;
+    pointer-events: none;
+    background: linear-gradient(
+      110deg,
+      transparent 28%,
+      rgb(255 247 214 / 82%) 50%,
+      transparent 72%
+    );
+    animation: lp-coin-gleam 380ms ease-out 40ms both;
+  }
+
+  .lp-coin-value {
+    white-space: nowrap;
+    font-size: var(--lp-coin-font-size, 13px);
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+  }
+
+  .lp-coin-pill[data-celebrating='true'] {
+    border-color: rgb(255 218 115 / 58%);
+    box-shadow: var(--lp-glass-shadow), 0 0 0 1px rgb(255 218 115 / 18%), 0 0 18px rgb(246 185 66 / 24%);
+  }
+
+  .lp-rewards-popover {
+    width: min(312px, calc(100vw - var(--safe-left) - var(--safe-right) - 28px));
+    max-height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 78px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-radius: 24px;
+    border-color: rgb(255 218 115 / 24%);
+    background-image: radial-gradient(
+      240px 140px at 0% 0%,
+      rgb(255 218 115 / 14%),
+      transparent 72%
+    );
+    transform-origin: top left;
+  }
+
+  .lp-reward-toast {
+    min-height: 44px;
+    max-width: min(280px, calc(100vw - var(--safe-left) - var(--safe-right) - 28px));
+    border-radius: 9999px;
+    border-color: rgb(255 218 115 / 38%);
+    color: var(--lp-cream);
+    background-image: linear-gradient(
+      105deg,
+      rgb(255 196 80 / 16%),
+      rgb(255 243 186 / 4%) 55%,
+      transparent
+    );
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.34), 0 0 0 1px rgb(255 218 115 / 12%);
+  }
+
+  .lp-reward-toast-wrap {
+    top: var(--lp-hud-overlay-top);
+    left: calc(var(--safe-left) + var(--lp-hud-edge));
+  }
+
+  /* On very short landscape viewports, nudge the toast clear of the left tools dock. */
+  @media (max-height: 460px) {
+    .lp-reward-toast-wrap {
+      left: calc(var(--safe-left) + 72px);
+    }
+  }
 }
 
 @keyframes lp-arrive {
@@ -193,9 +404,46 @@ body {
   }
 }
 
+@keyframes lp-coin-bump {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+
+  35% {
+    transform: translateY(-1px) scale(1.08);
+  }
+}
+
+@keyframes lp-coin-gleam {
+  from {
+    transform: translateX(-140%) rotate(18deg);
+    opacity: 0;
+  }
+
+  35% {
+    opacity: 0.72;
+  }
+
+  to {
+    transform: translateX(140%) rotate(18deg);
+    opacity: 0;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .lp-arrive,
-  .lp-connecting {
-    animation: none;
+  .lp-connecting,
+  .lp-coin-pill,
+  .lp-coin-emblem,
+  .lp-coin-gleam,
+  .lp-reward-toast,
+  .lp-rewards-popover {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  button.lp-coin-pill:active {
+    transform: none;
   }
 }
