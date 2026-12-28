@@ -135,6 +135,20 @@ function GoalCard({ goal, mine, onEdit }: { goal: ProjectGoal; mine: boolean; on
 
 const STATUS_ORDER = { active: 0, paused: 1, done: 2 };
 
+/**
+ * Splits the goals the viewer may see into their own private ones and the shared ones.
+ * A shared goal belongs to the shared list whoever wrote it, so the author sees it there too.
+ * RLS already hides the partner's private goals; the flag is checked again all the same.
+ */
+export function splitGoals(goals: readonly ProjectGoal[], ownerId: string) {
+  const byStatus = [...goals].sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status]);
+  return {
+    privateMine: byStatus.filter((goal) => goal.user_id === ownerId && !goal.shared_with_partner),
+    shared: byStatus.filter((goal) => goal.shared_with_partner),
+    hasOwn: byStatus.some((goal) => goal.user_id === ownerId),
+  };
+}
+
 export function GoalsPanel() {
   const goals = useLifeStore((state) => state.goals);
   const ownerId = useLifeStore((state) => state.ownerId);
@@ -142,9 +156,7 @@ export function GoalsPanel() {
   const { draft, open } = useDraft<Draft>('goals');
   if (draft) return <GoalForm />;
 
-  const byStatus = [...goals].sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status]);
-  const mine = byStatus.filter((goal) => goal.user_id === ownerId);
-  const theirs = byStatus.filter((goal) => goal.user_id !== ownerId);
+  const { privateMine, shared, hasOwn } = splitGoals(goals, ownerId);
   const card = (goal: ProjectGoal) => {
     const { id, title, category, status, progress_pct, target_date, shared_with_partner } = goal;
     return (
@@ -165,17 +177,17 @@ export function GoalsPanel() {
       >
         New goal
       </NewButton>
-      {mine.length === 0
+      {!hasOwn
         ? <Empty>What are you working towards? Small goals count too.</Empty>
-        : <ul className="mt-4 space-y-2.5">{mine.map(card)}</ul>}
-      {theirs.length > 0 && (
+        : privateMine.length > 0 && <ul className="mt-4 space-y-2.5">{privateMine.map(card)}</ul>}
+      {shared.length > 0 && (
         <>
-          <SectionTitle>{partner}</SectionTitle>
-          <ul className="space-y-2.5">{theirs.map(card)}</ul>
+          <SectionTitle>{`Shared with ${partner}`}</SectionTitle>
+          <ul className="space-y-2.5">{shared.map(card)}</ul>
         </>
       )}
-      {theirs.length === 0 && goals.length > 0 && (
-        <p className="mt-6 text-center"><Tag>{`Nothing shared by ${partner} yet`}</Tag></p>
+      {shared.length === 0 && goals.length > 0 && (
+        <p className="mt-6 text-center"><Tag>{`Nothing shared with ${partner} yet`}</Tag></p>
       )}
     </>
   );
