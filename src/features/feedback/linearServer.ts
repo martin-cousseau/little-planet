@@ -187,6 +187,45 @@ export function formatLinearIssueMarkdown(input: FeedbackInput): string {
   return lines.join('\n');
 }
 
+export const LINEAR_BUG_PRIORITY = 2; // Linear High priority
+export const PRIORITY_LABEL_NAME = 'Priority';
+const LABEL_REQUEST_TIMEOUT_MS = 6_000;
+const PRIORITY_LABEL_CACHE_MAX = 256;
+
+const TEAM_LABELS_QUERY = `
+query TeamLabels($teamId: String!) {
+  team(id: $teamId) {
+    labels(first: 250) {
+      nodes {
+        id
+        name
+      }
+    }
+  }
+  issueLabels(filter: { name: { eqIgnoreCase: "Priority" } }) {
+    nodes {
+      id
+      name
+      team {
+        id
+      }
+    }
+  }
+}
+`.trim();
+
+const ISSUE_LABEL_CREATE_MUTATION = `
+mutation IssueLabelCreate($input: IssueLabelCreateInput!) {
+  issueLabelCreate(input: $input) {
+    success
+    issueLabel {
+      id
+      name
+    }
+  }
+}
+`.trim();
+
 const ISSUE_CREATE_MUTATION = `
 mutation IssueCreate($input: IssueCreateInput!) {
   issueCreate(input: $input) {
@@ -199,6 +238,76 @@ mutation IssueCreate($input: IssueCreateInput!) {
   }
 }
 `.trim();
+
+const graphqlErrorsSchema = z
+  .array(
+    z.object({
+      message: z.string().optional(),
+    }),
+  )
+  .optional();
+
+const labelNodeSchema = z.object({
+  id: z.string().trim().min(1),
+  name: z.string(),
+});
+
+const workspaceLabelNodeSchema = labelNodeSchema.extend({
+  team: z
+    .object({
+      id: z.string().trim().min(1),
+    })
+    .nullable()
+    .optional(),
+});
+
+const teamLabelsResponseSchema = z.object({
+  data: z
+    .object({
+      team: z
+        .object({
+          labels: z
+            .object({
+              nodes: z.array(labelNodeSchema),
+            })
+            .nullable()
+            .optional(),
+        })
+        .nullable()
+        .optional(),
+      issueLabels: z
+        .object({
+          nodes: z.array(workspaceLabelNodeSchema),
+        })
+        .nullable()
+        .optional(),
+    })
+    .nullable()
+    .optional(),
+  errors: graphqlErrorsSchema,
+});
+
+const issueLabelCreateResponseSchema = z.object({
+  data: z
+    .object({
+      issueLabelCreate: z
+        .object({
+          success: z.boolean(),
+          issueLabel: z
+            .object({
+              id: z.string().trim().min(1),
+              name: z.string(),
+            })
+            .nullable()
+            .optional(),
+        })
+        .nullable()
+        .optional(),
+    })
+    .nullable()
+    .optional(),
+  errors: graphqlErrorsSchema,
+});
 
 const linearResponseSchema = z.object({
   data: z
@@ -220,27 +329,206 @@ const linearResponseSchema = z.object({
     })
     .nullable()
     .optional(),
-  errors: z
-    .array(
-      z.object({
-        message: z.string().optional(),
-      }),
-    )
-    .optional(),
+  errors: graphqlErrorsSchema,
 });
+
+const priorityLabelCache = new Map<string, string>();
+
+/** Clears the in-memory Priority label cache (intended for tests). */
+export function clearPriorityLabelCache(): void {
+  priorityLabelCache.clear();
+}
+
+function cachePriorityLabel(teamId: string, labelId: string): void {
+  if (priorityLabelCache.size >= PRIORITY_LABEL_CACHE_MAX && !priorityLabelCache.has(teamId)) {
+    priorityLabelCache.clear();
+  }
+  priorityLabelCache.set(teamId, labelId);
+}
+
+function isPriorityLabelName(name: string): boolean {
+  return name.trim().toLowerCase() === PRIORITY_LABEL_NAME.toLowerCase();
+}
+
+type LabelLookupResult =
+  | { status: 'found'; id: string }
+  | { status: 'not_found' }
+  | { status: 'error' };
+
+async function lookupPriorityLabel(
+  config: LinearFeedbackConfig,
+  fetchImpl: typeof fetch,
+): Promise<LabelLookupResult> {
+  let response: Response;
+  try {
+    response = await fetchImpl(LINEAR_GRAPHQL_ENDPOINT, {
+      method: 'POST',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(LABEL_REQUEST_TIMEOUT_MS),
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: config.apiKey,
+      },
+      body: JSON.stringify({
+        query: TEAM_LABELS_QUERY,
+        variables: { teamId: config.teamId },
+      }),
+    });
+  } catch {
+    return { status: 'error' };
+  }
+
+  if (!response?.ok) {
+    return { status: 'error' };
+  }
+
+  const raw = await response.json().catch(() => null);
+  const parsed = teamLabelsResponseSchema.safeParse(raw);
+  if (!parsed.success || (parsed.data.errors && parsed.data.errors.length > 0)) {
+    return { status: 'error' };
+  }
+
+  const teamNodes = parsed.data.data?.team?.labels?.nodes;
+  const workspaceNodes = parsed.data.data?.issueLabels?.nodes;
+  if (!teamNodes && !workspaceNodes) {
+    return { status: 'error' };
+  }
+
+  const teamMatch = teamNodes?.find((node) => isPriorityLabelName(node.name));
+  if (teamMatch) {
+    return { status: 'found', id: teamMatch.id };
+  }
+
+  if (workspaceNodes) {
+    const scopedMatch = workspaceNodes.find(
+      (node) => isPriorityLabelName(node.name) && node.team?.id === config.teamId,
+    );
+    if (scopedMatch) {
+      return { status: 'found', id: scopedMatch.id };
+    }
+
+    const workspaceMatch = workspaceNodes.find(
+      (node) => isPriorityLabelName(node.name) && !node.team,
+    );
+    if (workspaceMatch) {
+      return { status: 'found', id: workspaceMatch.id };
+    }
+  }
+
+  return { status: 'not_found' };
+}
+
+async function createPriorityLabel(
+  config: LinearFeedbackConfig,
+  fetchImpl: typeof fetch,
+): Promise<string | undefined> {
+  let response: Response;
+  try {
+    response = await fetchImpl(LINEAR_GRAPHQL_ENDPOINT, {
+      method: 'POST',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(LABEL_REQUEST_TIMEOUT_MS),
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: config.apiKey,
+      },
+      body: JSON.stringify({
+        query: ISSUE_LABEL_CREATE_MUTATION,
+        variables: {
+          input: {
+            name: PRIORITY_LABEL_NAME,
+            teamId: config.teamId,
+          },
+        },
+      }),
+    });
+  } catch {
+    return undefined;
+  }
+
+  if (!response?.ok) {
+    return undefined;
+  }
+
+  const raw = await response.json().catch(() => null);
+  const parsed = issueLabelCreateResponseSchema.safeParse(raw);
+  if (!parsed.success || (parsed.data.errors && parsed.data.errors.length > 0)) {
+    return undefined;
+  }
+
+  const created = parsed.data.data?.issueLabelCreate;
+  if (!created?.success || !created.issueLabel) {
+    return undefined;
+  }
+
+  return created.issueLabel.id;
+}
+
+/**
+ * Resolves (or lazily creates) the Linear "Priority" label for the configured team.
+ * Never throws: any network, HTTP, schema, or GraphQL failure degrades gracefully
+ * to undefined so bug issue creation still succeeds.
+ */
+export async function resolvePriorityLabelId(
+  config: LinearFeedbackConfig,
+  fetchImpl: typeof fetch = fetch,
+): Promise<string | undefined> {
+  const cached = priorityLabelCache.get(config.teamId);
+  if (cached) return cached;
+
+  try {
+    const initial = await lookupPriorityLabel(config, fetchImpl);
+    if (initial.status === 'found') {
+      cachePriorityLabel(config.teamId, initial.id);
+      return initial.id;
+    }
+    if (initial.status === 'error') {
+      return undefined;
+    }
+
+    const createdId = await createPriorityLabel(config, fetchImpl);
+    if (createdId) {
+      cachePriorityLabel(config.teamId, createdId);
+      return createdId;
+    }
+
+    // Creation may fail when another request creates the label concurrently; re-check once.
+    const retry = await lookupPriorityLabel(config, fetchImpl);
+    if (retry.status === 'found') {
+      cachePriorityLabel(config.teamId, retry.id);
+      return retry.id;
+    }
+
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export async function createLinearIssue(
   config: LinearFeedbackConfig,
   input: FeedbackInput,
   fetchImpl: typeof fetch = fetch,
 ): Promise<CreatedLinearIssue> {
+  const isBug = input.category === 'bug';
+  const priorityLabelId = isBug
+    ? await resolvePriorityLabelId(config, fetchImpl)
+    : undefined;
+
+  const labelIds: string[] = [];
+  if (config.labelId) labelIds.push(config.labelId);
+  if (priorityLabelId && !labelIds.includes(priorityLabelId)) {
+    labelIds.push(priorityLabelId);
+  }
+
   const variables: { input: Record<string, unknown> } = {
     input: {
       teamId: config.teamId,
       title: formatLinearTitle(input),
       description: formatLinearIssueMarkdown(input),
       ...(config.projectId ? { projectId: config.projectId } : {}),
-      ...(config.labelId ? { labelIds: [config.labelId] } : {}),
+      ...(labelIds.length > 0 ? { labelIds } : {}),
+      ...(isBug ? { priority: LINEAR_BUG_PRIORITY } : {}),
     },
   };
 

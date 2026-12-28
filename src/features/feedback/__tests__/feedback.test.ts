@@ -9,11 +9,13 @@ import { POST } from '../../../../app/api/feedback/route';
 import { FeedbackModal, formatContextSummary } from '../FeedbackModal';
 import { FEEDBACK_API_PATH, submitFeedback } from '../feedbackClient';
 import {
+  clearPriorityLabelCache,
   createLinearIssue,
   createRateLimiter,
   feedbackRateLimiter,
   formatLinearIssueMarkdown,
   formatLinearTitle,
+  LINEAR_BUG_PRIORITY,
   LINEAR_GRAPHQL_ENDPOINT,
   readLinearConfig,
   sanitizePathname,
@@ -73,6 +75,10 @@ function mockSupabaseAndLinearFetch(options: {
   authStatus?: number;
   linearStatus?: number;
   linearBody?: unknown;
+  labelsStatus?: number;
+  labelsBody?: unknown;
+  labelCreateStatus?: number;
+  labelCreateBody?: unknown;
   onLinearCall?: (init: RequestInit | undefined) => void;
 }) {
   return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -97,6 +103,57 @@ function mockSupabaseAndLinearFetch(options: {
 
     if (url === LINEAR_GRAPHQL_ENDPOINT) {
       options.onLinearCall?.(init);
+      const parsedBody =
+        typeof init?.body === 'string'
+          ? (JSON.parse(init.body) as { query?: string })
+          : undefined;
+      const query = parsedBody?.query ?? '';
+
+      if (query.includes('TeamLabels') || query.includes('issueLabels')) {
+        return new Response(
+          JSON.stringify(
+            options.labelsBody ?? {
+              data: {
+                team: {
+                  labels: {
+                    nodes: [{ id: 'lbl-priority-mock', name: 'Priority' }],
+                  },
+                },
+                issueLabels: {
+                  nodes: [],
+                },
+              },
+            },
+          ),
+          {
+            status: options.labelsStatus ?? 200,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        );
+      }
+
+      if (query.includes('IssueLabelCreate') || query.includes('issueLabelCreate')) {
+        return new Response(
+          JSON.stringify(
+            options.labelCreateBody ?? {
+              data: {
+                issueLabelCreate: {
+                  success: true,
+                  issueLabel: {
+                    id: 'lbl-priority-created',
+                    name: 'Priority',
+                  },
+                },
+              },
+            },
+          ),
+          {
+            status: options.labelCreateStatus ?? 200,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        );
+      }
+
       return new Response(
         JSON.stringify(
           options.linearBody ?? {
@@ -190,6 +247,10 @@ describe('feedbackInputSchema validation', () => {
 });
 
 describe('linearServer pure helpers', () => {
+  beforeEach(() => {
+    clearPriorityLabelCache();
+  });
+
   it('reads config strictly from env and returns null when required vars are missing', () => {
     expect(readLinearConfig({})).toBeNull();
     expect(readLinearConfig({ LINEAR_API_KEY: 'lin_api_test' })).toBeNull();
@@ -294,11 +355,451 @@ describe('linearServer pure helpers', () => {
   });
 });
 
+describe('linearServer bug Priority label behavior', () => {
+  const baseConfig = {
+    apiKey: 'lin_api_mock',
+    teamId: 'team-abc',
+    projectId: 'proj-xyz',
+    labelId: 'lbl-feedback',
+  };
+
+  function makeIssueCreateResponse(identifier = 'LIT-201') {
+    return new Response(
+      JSON.stringify({
+        data: {
+          issueCreate: {
+            success: true,
+            issue: {
+              id: `issue-${identifier}`,
+              identifier,
+              url: `https://linear.app/little-planet/issue/${identifier}`,
+            },
+          },
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }
+
+  beforeEach(() => {
+    clearPriorityLabelCache();
+  });
+
+  it('resolves team Priority label case-insensitively for bugs, merges with configured labelId, and sets priority 2', async () => {
+    const calls: Array<{ query: string; variables: Record<string, unknown>; signal?: AbortSignal | null }> = [];
+
+    const fakeFetch: typeof fetch = async (url, init) => {
+      expect(url).toBe(LINEAR_GRAPHQL_ENDPOINT);
+      const body = JSON.parse(String(init?.body)) as {
+        query: string;
+        variables: Record<string, unknown>;
+      };
+      calls.push({ query: body.query, variables: body.variables, signal: init?.signal });
+
+      if (body.query.includes('TeamLabels')) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              team: {
+                labels: {
+                  nodes: [
+                    { id: 'lbl-other', name: 'Feedback' },
+                    { id: 'lbl-priority-mock', name: '  priority  ' },
+                  ],
+                },
+              },
+              issueLabels: { nodes: [] },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      return makeIssueCreateResponse('LIT-201');
+    };
+
+    const issue = await createLinearIssue(baseConfig, VALID_PAYLOAD, fakeFetch);
+    expect(issue.identifier).toBe('LIT-201');
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.query).toContain('TeamLabels');
+    expect(calls[0]?.variables).toEqual({ teamId: 'team-abc' });
+    expect(calls[0]?.signal).toBeInstanceOf(AbortSignal);
+
+    const createInput = calls[1]?.variables.input as Record<string, unknown>;
+    expect(createInput.labelIds).toEqual(['lbl-feedback', 'lbl-priority-mock']);
+    expect(createInput.priority).toBe(LINEAR_BUG_PRIORITY);
+    expect(createInput.priority).toBe(2);
+  });
+
+  it('dedupes labelIds when config.labelId already matches the resolved Priority label', async () => {
+    const createInputs: Array<Record<string, unknown>> = [];
+
+    const fakeFetch: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as {
+        query: string;
+        variables: Record<string, unknown>;
+      };
+      if (body.query.includes('TeamLabels')) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              team: {
+                labels: {
+                  nodes: [{ id: 'lbl-priority-mock', name: 'Priority' }],
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      createInputs.push(body.variables.input as Record<string, unknown>);
+      return makeIssueCreateResponse('LIT-202');
+    };
+
+    await createLinearIssue(
+      { apiKey: 'lin_api_mock', teamId: 'team-abc', labelId: 'lbl-priority-mock' },
+      VALID_PAYLOAD,
+      fakeFetch,
+    );
+
+    expect(createInputs).toHaveLength(1);
+    expect(createInputs[0]?.labelIds).toEqual(['lbl-priority-mock']);
+    expect(createInputs[0]?.priority).toBe(2);
+  });
+
+  it('accepts a workspace-level Priority label (team: null) and ignores another team label', async () => {
+    const queries: string[] = [];
+    let createInput: Record<string, unknown> | undefined;
+
+    const fakeFetch: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as {
+        query: string;
+        variables: Record<string, unknown>;
+      };
+      queries.push(body.query);
+
+      if (body.query.includes('TeamLabels')) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              team: { labels: { nodes: [] } },
+              issueLabels: {
+                nodes: [
+                  { id: 'lbl-other-team', name: 'Priority', team: { id: 'team-other' } },
+                  { id: 'lbl-priority-workspace', name: 'Priority', team: null },
+                ],
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      createInput = body.variables.input as Record<string, unknown>;
+      return makeIssueCreateResponse('LIT-203');
+    };
+
+    await createLinearIssue(
+      { apiKey: 'lin_api_mock', teamId: 'team-abc' },
+      VALID_PAYLOAD,
+      fakeFetch,
+    );
+
+    expect(queries.some((q) => q.includes('IssueLabelCreate'))).toBe(false);
+    expect(createInput?.labelIds).toEqual(['lbl-priority-workspace']);
+    expect(createInput?.priority).toBe(2);
+  });
+
+  it('creates the Priority label when missing on the team and attaches the created label id', async () => {
+    const calls: Array<{ query: string; variables: Record<string, unknown> }> = [];
+
+    const fakeFetch: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as {
+        query: string;
+        variables: Record<string, unknown>;
+      };
+      calls.push(body);
+
+      if (body.query.includes('TeamLabels')) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              team: { labels: { nodes: [{ id: 'lbl-bug', name: 'Bug' }] } },
+              issueLabels: { nodes: [] },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      if (body.query.includes('IssueLabelCreate')) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              issueLabelCreate: {
+                success: true,
+                issueLabel: { id: 'lbl-priority-created', name: 'Priority' },
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      return makeIssueCreateResponse('LIT-204');
+    };
+
+    const issue = await createLinearIssue(baseConfig, VALID_PAYLOAD, fakeFetch);
+    expect(issue.identifier).toBe('LIT-204');
+    expect(calls).toHaveLength(3);
+    expect(calls[0]?.query).toContain('TeamLabels');
+    expect(calls[1]?.query).toContain('IssueLabelCreate');
+    expect(calls[1]?.variables).toEqual({
+      input: { name: 'Priority', teamId: 'team-abc' },
+    });
+
+    const createInput = calls[2]?.variables.input as Record<string, unknown>;
+    expect(createInput.labelIds).toEqual(['lbl-feedback', 'lbl-priority-created']);
+    expect(createInput.priority).toBe(2);
+  });
+
+  it('re-runs label lookup once when IssueLabelCreate fails due to a concurrent creation race', async () => {
+    let lookupCount = 0;
+    let createInput: Record<string, unknown> | undefined;
+
+    const fakeFetch: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as {
+        query: string;
+        variables: Record<string, unknown>;
+      };
+
+      if (body.query.includes('TeamLabels')) {
+        lookupCount += 1;
+        return new Response(
+          JSON.stringify({
+            data: {
+              team: {
+                labels: {
+                  nodes:
+                    lookupCount === 1
+                      ? []
+                      : [{ id: 'lbl-priority-raced', name: 'Priority' }],
+                },
+              },
+              issueLabels: { nodes: [] },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      if (body.query.includes('IssueLabelCreate')) {
+        return new Response(
+          JSON.stringify({
+            errors: [{ message: 'Duplicate label name' }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      createInput = body.variables.input as Record<string, unknown>;
+      return makeIssueCreateResponse('LIT-205');
+    };
+
+    const issue = await createLinearIssue(baseConfig, VALID_PAYLOAD, fakeFetch);
+    expect(issue.identifier).toBe('LIT-205');
+    expect(lookupCount).toBe(2);
+    expect(createInput?.labelIds).toEqual(['lbl-feedback', 'lbl-priority-raced']);
+    expect(createInput?.priority).toBe(2);
+  });
+
+  it('does not look up labels, attach Priority, or elevate priority for feature and polish submissions', async () => {
+    for (const category of ['feature', 'polish'] as const) {
+      const calls: Array<{ query: string; variables: Record<string, unknown> }> = [];
+      const fakeFetch: typeof fetch = async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as {
+          query: string;
+          variables: Record<string, unknown>;
+        };
+        calls.push(body);
+        return makeIssueCreateResponse(`LIT-${category}`);
+      };
+
+      const payload: FeedbackInput = {
+        ...VALID_PAYLOAD,
+        category,
+        title: `Non-bug ${category} item`,
+      };
+
+      const issue = await createLinearIssue(baseConfig, payload, fakeFetch);
+      expect(issue.identifier).toBe(`LIT-${category}`);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.query).toContain('IssueCreate');
+      expect(calls[0]?.query).not.toContain('TeamLabels');
+      expect(calls[0]?.query).not.toContain('IssueLabelCreate');
+
+      const createInput = calls[0]?.variables.input as Record<string, unknown>;
+      expect(createInput.labelIds).toEqual(['lbl-feedback']);
+      expect(createInput).not.toHaveProperty('priority');
+    }
+  });
+
+  it('still creates bug issues with priority 2 when label lookup throws, returns 500, or returns GraphQL errors', async () => {
+    const failureModes: Array<{
+      name: string;
+      respond: () => Promise<Response>;
+    }> = [
+      {
+        name: 'network throw',
+        respond: async () => {
+          throw new TypeError('Network failure');
+        },
+      },
+      {
+        name: 'HTTP 500',
+        respond: async () => new Response('Internal Server Error', { status: 500 }),
+      },
+      {
+        name: 'GraphQL errors',
+        respond: async () =>
+          new Response(
+            JSON.stringify({ data: null, errors: [{ message: 'Rate limited' }] }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+      },
+      {
+        name: 'malformed body',
+        respond: async () =>
+          new Response('not-json', {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+      },
+    ];
+
+    for (const mode of failureModes) {
+      clearPriorityLabelCache();
+      let createInput: Record<string, unknown> | undefined;
+
+      const fakeFetch: typeof fetch = async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as {
+          query: string;
+          variables: Record<string, unknown>;
+        };
+        if (body.query.includes('TeamLabels')) {
+          return mode.respond();
+        }
+        createInput = body.variables.input as Record<string, unknown>;
+        return makeIssueCreateResponse('LIT-206');
+      };
+
+      const issue = await createLinearIssue(baseConfig, VALID_PAYLOAD, fakeFetch);
+      expect(issue.identifier, mode.name).toBe('LIT-206');
+      expect(createInput?.labelIds, mode.name).toEqual(['lbl-feedback']);
+      expect(createInput?.priority, mode.name).toBe(2);
+    }
+  });
+
+  it('still creates bug issues with priority 2 when lookup returns empty and label creation fails', async () => {
+    let createInput: Record<string, unknown> | undefined;
+    let labelCreateAttempted = false;
+
+    const fakeFetch: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as {
+        query: string;
+        variables: Record<string, unknown>;
+      };
+
+      if (body.query.includes('TeamLabels')) {
+        return new Response(
+          JSON.stringify({
+            data: { team: { labels: { nodes: [] } }, issueLabels: { nodes: [] } },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      if (body.query.includes('IssueLabelCreate')) {
+        labelCreateAttempted = true;
+        return new Response(
+          JSON.stringify({
+            data: { issueLabelCreate: { success: false, issueLabel: null } },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      createInput = body.variables.input as Record<string, unknown>;
+      return makeIssueCreateResponse('LIT-207');
+    };
+
+    const issue = await createLinearIssue(
+      { apiKey: 'lin_api_mock', teamId: 'team-abc' },
+      VALID_PAYLOAD,
+      fakeFetch,
+    );
+    expect(labelCreateAttempted).toBe(true);
+    expect(issue.identifier).toBe('LIT-207');
+    expect(createInput).not.toHaveProperty('labelIds');
+    expect(createInput?.priority).toBe(2);
+  });
+
+  it('caches resolved Priority label id per teamId across repeated bug submissions and does not cache failures', async () => {
+    let lookupCalls = 0;
+    let shouldFailLookup = true;
+
+    const fakeFetch: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as {
+        query: string;
+        variables: Record<string, unknown>;
+      };
+      if (body.query.includes('TeamLabels')) {
+        lookupCalls += 1;
+        if (shouldFailLookup) {
+          return new Response('boom', { status: 500 });
+        }
+        return new Response(
+          JSON.stringify({
+            data: {
+              team: {
+                labels: {
+                  nodes: [{ id: 'lbl-priority-cached', name: 'Priority' }],
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return makeIssueCreateResponse('LIT-208');
+    };
+
+    // First call fails lookup — must not be cached
+    await createLinearIssue(baseConfig, VALID_PAYLOAD, fakeFetch);
+    expect(lookupCalls).toBe(1);
+
+    // Second call succeeds lookup and caches for team-abc
+    shouldFailLookup = false;
+    await createLinearIssue(baseConfig, VALID_PAYLOAD, fakeFetch);
+    expect(lookupCalls).toBe(2);
+
+    // Third call for the same teamId reuses cache (no new lookup)
+    await createLinearIssue(baseConfig, VALID_PAYLOAD, fakeFetch);
+    expect(lookupCalls).toBe(2);
+
+    // Different teamId performs its own lookup
+    await createLinearIssue({ ...baseConfig, teamId: 'team-other' }, VALID_PAYLOAD, fakeFetch);
+    expect(lookupCalls).toBe(3);
+  });
+});
+
 describe('POST /api/feedback route handler', () => {
   const originalEnv = { ...process.env };
 
   beforeEach(() => {
     feedbackRateLimiter.reset();
+    clearPriorityLabelCache();
     process.env.SUPABASE_URL = TEST_SUPABASE_URL;
     process.env.SUPABASE_ANON_KEY = 'mock-anon-key';
     delete process.env.LINEAR_API_KEY;
@@ -380,10 +881,52 @@ describe('POST /api/feedback route handler', () => {
     expect(linearRequestBody).toContain('team-123');
     expect(linearRequestBody).toContain('project-456');
     expect(linearRequestBody).toContain('label-789');
+    expect(linearRequestBody).toContain('lbl-priority-mock');
     expect(linearRequestBody).toContain('/hub');
     expect(linearRequestBody).not.toContain('private-user@example.com');
     expect(linearRequestBody).not.toContain('super-secret-session-token');
     expect(linearRequestBody).not.toContain('secret-should-strip');
+
+    const issueCreatePayload = JSON.parse(linearRequestBody) as {
+      variables: { input: { labelIds: string[]; priority: number } };
+    };
+    expect(issueCreatePayload.variables.input.labelIds).toEqual([
+      'label-789',
+      'lbl-priority-mock',
+    ]);
+    expect(issueCreatePayload.variables.input.priority).toBe(2);
+  });
+
+  it('does not attach Priority label or elevated priority on route POST for non-bug feedback', async () => {
+    process.env.LINEAR_API_KEY = 'lin_api_secret_test';
+    process.env.LINEAR_TEAM_ID = 'team-123';
+    process.env.LINEAR_FEEDBACK_LABEL_ID = 'label-789';
+
+    const linearBodies: string[] = [];
+    mockSupabaseAndLinearFetch({
+      userId: TEST_USER_A,
+      onLinearCall: (init) => {
+        linearBodies.push(String(init?.body ?? ''));
+      },
+    });
+
+    const featurePayload: FeedbackInput = {
+      category: 'feature',
+      title: 'Add ambient rain slider',
+      description: 'Let players tune ambient rain intensity separately from music.',
+    };
+
+    const res = await POST(makeRequest(featurePayload, { accessToken: 'valid-token' }));
+    expect(res.status).toBe(201);
+    expect(linearBodies).toHaveLength(1);
+
+    const parsed = JSON.parse(linearBodies[0]!) as {
+      query: string;
+      variables: { input: Record<string, unknown> };
+    };
+    expect(parsed.query).toContain('IssueCreate');
+    expect(parsed.variables.input.labelIds).toEqual(['label-789']);
+    expect(parsed.variables.input).not.toHaveProperty('priority');
   });
 
   it('enforces per-user rate limit and returns 429 on the 6th submission', async () => {
