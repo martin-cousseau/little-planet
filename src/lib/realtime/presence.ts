@@ -1,0 +1,601 @@
+/**
+ * Little Planet v2 — 2-Player Supabase Realtime Presence & 12 Hz Movement Broadcast
+ *
+ * - Channel naming: `space:${spaceId}:world:${worldId}`
+ * - In-memory access token via `client.realtime.setAuth(token)` — NEVER touches localStorage
+ * - Outgoing movement throttled to 12 Hz (83.33ms min interval), 0 Hz when stopped/unchanged,
+ *   with a trailing flush so the final stopped pose is always delivered
+ * - Graceful offline / local demo fallback when Supabase credentials are absent or demoMode is true
+ */
+
+import {
+  createClient,
+  type RealtimeChannel,
+  type SupabaseClient,
+} from '@supabase/supabase-js';
+import type {
+  Direction,
+  EmoteId,
+  OutfitConfig,
+  PlayerAction,
+  PlayerActivity,
+  PositionSample,
+} from './interpolation';
+
+export type ConnectionStatus = 'offline-demo' | 'connecting' | 'connected' | 'error';
+
+export const MOVE_BROADCAST_HZ = 12;
+export const MOVE_MIN_INTERVAL_MS = 1000 / MOVE_BROADCAST_HZ;
+export const CHAT_MAX_LENGTH = 140;
+export const EPHEMERAL_TTL_MS = 6000;
+
+export interface PresenceStatePayload {
+  userId: string;
+  displayName: string;
+  worldId: string;
+  activity: PlayerActivity;
+  outfit: OutfitConfig;
+}
+
+export interface MoveBroadcastInput {
+  x: number;
+  y: number;
+  z: number;
+  dir: Direction;
+  action: PlayerAction;
+}
+
+export interface MoveBroadcastPayload extends PositionSample {
+  userId: string;
+}
+
+export interface ChatBroadcastPayload {
+  id: string;
+  userId: string;
+  displayName: string;
+  text: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface EmoteBroadcastPayload {
+  id: string;
+  userId: string;
+  displayName: string;
+  emote: EmoteId;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface CoupleRealtimeCallbacks {
+  onPartnerPresence?: (partner: PresenceStatePayload | null) => void;
+  onPartnerMove?: (sample: PositionSample) => void;
+  onChat?: (payload: ChatBroadcastPayload) => void;
+  onEmote?: (payload: EmoteBroadcastPayload) => void;
+  onStatusChange?: (status: ConnectionStatus) => void;
+  /** Optional observer for locally emitted move packets (useful for diagnostics & tests). */
+  onLocalMoveBroadcast?: (payload: MoveBroadcastPayload) => void;
+}
+
+export interface CoupleRealtimeOptions extends CoupleRealtimeCallbacks {
+  spaceId: string;
+  worldId: string;
+  userId: string;
+  displayName: string;
+  activity: PlayerActivity;
+  outfit: OutfitConfig;
+  supabaseUrl?: string;
+  supabaseAnonKey?: string;
+  /** Optional in-memory JWT passed directly to Realtime; never persisted to localStorage. */
+  accessToken?: string;
+  /** Force offline / local demo fallback regardless of credentials. */
+  demoMode?: boolean;
+  /** Optional clock provider (defaults to Date.now). */
+  now?: () => number;
+}
+
+export function buildWorldChannelName(spaceId: string, worldId: string): string {
+  return `space:${spaceId}:world:${worldId}`;
+}
+
+const POSITION_EPSILON = 1e-4;
+
+function isMoveUnchanged(a: MoveBroadcastInput | null, b: MoveBroadcastInput): boolean {
+  if (!a) return false;
+  return (
+    Math.abs(a.x - b.x) < POSITION_EPSILON &&
+    Math.abs(a.y - b.y) < POSITION_EPSILON &&
+    Math.abs(a.z - b.z) < POSITION_EPSILON &&
+    a.dir === b.dir &&
+    a.action === b.action
+  );
+}
+
+function makeEphemeralId(prefix: string, timestamp: number, counter: number): string {
+  return `${prefix}-${timestamp}-${counter}`;
+}
+
+function isPresencePayload(value: unknown): value is PresenceStatePayload {
+  if (typeof value !== 'object' || value === null) return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.userId === 'string' &&
+    typeof candidate.displayName === 'string' &&
+    typeof candidate.worldId === 'string' &&
+    typeof candidate.activity === 'string' &&
+    typeof candidate.outfit === 'object' &&
+    candidate.outfit !== null
+  );
+}
+
+const DEMO_PARTNER_OUTFIT: OutfitConfig = {
+  skinTone: 'warm-honey',
+  hairStyle: 'messy-crop',
+  hairColor: 'chestnut',
+  top: 'cream-cardigan',
+  bottom: 'indigo-jeans',
+  accessory: 'coffee-cup',
+};
+
+export class CoupleRealtimeManager {
+  private readonly spaceId: string;
+  private worldId: string;
+  private readonly userId: string;
+  private localPresence: PresenceStatePayload;
+  private readonly supabaseUrl: string;
+  private readonly supabaseAnonKey: string;
+  private accessToken: string | undefined;
+  private readonly forceDemoMode: boolean;
+  private readonly now: () => number;
+  private readonly callbacks: CoupleRealtimeCallbacks;
+
+  private client: SupabaseClient | null = null;
+  private channel: RealtimeChannel | null = null;
+  private status: ConnectionStatus = 'offline-demo';
+  private isDemoSession = false;
+
+  // 12 Hz outgoing movement throttle state
+  private moveSeq = 0;
+  private lastSentMove: MoveBroadcastInput | null = null;
+  private lastSentMoveAt: number | null = null;
+  private pendingMove: MoveBroadcastInput | null = null;
+  private trailingFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // Ephemeral message id counter
+  private messageCounter = 0;
+
+  // Demo partner state
+  private demoPartner: PresenceStatePayload | null = null;
+
+  constructor(options: CoupleRealtimeOptions) {
+    this.spaceId = options.spaceId;
+    this.worldId = options.worldId;
+    this.userId = options.userId;
+    this.localPresence = {
+      userId: options.userId,
+      displayName: options.displayName,
+      worldId: options.worldId,
+      activity: options.activity,
+      outfit: { ...options.outfit },
+    };
+    this.supabaseUrl = options.supabaseUrl?.trim() ?? '';
+    this.supabaseAnonKey = options.supabaseAnonKey?.trim() ?? '';
+    this.accessToken = options.accessToken;
+    this.forceDemoMode = options.demoMode === true;
+    this.now = options.now ?? (() => Date.now());
+    this.callbacks = {
+      onPartnerPresence: options.onPartnerPresence,
+      onPartnerMove: options.onPartnerMove,
+      onChat: options.onChat,
+      onEmote: options.onEmote,
+      onStatusChange: options.onStatusChange,
+      onLocalMoveBroadcast: options.onLocalMoveBroadcast,
+    };
+  }
+
+  getChannelName(): string {
+    return buildWorldChannelName(this.spaceId, this.worldId);
+  }
+
+  getStatus(): ConnectionStatus {
+    return this.status;
+  }
+
+  isOfflineDemo(): boolean {
+    return this.isDemoSession || this.shouldUseDemoFallback();
+  }
+
+  private shouldUseDemoFallback(): boolean {
+    return this.forceDemoMode || this.supabaseUrl.length === 0 || this.supabaseAnonKey.length === 0;
+  }
+
+  private setStatus(next: ConnectionStatus): void {
+    if (this.status === next) return;
+    this.status = next;
+    this.callbacks.onStatusChange?.(next);
+  }
+
+  /**
+   * Update the in-memory Realtime auth JWT without touching browser storage.
+   */
+  setAccessToken(token: string): void {
+    this.accessToken = token;
+    if (this.client) {
+      void this.client.realtime.setAuth(token);
+    }
+  }
+
+  /**
+   * Connect to the Supabase Realtime channel, or enter offline-demo fallback when unconfigured.
+   */
+  connect(): void {
+    this.cleanupChannel();
+
+    if (this.shouldUseDemoFallback()) {
+      this.isDemoSession = true;
+      this.status = 'offline-demo';
+      this.callbacks.onStatusChange?.('offline-demo');
+      return;
+    }
+
+    this.isDemoSession = false;
+    this.setStatus('connecting');
+
+    if (!this.client) {
+      this.client = createClient(this.supabaseUrl, this.supabaseAnonKey, {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+          detectSessionInUrl: false,
+        },
+        realtime: {
+          params: {
+            eventsPerSecond: 20,
+          },
+        },
+      });
+    }
+
+    if (this.accessToken) {
+      void this.client.realtime.setAuth(this.accessToken);
+    }
+
+    const channelName = this.getChannelName();
+    const channel = this.client.channel(channelName, {
+      config: {
+        broadcast: { self: false },
+        presence: { key: this.userId },
+      },
+    });
+
+    channel.on('presence', { event: 'sync' }, () => {
+      this.emitPartnerPresenceFromChannel(channel);
+    });
+
+    channel.on('presence', { event: 'join' }, () => {
+      this.emitPartnerPresenceFromChannel(channel);
+    });
+
+    channel.on('presence', { event: 'leave' }, () => {
+      this.emitPartnerPresenceFromChannel(channel);
+    });
+
+    channel.on('broadcast', { event: 'move' }, ({ payload }) => {
+      const move = payload as Partial<MoveBroadcastPayload> | undefined;
+      if (!move || move.userId === this.userId) return;
+      if (
+        typeof move.x === 'number' &&
+        typeof move.y === 'number' &&
+        typeof move.z === 'number' &&
+        typeof move.dir === 'string' &&
+        typeof move.action === 'string' &&
+        typeof move.seq === 'number' &&
+        typeof move.timestamp === 'number'
+      ) {
+        this.callbacks.onPartnerMove?.({
+          x: move.x,
+          y: move.y,
+          z: move.z,
+          dir: move.dir as Direction,
+          action: move.action as PlayerAction,
+          seq: move.seq,
+          timestamp: move.timestamp,
+        });
+      }
+    });
+
+    channel.on('broadcast', { event: 'chat' }, ({ payload }) => {
+      const chat = payload as Partial<ChatBroadcastPayload> | undefined;
+      if (!chat || chat.userId === this.userId) return;
+      if (
+        typeof chat.id === 'string' &&
+        typeof chat.userId === 'string' &&
+        typeof chat.displayName === 'string' &&
+        typeof chat.text === 'string' &&
+        typeof chat.createdAt === 'number' &&
+        typeof chat.expiresAt === 'number'
+      ) {
+        this.callbacks.onChat?.({
+          id: chat.id,
+          userId: chat.userId,
+          displayName: chat.displayName,
+          text: chat.text.slice(0, CHAT_MAX_LENGTH),
+          createdAt: chat.createdAt,
+          expiresAt: chat.expiresAt,
+        });
+      }
+    });
+
+    channel.on('broadcast', { event: 'emote' }, ({ payload }) => {
+      const emote = payload as Partial<EmoteBroadcastPayload> | undefined;
+      if (!emote || emote.userId === this.userId) return;
+      if (
+        typeof emote.id === 'string' &&
+        typeof emote.userId === 'string' &&
+        typeof emote.displayName === 'string' &&
+        typeof emote.emote === 'string' &&
+        typeof emote.createdAt === 'number' &&
+        typeof emote.expiresAt === 'number'
+      ) {
+        this.callbacks.onEmote?.({
+          id: emote.id,
+          userId: emote.userId,
+          displayName: emote.displayName,
+          emote: emote.emote as EmoteId,
+          createdAt: emote.createdAt,
+          expiresAt: emote.expiresAt,
+        });
+      }
+    });
+
+    this.channel = channel;
+
+    channel.subscribe((subscribeStatus) => {
+      if (subscribeStatus === 'SUBSCRIBED') {
+        this.setStatus('connected');
+        void channel.track(this.localPresence);
+      } else if (
+        subscribeStatus === 'CHANNEL_ERROR' ||
+        subscribeStatus === 'TIMED_OUT'
+      ) {
+        this.setStatus('error');
+      } else if (subscribeStatus === 'CLOSED') {
+        if (!this.isDemoSession) {
+          this.setStatus('offline-demo');
+        }
+      }
+    });
+  }
+
+  private emitPartnerPresenceFromChannel(channel: RealtimeChannel): void {
+    const state = channel.presenceState<PresenceStatePayload>();
+    for (const [presenceKey, entries] of Object.entries(state)) {
+      if (presenceKey === this.userId) continue;
+      const latest = entries[entries.length - 1];
+      if (isPresencePayload(latest) && latest.userId !== this.userId) {
+        this.callbacks.onPartnerPresence?.(latest);
+        return;
+      }
+    }
+    this.callbacks.onPartnerPresence?.(null);
+  }
+
+  /**
+   * Switch to another world hub channel while preserving local presence settings.
+   */
+  switchWorld(nextWorldId: string): void {
+    if (this.worldId === nextWorldId) return;
+    this.worldId = nextWorldId;
+    this.localPresence = {
+      ...this.localPresence,
+      worldId: nextWorldId,
+    };
+    this.clearMoveThrottleState();
+    this.connect();
+  }
+
+  /**
+   * Update local Presence metadata (outfit, activity, displayName) and track immediately.
+   */
+  updatePresence(
+    partial: Partial<Pick<PresenceStatePayload, 'displayName' | 'worldId' | 'activity' | 'outfit'>>,
+  ): void {
+    this.localPresence = {
+      ...this.localPresence,
+      ...partial,
+      outfit: partial.outfit ? { ...partial.outfit } : this.localPresence.outfit,
+    };
+
+    if (this.channel && this.status === 'connected') {
+      void this.channel.track(this.localPresence);
+    }
+  }
+
+  /**
+   * Broadcast local avatar position at up to 12 Hz (83.33ms min interval) and 0 Hz when
+   * stopped/unchanged, scheduling a trailing flush so the final pose is always sent.
+   *
+   * Returns `true` if broadcast immediately, `false` if skipped (unchanged) or queued.
+   */
+  sendMove(input: MoveBroadcastInput): boolean {
+    if (this.pendingMove === null && isMoveUnchanged(this.lastSentMove, input)) {
+      return false;
+    }
+
+    const now = this.now();
+    const elapsed = this.lastSentMoveAt === null ? Infinity : now - this.lastSentMoveAt;
+
+    if (elapsed >= MOVE_MIN_INTERVAL_MS) {
+      this.clearTrailingFlushTimer();
+      this.pendingMove = null;
+      this.emitMoveNow(input, now);
+      return true;
+    }
+
+    // Within throttle window: store latest pose for trailing flush.
+    this.pendingMove = { ...input };
+    if (this.trailingFlushTimer === null) {
+      const delayMs = Math.max(1, Math.ceil(MOVE_MIN_INTERVAL_MS - elapsed));
+      this.trailingFlushTimer = setTimeout(() => {
+        this.flushPendingMove();
+      }, delayMs);
+    }
+
+    return false;
+  }
+
+  private flushPendingMove(): void {
+    this.trailingFlushTimer = null;
+    const nextMove = this.pendingMove;
+    this.pendingMove = null;
+    if (!nextMove) return;
+    if (isMoveUnchanged(this.lastSentMove, nextMove)) return;
+
+    this.emitMoveNow(nextMove, this.now());
+  }
+
+  private emitMoveNow(input: MoveBroadcastInput, timestamp: number): void {
+    this.moveSeq += 1;
+    const payload: MoveBroadcastPayload = {
+      userId: this.userId,
+      x: input.x,
+      y: input.y,
+      z: input.z,
+      dir: input.dir,
+      action: input.action,
+      seq: this.moveSeq,
+      timestamp,
+    };
+
+    this.lastSentMove = { ...input };
+    this.lastSentMoveAt = timestamp;
+    this.callbacks.onLocalMoveBroadcast?.(payload);
+
+    if (this.channel && this.status === 'connected') {
+      void this.channel.send({
+        type: 'broadcast',
+        event: 'move',
+        payload,
+      });
+    }
+  }
+
+  /**
+   * Broadcast an ephemeral chat bubble (max 140 chars, 6s TTL).
+   * Echoes locally via `onChat` in both connected and offline-demo modes.
+   */
+  sendChat(rawText: string): ChatBroadcastPayload | null {
+    const trimmed = rawText.trim();
+    if (trimmed.length === 0) return null;
+
+    const createdAt = this.now();
+    this.messageCounter += 1;
+    const payload: ChatBroadcastPayload = {
+      id: makeEphemeralId('chat', createdAt, this.messageCounter),
+      userId: this.userId,
+      displayName: this.localPresence.displayName,
+      text: trimmed.slice(0, CHAT_MAX_LENGTH),
+      createdAt,
+      expiresAt: createdAt + EPHEMERAL_TTL_MS,
+    };
+
+    if (this.channel && this.status === 'connected') {
+      void this.channel.send({
+        type: 'broadcast',
+        event: 'chat',
+        payload,
+      });
+    }
+
+    this.callbacks.onChat?.(payload);
+    return payload;
+  }
+
+  /**
+   * Broadcast an ephemeral emote badge (6s TTL).
+   * Echoes locally via `onEmote` in both connected and offline-demo modes.
+   */
+  sendEmote(emote: EmoteId): EmoteBroadcastPayload {
+    const createdAt = this.now();
+    this.messageCounter += 1;
+    const payload: EmoteBroadcastPayload = {
+      id: makeEphemeralId('emote', createdAt, this.messageCounter),
+      userId: this.userId,
+      displayName: this.localPresence.displayName,
+      emote,
+      createdAt,
+      expiresAt: createdAt + EPHEMERAL_TTL_MS,
+    };
+
+    if (this.channel && this.status === 'connected') {
+      void this.channel.send({
+        type: 'broadcast',
+        event: 'emote',
+        payload,
+      });
+    }
+
+    this.callbacks.onEmote?.(payload);
+    return payload;
+  }
+
+  /**
+   * Offline/local testing helper: simulate a partner joining the current hub.
+   */
+  simulatePartnerJoin(overrides: Partial<PresenceStatePayload> = {}): PresenceStatePayload {
+    const partner: PresenceStatePayload = {
+      userId: overrides.userId ?? 'demo-partner',
+      displayName: overrides.displayName ?? 'Partner',
+      worldId: overrides.worldId ?? this.worldId,
+      activity: overrides.activity ?? 'studying',
+      outfit: overrides.outfit ? { ...overrides.outfit } : { ...DEMO_PARTNER_OUTFIT },
+    };
+
+    this.demoPartner = partner;
+    this.callbacks.onPartnerPresence?.(partner);
+    return partner;
+  }
+
+  /**
+   * Offline/local testing helper: inject a simulated partner movement sample.
+   */
+  simulatePartnerMove(sample: PositionSample): void {
+    this.callbacks.onPartnerMove?.(sample);
+  }
+
+  /**
+   * Disconnect from Realtime, cancel any pending move flushes, and clear demo partner state.
+   */
+  disconnect(): void {
+    this.clearMoveThrottleState();
+    this.cleanupChannel();
+
+    if (this.demoPartner !== null) {
+      this.demoPartner = null;
+      this.callbacks.onPartnerPresence?.(null);
+    }
+
+    this.setStatus('offline-demo');
+  }
+
+  private clearTrailingFlushTimer(): void {
+    if (this.trailingFlushTimer !== null) {
+      clearTimeout(this.trailingFlushTimer);
+      this.trailingFlushTimer = null;
+    }
+  }
+
+  private clearMoveThrottleState(): void {
+    this.clearTrailingFlushTimer();
+    this.pendingMove = null;
+    this.lastSentMove = null;
+    this.lastSentMoveAt = null;
+  }
+
+  private cleanupChannel(): void {
+    if (this.channel && this.client) {
+      void this.client.removeChannel(this.channel);
+    }
+    this.channel = null;
+  }
+}
