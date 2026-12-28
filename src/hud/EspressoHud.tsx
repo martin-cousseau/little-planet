@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import type {
   EmoteId,
   OutfitConfig,
@@ -28,6 +29,7 @@ import {
 } from './icons';
 import { PartnerRenameForm } from './PartnerRename';
 import { SettingsSheet } from './SettingsSheet';
+import { useVisualViewportInset } from './useVisualViewportInset';
 import { WardrobeSheet } from './WardrobeSheet';
 
 export interface EspressoHudProps {
@@ -144,12 +146,34 @@ export function EspressoHud({
   const isSettingsOpen = activeSheet === 'settings';
   const isModalOpen = isWardrobeOpen || isSettingsOpen;
 
+  const keyboardInset = useVisualViewportInset();
+  // Only the open chat bar follows the keyboard; the closed corner buttons stay put.
+  const chatLift = isChatOpen ? keyboardInset : 0;
+
   // The bar is always there, so an open chat means a focused field. Letting go
-  // of it closes the keyboard and gives the movement keys back.
+  // of it closes the keyboard and gives the movement keys back. preventScroll
+  // keeps iOS from panning the fixed layout to reveal the field.
   useEffect(() => {
-    if (isChatOpen) chatInputRef.current?.focus();
+    if (isChatOpen) chatInputRef.current?.focus({ preventScroll: true });
     else chatInputRef.current?.blur();
   }, [isChatOpen]);
+
+  // iOS Safari only opens the keyboard for a focus() made inside the tap itself.
+  // The field mounts with the open bar, so commit that render before focusing.
+  const openChat = () => {
+    flushSync(() => setActiveSheet('chat'));
+    chatInputRef.current?.focus({ preventScroll: true });
+  };
+
+  // Tapping a bar button must not blur the field first: on iOS that drops the
+  // keyboard, moves the bar, and can swallow the tap before click/submit fires.
+  const keepChatFocus = (event: React.PointerEvent<HTMLElement>) => {
+    if (document.activeElement === chatInputRef.current) event.preventDefault();
+  };
+
+  const stopWorldGestures = (event: React.SyntheticEvent) => {
+    event.stopPropagation();
+  };
 
   // iOS keeps the keyboard up when a tap lands on something that cannot take
   // focus, like the world. Waiting for the release lets that tap walk first.
@@ -375,8 +399,11 @@ export function EspressoHud({
       <div
         inert={isModalOpen}
         className="fixed inset-x-0 bottom-0 flex justify-end"
+        data-chat-lift={chatLift > 0 ? chatLift : undefined}
         style={{
-          paddingBottom: 'calc(var(--safe-bottom) + 12px)',
+          // Above the keyboard the home-indicator gap is gone, so hug it with 8px.
+          bottom: chatLift > 0 ? chatLift : undefined,
+          paddingBottom: chatLift > 0 ? '8px' : 'calc(var(--safe-bottom) + 12px)',
           paddingLeft: 'calc(var(--safe-left) + 14px)',
           paddingRight: 'calc(var(--safe-right) + 14px)',
         }}
@@ -391,7 +418,10 @@ export function EspressoHud({
                 setActiveSheet('none');
               }
             }}
-            className="lp-arrive pointer-events-auto relative w-full max-w-[420px] origin-bottom-right"
+            onPointerDown={stopWorldGestures}
+            onTouchStart={stopWorldGestures}
+            onTouchEnd={stopWorldGestures}
+            className="lp-arrive pointer-events-auto relative z-30 w-full max-w-[420px] origin-bottom-right [touch-action:manipulation]"
           >
             {emotesAt === 'bar' && (
               <EmotePicker onPick={handleTriggerEmote} className="bottom-full mb-2 origin-bottom-right" />
@@ -402,6 +432,7 @@ export function EspressoHud({
             >
               <button
                 type="button"
+                onPointerDown={keepChatFocus}
                 onClick={() => {
                   setEmoteWheelOpen(false);
                   setActiveSheet('none');
@@ -430,7 +461,7 @@ export function EspressoHud({
                 placeholder="Say something…"
                 aria-label="Chat bubble message"
                 // 16px keeps iOS from zooming in when the field takes focus.
-                className="h-full min-w-0 flex-1 bg-transparent px-1.5 text-base text-[var(--lp-glass-ink)] caret-[var(--lp-accent-honey)] outline-none placeholder:text-[var(--lp-glass-muted)] sm:text-sm"
+                className="h-full min-w-0 flex-1 touch-manipulation bg-transparent px-1.5 text-base text-[var(--lp-glass-ink)] caret-[var(--lp-accent-honey)] outline-none placeholder:text-[var(--lp-glass-muted)]"
               />
               {chatDraft.length >= COUNTER_FROM && (
                 <span className="lp-tabular shrink-0 px-1.5 text-xs text-[var(--lp-glass-muted)]">
@@ -439,6 +470,7 @@ export function EspressoHud({
               )}
               <button
                 type="button"
+                onPointerDown={keepChatFocus}
                 onClick={handleToggleEmotes}
                 aria-expanded={emotesAt === 'bar'}
                 aria-label="Send an emote"
@@ -449,6 +481,7 @@ export function EspressoHud({
               </button>
               <button
                 type="submit"
+                onPointerDown={keepChatFocus}
                 aria-label="Send"
                 title="Send"
                 className={
@@ -476,7 +509,7 @@ export function EspressoHud({
             </button>
             <button
               type="button"
-              onClick={() => setActiveSheet('chat')}
+              onClick={openChat}
               aria-expanded={false}
               aria-label="Open chat"
               title="Chat"

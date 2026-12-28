@@ -23,6 +23,9 @@ export const viewport: Viewport = {
   maximumScale: 1,
   userScalable: false,
   viewportFit: 'cover',
+  // Android Chrome shrinks the layout for the keyboard; iOS ignores this and
+  // relies on the visualViewport lift in the chat bar.
+  interactiveWidget: 'resizes-content',
   themeColor: [
     { media: '(prefers-color-scheme: light)', color: '#1D1613' },
     { media: '(prefers-color-scheme: dark)', color: '#1B1513' },
