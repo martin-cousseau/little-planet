@@ -95,15 +95,6 @@ export type Pet = {
 };
 export type PetSpecies = 'cat' | 'dog' | 'bunny' | 'fox' | 'shiba' | 'owl';
 export type PetMood = 'happy' | 'playful' | 'sleepy' | 'curious' | 'loved';
-export type RoomMessage = {
-  id: string;
-  space_id: string;
-  world_id: string;
-  sender_id: string;
-  body: string;
-  emote_id: string | null;
-  created_at: string;
-};
 export type CoinLedgerEntry = {
   id: string;
   user_id: string;
@@ -202,7 +193,6 @@ export type Tables = {
   worlds: World;
   world_placements: WorldPlacement;
   pets: Pet;
-  room_messages: RoomMessage;
   coin_ledger: CoinLedgerEntry;
   daily_checkins: DailyCheckin;
   gym_sessions: GymSession;
@@ -226,7 +216,6 @@ type Insertable =
   | 'worlds'
   | 'world_placements'
   | 'pets'
-  | 'room_messages'
   | LifeTable;
 type Updatable =
   | 'profiles'

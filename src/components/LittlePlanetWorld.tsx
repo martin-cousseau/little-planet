@@ -53,6 +53,7 @@ export function LittlePlanetWorld({ art }: LittlePlanetWorldProps) {
     const runs = latestRun;
     void load();
     const unsubscribe = onAuthChange(() => {
+      useWorldStore.getState().clearBubbles();
       setPhase({ name: 'loading' });
       void load();
     });

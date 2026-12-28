@@ -136,7 +136,9 @@ describe('request validation', () => {
     ['another schema', { action: 'rest', method: 'select', table: 'auth.users' }],
     ['writing the ledger', { action: 'rest', method: 'insert', table: 'coin_ledger', values: { delta: 1 } }],
     ['joining a space directly', { action: 'rest', method: 'insert', table: 'space_members', values: { role: 'owner' } }],
-    ['editing a chat message', { action: 'rest', method: 'update', table: 'room_messages', values: { body: 'x' }, filters }],
+    ['deleting a wardrobe', { action: 'rest', method: 'delete', table: 'wardrobe_state', filters }],
+    ['reading ephemeral room messages', { action: 'rest', method: 'select', table: 'room_messages' }],
+    ['writing ephemeral room messages', { action: 'rest', method: 'insert', table: 'room_messages', values: { body: 'x' } }],
     ['an unfiltered update', { action: 'rest', method: 'update', table: 'pets', values: { name: 'x' }, filters: [] }],
     ['an unfiltered delete', { action: 'rest', method: 'delete', table: 'pets' }],
     ['an embedded resource', { action: 'rest', method: 'select', table: 'worlds', columns: ['spaces(*)'] }],
@@ -167,10 +169,10 @@ describe('data requests', () => {
       {
         action: 'rest',
         method: 'select',
-        table: 'room_messages',
+        table: 'journal_entries',
         columns: ['id', 'body'],
         filters: [
-          { column: 'world_id', op: 'eq', value: userId },
+          { column: 'user_id', op: 'eq', value: userId },
           { column: 'body', op: 'in', value: ['a,b', 'say "hi"'] },
         ],
         order: [{ column: 'created_at', ascending: false }],
@@ -183,8 +185,8 @@ describe('data requests', () => {
     const { url, method, headers } = sent(0);
     expect(method).toBe('GET');
     expect(url).toBe(
-      `${upstream}/rest/v1/room_messages?select=id,body&order=created_at.desc&limit=50` +
-        `&world_id=eq.${userId}&body=in.("a,b","say+\\"hi\\"")`,
+      `${upstream}/rest/v1/journal_entries?select=id,body&order=created_at.desc&limit=50` +
+        `&user_id=eq.${userId}&body=in.("a,b","say+\\"hi\\"")`,
     );
     expect(headers.Authorization).toBe(`Bearer ${access}`);
     expect(headers.apikey).toBe('publishable');

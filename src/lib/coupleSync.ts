@@ -3,8 +3,8 @@ import { toEquipped } from '@/lib/outfitAdapter';
 import { DEFAULT_PARTNER_NICKNAME } from '@/lib/partnerNickname';
 import type { EmoteId, OutfitConfig } from '@/lib/realtime/interpolation';
 import type { CoupleRealtimeManager } from '@/lib/realtime/presence';
-import { insertRows, saveWardrobeState, setPartnerNickname } from '@/lib/supabase/client';
-import { EMOTE_META, useWorldStore, type AvatarTarget } from '@/store/worldStore';
+import { saveWardrobeState, setPartnerNickname } from '@/lib/supabase/client';
+import { useWorldStore, type AvatarTarget } from '@/store/worldStore';
 
 type Channel = Pick<CoupleRealtimeManager, 'sendChat' | 'sendEmote' | 'sendOutfit'>;
 
@@ -58,18 +58,6 @@ export function createCoupleSync({ channel, onError }: CoupleSyncOptions) {
     },
   );
 
-  function saveMessage(body: string, emoteId: string | null) {
-    const { spaceId, worldId, userId } = store();
-    if (!spaceId || !worldId || !userId) return;
-    insertRows('room_messages', {
-      space_id: spaceId,
-      world_id: worldId,
-      sender_id: userId,
-      body,
-      emote_id: emoteId,
-    }).catch((error) => onError('That message wasn’t saved.', error));
-  }
-
   return {
     outfitChanged(outfit: OutfitConfig, target: AvatarTarget) {
       const { spaceId, userId, partnerUserId } = store();
@@ -83,13 +71,12 @@ export function createCoupleSync({ channel, onError }: CoupleSyncOptions) {
       const { spaceId, partnerNickname } = store();
       if (spaceId) saveNickname({ spaceId, name: partnerNickname });
     },
+    /** Room chat is strictly ephemeral: live broadcast only, never persisted. */
     chatSent(text: string) {
       channel()?.sendChat(text);
-      saveMessage(text, null);
     },
     emoteSent(emote: EmoteId) {
       channel()?.sendEmote(emote);
-      saveMessage(EMOTE_META[emote].emoji, emote);
     },
   };
 }

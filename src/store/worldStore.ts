@@ -29,7 +29,6 @@ export type AvatarTarget = 'me' | 'partner';
 export const LOCAL_PLAYER_LABEL = 'Me';
 
 export const BUBBLE_TTL_MS = EPHEMERAL_TTL_MS;
-export const CHAT_HISTORY_LIMIT = 50;
 
 export interface HubSummary {
   id: string;
@@ -74,14 +73,6 @@ export interface SpeechBubble {
   emote?: EmoteId;
   createdAt: number;
   expiresAt: number;
-}
-
-export interface ChatHistoryEntry {
-  id: string;
-  playerId: string;
-  displayName: string;
-  text: string;
-  createdAt: number;
 }
 
 export interface WardrobeSwatchItem {
@@ -315,7 +306,6 @@ export interface WorldStoreState {
   localPlayer: LocalPlayerState;
   partner: PartnerState;
   bubbles: SpeechBubble[];
-  chatHistory: ChatHistoryEntry[];
   activeSheet: ActiveSheet;
   emoteWheelOpen: boolean;
 }
@@ -344,6 +334,7 @@ export interface WorldStoreActions {
   pushChatBubble: (input: PushChatBubbleInput) => SpeechBubble | null;
   pushEmoteBubble: (input: PushEmoteBubbleInput) => SpeechBubble;
   pruneExpiredBubbles: (now?: number) => void;
+  clearBubbles: () => void;
   setActiveSheet: (sheet: ActiveSheet) => void;
   toggleSheet: (sheet: Exclude<ActiveSheet, 'none'>) => void;
   setEmoteWheelOpen: (open: boolean) => void;
@@ -355,10 +346,45 @@ export interface WorldStoreActions {
 export type WorldStore = WorldStoreState & WorldStoreActions;
 
 let bubbleSeq = 0;
+let bubbleExpiryTimer: ReturnType<typeof setTimeout> | null = null;
 
 function nextBubbleId(prefix: string, timestamp: number): string {
   bubbleSeq += 1;
   return `${prefix}-${timestamp}-${bubbleSeq}`;
+}
+
+function clearBubbleExpiryTimer(): void {
+  if (bubbleExpiryTimer !== null) {
+    clearTimeout(bubbleExpiryTimer);
+    bubbleExpiryTimer = null;
+  }
+}
+
+/**
+ * Schedules a single store-level timer for the earliest bubble expiry so chat
+ * bubbles are always removed from memory after their TTL, even if the overlay
+ * unmounts or is not rendered.
+ */
+function scheduleBubblePrune(bubbles: SpeechBubble[], now: number): void {
+  clearBubbleExpiryTimer();
+  if (bubbles.length === 0) return;
+
+  let earliestExpiresAt = Infinity;
+  for (const bubble of bubbles) {
+    if (bubble.expiresAt < earliestExpiresAt) {
+      earliestExpiresAt = bubble.expiresAt;
+    }
+  }
+
+  const delayMs = Math.max(1, earliestExpiresAt - now);
+  bubbleExpiryTimer = setTimeout(() => {
+    bubbleExpiryTimer = null;
+    useWorldStore.getState().pruneExpiredBubbles(Date.now());
+  }, delayMs);
+
+  if (typeof bubbleExpiryTimer === 'object' && bubbleExpiryTimer !== null && 'unref' in bubbleExpiryTimer) {
+    (bubbleExpiryTimer as { unref: () => void }).unref();
+  }
 }
 
 /** The slice of state that holds the outfit of `target`. */
@@ -406,13 +432,12 @@ function createInitialState(): WorldStoreState {
       lastSeenAt: null,
     },
     bubbles: [],
-    chatHistory: [],
     activeSheet: 'none',
     emoteWheelOpen: false,
   };
 }
 
-export const useWorldStore = create<WorldStore>()((set, get) => ({
+export const useWorldStore = create<WorldStore>()((set) => ({
   ...createInitialState(),
 
   setLocalPosition: (pos) =>
@@ -423,7 +448,8 @@ export const useWorldStore = create<WorldStore>()((set, get) => ({
       },
     })),
 
-  hydrateSession: ({ spawnIndex, localOutfit, partnerOutfit, ...session }) =>
+  hydrateSession: ({ spawnIndex, localOutfit, partnerOutfit, ...session }) => {
+    clearBubbleExpiryTimer();
     set(() => {
       // Start clean so that nothing of a previous player survives.
       const initial = createInitialState();
@@ -445,7 +471,8 @@ export const useWorldStore = create<WorldStore>()((set, get) => ({
           outfit: { ...partnerOutfit },
         },
       };
-    }),
+    });
+  },
 
   linkPartner: ({ partnerUserId, partnerOutfit, wardrobes }) =>
     set((state) => ({
@@ -539,31 +566,25 @@ export const useWorldStore = create<WorldStore>()((set, get) => ({
       expiresAt: createdAt + ttlMs,
     };
 
-    const current = get();
-    const resolvedName =
-      input.displayName ??
-      (input.playerId === current.localPlayer.id
-        ? LOCAL_PLAYER_LABEL
-        : current.partnerNickname);
-
-    const historyEntry: ChatHistoryEntry = {
-      id,
-      playerId: input.playerId,
-      displayName: resolvedName,
-      text,
-      createdAt,
-    };
+    let duplicate = false;
+    let nextBubbles: SpeechBubble[] = [];
 
     set((state) => {
       const liveBubbles = state.bubbles.filter((item) => item.expiresAt > createdAt);
-      const nextHistory = [...state.chatHistory, historyEntry].slice(-CHAT_HISTORY_LIMIT);
+      if (liveBubbles.some((item) => item.id === id)) {
+        duplicate = true;
+        nextBubbles = liveBubbles;
+        if (liveBubbles.length === state.bubbles.length) return state;
+        return { bubbles: liveBubbles };
+      }
+      nextBubbles = [...liveBubbles, bubble];
       return {
-        bubbles: [...liveBubbles, bubble],
-        chatHistory: nextHistory,
+        bubbles: nextBubbles,
       };
     });
 
-    return bubble;
+    scheduleBubblePrune(nextBubbles, createdAt);
+    return duplicate ? null : bubble;
   },
 
   pushEmoteBubble: (input) => {
@@ -580,24 +601,36 @@ export const useWorldStore = create<WorldStore>()((set, get) => ({
       expiresAt: createdAt + ttlMs,
     };
 
+    let nextBubbles: SpeechBubble[] = [];
     set((state) => {
       const liveBubbles = state.bubbles.filter((item) => item.expiresAt > createdAt);
+      nextBubbles = [...liveBubbles, bubble];
       return {
-        bubbles: [...liveBubbles, bubble],
+        bubbles: nextBubbles,
       };
     });
 
+    scheduleBubblePrune(nextBubbles, createdAt);
     return bubble;
   },
 
-  pruneExpiredBubbles: (now = Date.now()) =>
+  pruneExpiredBubbles: (now = Date.now()) => {
+    let remaining: SpeechBubble[] = [];
     set((state) => {
       const liveBubbles = state.bubbles.filter((bubble) => bubble.expiresAt > now);
+      remaining = liveBubbles;
       if (liveBubbles.length === state.bubbles.length) {
         return state;
       }
       return { bubbles: liveBubbles };
-    }),
+    });
+    scheduleBubblePrune(remaining, now);
+  },
+
+  clearBubbles: () => {
+    clearBubbleExpiryTimer();
+    set((state) => (state.bubbles.length === 0 ? state : { bubbles: [] }));
+  },
 
   setActiveSheet: (sheet) =>
     set((state) => ({
@@ -626,11 +659,15 @@ export const useWorldStore = create<WorldStore>()((set, get) => ({
   setCurrentHub: (hubId) =>
     set((state) => {
       const exists = state.hubs.some((hub) => hub.id === hubId);
-      if (!exists) return state;
-      return { currentHubId: hubId };
+      if (!exists || state.currentHubId === hubId) return state;
+      clearBubbleExpiryTimer();
+      return { currentHubId: hubId, bubbles: [] };
     }),
 
   setConnectionStatus: (status) => set({ connectionStatus: status }),
 
-  resetStore: () => set(createInitialState()),
+  resetStore: () => {
+    clearBubbleExpiryTimer();
+    set(createInitialState());
+  },
 }));
