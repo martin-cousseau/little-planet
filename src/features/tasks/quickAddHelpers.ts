@@ -1,6 +1,6 @@
 /**
  * Pure helpers for Daily Tasks HUD shortcut gating, Quick-Add draft defaults,
- * goal-sharing inheritance, and accessible completion announcements.
+ * goal-sharing inheritance, mobile autofocus detection, and accessible completion announcements.
  */
 import type { ColorToken, ProjectGoal } from '@/lib/supabase/client';
 import type { CreateTaskInput } from '@/stores/useTasksStore';
@@ -32,6 +32,44 @@ export interface TasksShortcutEventLike {
 const TYPING_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
 const TYPING_CLOSEST_SELECTOR =
   'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]';
+
+const NON_AUTOFOCUS_MEDIA_QUERIES = [
+  '(pointer: coarse)',
+  '(hover: none)',
+  '(max-width: 767px)',
+] as const;
+
+/**
+ * Returns true when opening a task sheet should immediately focus its text input.
+ * Returns false on touch / coarse-pointer / no-hover devices and narrow mobile viewports
+ * (<=767px) so opening the sheet does not pop the mobile virtual keyboard.
+ * Falls back to true when `window.matchMedia` is unavailable.
+ */
+export function shouldAutoFocusTaskInput(
+  matchMediaFn?: (query: string) => Pick<MediaQueryList, 'matches'> | null | undefined,
+): boolean {
+  if (matchMediaFn) {
+    return !NON_AUTOFOCUS_MEDIA_QUERIES.some((query) => {
+      try {
+        return Boolean(matchMediaFn(query)?.matches);
+      } catch {
+        return false;
+      }
+    });
+  }
+
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return true;
+  }
+
+  return !NON_AUTOFOCUS_MEDIA_QUERIES.some((query) => {
+    try {
+      return Boolean(window.matchMedia(query)?.matches);
+    } catch {
+      return false;
+    }
+  });
+}
 
 /**
  * Returns true when `target` is (or lives inside) a text-entry control where

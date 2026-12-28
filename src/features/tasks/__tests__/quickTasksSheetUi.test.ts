@@ -12,6 +12,26 @@ import { audioEngine } from '@/lib/audio/audioEngine';
 import { useWorldStore } from '@/store/worldStore';
 import { useTasksStore } from '@/stores/useTasksStore';
 import { formatLocalDate, STREAK_PITCH_LADDER } from '../helpers';
+import { shouldAutoFocusTaskInput } from '../quickAddHelpers';
+
+function mockMatchMedia(matchingQueries: ReadonlySet<string>) {
+  const fn = vi.fn((query: string): MediaQueryList => ({
+    matches: matchingQueries.has(query),
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(() => false),
+  }));
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    writable: true,
+    value: fn,
+  });
+  return fn;
+}
 
 async function typeInto(input: HTMLInputElement, value: string) {
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
@@ -31,8 +51,10 @@ async function submitForm(input: HTMLInputElement) {
 
 describe('DailyTasksHudButton + QuickTasksSheet interactive HUD flow', () => {
   let view: Awaited<ReturnType<typeof mount>> | null = null;
+  let originalMatchMediaDescriptor: PropertyDescriptor | undefined;
 
   beforeEach(() => {
+    originalMatchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia');
     useWorldStore.getState().resetStore();
     usePlanetRewardsStore.getState().reset();
     useFeatureUi.getState().close();
@@ -43,6 +65,11 @@ describe('DailyTasksHudButton + QuickTasksSheet interactive HUD flow', () => {
   afterEach(async () => {
     await view?.unmount();
     view = null;
+    if (originalMatchMediaDescriptor) {
+      Object.defineProperty(window, 'matchMedia', originalMatchMediaDescriptor);
+    } else {
+      delete (window as unknown as Record<string, unknown>).matchMedia;
+    }
     audioEngine.dispose();
     useTasksStore.getState().reset();
     usePinStore.getState().reset();
@@ -301,5 +328,93 @@ describe('DailyTasksHudButton + QuickTasksSheet interactive HUD flow', () => {
     await click(document.querySelector('[data-testid="pin-note-button"]'));
     expect(useTasksStore.getState().isQuickAddOpen).toBe(false);
     expect(usePinStore.getState().placementMode).toBe(true);
+  });
+
+  it('auto-focuses the task input on open on desktop fine-pointer devices', async () => {
+    mockMatchMedia(new Set(['(pointer: fine)', '(hover: hover)']));
+    expect(shouldAutoFocusTaskInput()).toBe(true);
+
+    view = await mount(createElement(EspressoHud));
+    await click(document.querySelector('[data-testid="daily-tasks-hud-button"]'));
+
+    const input = byLabel('Add a task for today') as HTMLInputElement | null;
+    expect(input).not.toBeNull();
+    expect(document.activeElement).toBe(input);
+  });
+
+  it('falls back to focusing the task input when window.matchMedia is unavailable', async () => {
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+    expect(shouldAutoFocusTaskInput()).toBe(true);
+
+    view = await mount(createElement(EspressoHud));
+    await click(document.querySelector('[data-testid="daily-tasks-hud-button"]'));
+
+    const input = byLabel('Add a task for today') as HTMLInputElement | null;
+    expect(input).not.toBeNull();
+    expect(document.activeElement).toBe(input);
+  });
+
+  it.each([
+    ['coarse pointer', '(pointer: coarse)'],
+    ['no hover', '(hover: none)'],
+    ['narrow mobile viewport', '(max-width: 767px)'],
+  ])(
+    'focuses the dialog panel instead of the text input on open for %s and restores HUD focus on close',
+    async (_label, mediaQuery) => {
+      mockMatchMedia(new Set([mediaQuery]));
+      expect(shouldAutoFocusTaskInput()).toBe(false);
+
+      view = await mount(createElement(EspressoHud));
+      const hudBtn = document.querySelector<HTMLButtonElement>(
+        '[data-testid="daily-tasks-hud-button"]',
+      );
+      expect(hudBtn).not.toBeNull();
+
+      await click(hudBtn);
+
+      const panel = document.querySelector<HTMLElement>('[data-testid="quick-tasks-sheet"]');
+      const input = byLabel('Add a task for today') as HTMLInputElement | null;
+      expect(panel).not.toBeNull();
+      expect(input).not.toBeNull();
+      expect(panel!.getAttribute('tabindex')).toBe('-1');
+      expect(document.activeElement).not.toBe(input);
+      expect(document.activeElement).toBe(panel);
+
+      // Closing the sheet still restores focus to the HUD trigger button.
+      await press('Escape');
+      expect(useTasksStore.getState().isQuickAddOpen).toBe(false);
+      expect(document.activeElement).toBe(hudBtn);
+    },
+  );
+
+  it('allows explicitly focusing, typing into, and submitting the task input on mobile', async () => {
+    mockMatchMedia(new Set(['(pointer: coarse)', '(hover: none)', '(max-width: 767px)']));
+
+    view = await mount(createElement(EspressoHud));
+    await click(document.querySelector('[data-testid="daily-tasks-hud-button"]'));
+
+    const panel = document.querySelector<HTMLElement>('[data-testid="quick-tasks-sheet"]')!;
+    const input = byLabel('Add a task for today') as HTMLInputElement;
+    expect(document.activeElement).toBe(panel);
+    expect(document.activeElement).not.toBe(input);
+
+    // Explicit tap/focus on the input works normally and submitting keeps focus for rapid entry.
+    await act(async () => {
+      input.focus();
+    });
+    expect(document.activeElement).toBe(input);
+
+    await typeInto(input, 'Water balcony plants');
+    await submitForm(input);
+
+    const createdTasks = Object.values(useTasksStore.getState().tasksById);
+    expect(createdTasks).toHaveLength(1);
+    expect(createdTasks[0]?.title).toBe('Water balcony plants');
+    expect(input.value).toBe('');
+    expect(document.activeElement).toBe(input);
   });
 });

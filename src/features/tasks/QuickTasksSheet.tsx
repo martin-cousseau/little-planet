@@ -40,6 +40,7 @@ import {
   formatTaskToggleAnnouncement,
   resolveQuickAddMeta,
   selectActiveVisibleGoals,
+  shouldAutoFocusTaskInput,
 } from './quickAddHelpers';
 import { useTasksSnapshot } from './useTasksSnapshot';
 
@@ -79,7 +80,7 @@ export interface QuickTasksSheetProps {
 
 /**
  * 1-Tap Quick-Add popover (desktop >=640px) & keyboard-aware bottom sheet (mobile <640px).
- * - Auto-focused 1-line input for <2s Today task capture with rapid Enter batching
+ * - 1-line input (auto-focused on desktop; panel-focused on mobile/touch to avoid popping the keyboard) with rapid Enter batching
  * - Progressive disclosure pills (Goal, Emoji, Color, Solo/Shared) — max one tray open at a time
  * - Today's incomplete tasks (including carried-over) + collapsible Completed today (N)
  * - Inline +3 coin micro-float, polite aria-live announcements, and link to Goals & Tasks tab
@@ -137,11 +138,16 @@ export function QuickTasksSheet({
     else setQuickAddOpen(false);
   }, [onClose, setQuickAddOpen]);
 
-  // Auto-focus the 1-line task input on open, and return focus to the HUD button on dismissal.
+  // Focus the 1-line task input on open on desktop fine-pointer devices, or focus the dialog panel
+  // on touch/mobile devices to avoid popping the virtual keyboard; return focus to the HUD button on dismissal.
   useEffect(() => {
     const trigger = triggerRef?.current ?? null;
     const wrapper = wrapperRef.current;
-    inputRef.current?.focus({ preventScroll: true });
+    if (shouldAutoFocusTaskInput()) {
+      inputRef.current?.focus({ preventScroll: true });
+    } else {
+      panelRef.current?.focus({ preventScroll: true });
+    }
 
     return () => {
       if (skipFocusRestoreRef.current) return;
@@ -487,6 +493,7 @@ export function QuickTasksSheet({
         ref={panelRef}
         role="dialog"
         aria-labelledby={headingId}
+        tabIndex={-1}
         data-testid="quick-tasks-sheet"
         data-keyboard-inset={keyboardInset > 0 ? keyboardInset : undefined}
         onPointerDown={stopWorldGestures}
@@ -499,7 +506,7 @@ export function QuickTasksSheet({
           Daily tasks quick add
         </h2>
 
-        {/* 1-Line auto-focused Quick-Add composer */}
+        {/* 1-Line Quick-Add composer (auto-focused on desktop only) */}
         <div className="shrink-0 border-b border-[var(--lp-glass-border)] px-3.5 pb-2.5 pt-3">
           <form onSubmit={(event) => void handleSubmit(event)} className="flex items-center gap-1.5">
             <span
