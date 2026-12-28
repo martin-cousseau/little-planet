@@ -9,6 +9,7 @@ import type { ScreenPoint, WorldPoint } from '@/engine/isoMath';
 import { findPath } from '@/engine/pathfinding';
 import { IsoRenderer } from '@/engine/renderer';
 import type { Direction8, PlayerEntity, SpeechAnchor } from '@/engine/types';
+import { Phase23Layer } from '@/features/Phase23Layer';
 import { EspressoHud } from '@/hud/EspressoHud';
 import { SpeechBubbleOverlay } from '@/hud/SpeechBubbleOverlay';
 import { createCoupleSync } from '@/lib/coupleSync';
@@ -278,6 +279,7 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
           className="lp-canvas absolute inset-0 h-full w-full"
         />
         <TouchStickOverlay controller={controller} onTap={handleTap} allowMouse />
+        <Phase23Layer rendererRef={rendererRef} grid={world.grid} />
       </div>
       <SpeechLayer anchors={anchors} />
       <EspressoHud

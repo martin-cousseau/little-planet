@@ -33,6 +33,12 @@ const TABLES = {
   pets: ['select', 'insert', 'update', 'delete'],
   room_messages: ['select', 'insert', 'delete'],
   coin_ledger: ['select'],
+  daily_checkins: ['select', 'insert', 'update', 'delete'],
+  gym_sessions: ['select', 'insert', 'update', 'delete'],
+  project_goals: ['select', 'insert', 'update', 'delete'],
+  trips: ['select', 'insert', 'update', 'delete'],
+  journal_entries: ['select', 'insert', 'update', 'delete'],
+  cycle_logs: ['select', 'insert', 'update', 'delete'],
 } as const satisfies Record<string, readonly Operation[]>;
 
 const table = z.enum(Object.keys(TABLES) as [keyof typeof TABLES, ...(keyof typeof TABLES)[]]);
@@ -126,6 +132,11 @@ const rpc = z.discriminatedUnion('name', [
     action: z.literal('rpc'),
     name: z.literal('keep_alive'),
     args: z.strictObject({}).default({}),
+  }),
+  z.strictObject({
+    action: z.literal('rpc'),
+    name: z.literal('get_partner_cycle_phase_summary'),
+    args: z.strictObject({ p_space_id: z.uuid() }),
   }),
 ]);
 

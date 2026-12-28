@@ -1,0 +1,57 @@
+import { useEffect, type RefObject } from 'react';
+import type { CameraState, ScreenPoint, WorldPoint } from '@/engine/isoMath';
+import { TILE_HEIGHT, TILE_WIDTH } from '@/engine/isoMath';
+
+/** The parts of IsoRenderer that the overlays use. */
+export interface WorldView {
+  screenToWorld(screen: ScreenPoint, z?: number): WorldPoint;
+  pickTile(screen: ScreenPoint): WorldPoint | null;
+}
+
+const PROBE_PX = 64;
+
+/** The camera of a view, worked out from where two points of the screen lie in the world. */
+export function deriveCamera(view: Pick<WorldView, 'screenToWorld'>): CameraState {
+  const a = view.screenToWorld({ x: 0, y: 0 });
+  const b = view.screenToWorld({ x: PROBE_PX, y: 0 });
+  // Unzoomed world pixels, as in worldToScreen.
+  const across = (point: WorldPoint) => (point.x - point.y) * (TILE_WIDTH / 2);
+  const zoom = PROBE_PX / (across(b) - across(a));
+  return {
+    originX: -across(a) * zoom,
+    originY: -(a.x + a.y) * (TILE_HEIGHT / 2) * zoom,
+    zoom,
+  };
+}
+
+/** Keeps an `.lp-world` element on the camera, without rendering. */
+export function useCameraTransform(
+  element: RefObject<HTMLElement | null>,
+  view: RefObject<WorldView | null>,
+): void {
+  useEffect(() => {
+    let raf = 0;
+    let last = '';
+    function follow() {
+      raf = requestAnimationFrame(follow);
+      if (!view.current || !element.current) return;
+      const { originX, originY, zoom } = deriveCamera(view.current);
+      if (!Number.isFinite(zoom) || zoom <= 0) return;
+      const transform = `translate(${originX.toFixed(2)}px, ${originY.toFixed(2)}px) scale(${zoom.toFixed(5)})`;
+      if (transform === last) return;
+      last = transform;
+      element.current.style.transform = transform;
+      element.current.style.setProperty('--lp-zoom', zoom.toFixed(5));
+    }
+    // Frame callbacks run in the order in which they were asked for. The stage
+    // mounts after its children, so waiting a moment puts this after the camera
+    // has moved, and the overlays never trail it by a frame.
+    const timer = setTimeout(() => {
+      raf = requestAnimationFrame(follow);
+    });
+    return () => {
+      clearTimeout(timer);
+      cancelAnimationFrame(raf);
+    };
+  }, [element, view]);
+}

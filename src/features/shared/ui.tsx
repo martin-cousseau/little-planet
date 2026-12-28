@@ -1,0 +1,331 @@
+'use client';
+
+import {
+  useEffect, useId, useRef, useState, type ReactNode, type TextareaHTMLAttributes,
+  type InputHTMLAttributes,
+} from 'react';
+import { createPortal } from 'react-dom';
+import { CloseIcon } from '@/hud/icons';
+import type { IconProps } from './icons';
+
+export const QUIET = 'text-[var(--lp-glass-muted)]';
+
+export const PRIMARY_BUTTON =
+  'flex min-h-11 items-center justify-center gap-2 rounded-full bg-[var(--lp-cream)] px-5 text-sm font-semibold text-[var(--lp-espresso)] transition-[opacity,scale] hover:opacity-90 active:scale-[0.98] disabled:cursor-default disabled:opacity-45';
+
+export const QUIET_BUTTON =
+  'flex min-h-10 items-center justify-center gap-1.5 rounded-full border border-[var(--lp-glass-border)] px-3.5 text-[13px] font-semibold transition-colors enabled:hover:bg-[var(--lp-glass-wash)] disabled:cursor-default disabled:opacity-40';
+
+export const ICON_BUTTON =
+  'relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--lp-glass-muted)] transition-colors after:absolute after:-inset-1 enabled:hover:bg-[var(--lp-glass-wash)] enabled:hover:text-[var(--lp-glass-ink)] disabled:cursor-default disabled:opacity-35';
+
+interface DrawerProps {
+  title: string;
+  onClose: () => void;
+  /** Next to the title. */
+  actions?: ReactNode;
+  /** side: a sheet on phones, a panel on the right on desktop. bottom: a low tray everywhere. */
+  placement: 'side' | 'bottom';
+  closeButton?: boolean;
+  /** What Escape does first. True means that it has been dealt with. */
+  onEscape?: () => boolean;
+  children: ReactNode;
+}
+
+/**
+ * Frosted glass over the world, which stays in view and playable. It is mounted
+ * on the body, because the stage takes every wheel and pinch for the camera.
+ */
+export function GlassDrawer({
+  title, onClose, actions, placement, closeButton = true, onEscape, children,
+}: DrawerProps) {
+  const ref = useRef<HTMLElement>(null);
+  const titleId = useId();
+
+  // The keyboard goes in with the player, and back to the button they came from.
+  useEffect(() => {
+    const opener = document.activeElement;
+    ref.current?.focus({ preventScroll: true });
+    return () => {
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, []);
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape' && !event.defaultPrevented && !onEscape?.()) onClose();
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose, onEscape]);
+
+  return createPortal(
+    <section
+      ref={ref}
+      role="dialog"
+      aria-labelledby={titleId}
+      tabIndex={-1}
+      className={`lp-glass-panel lp-arrive fixed z-40 flex flex-col overflow-hidden outline-none ${
+        placement === 'side'
+          ? 'inset-x-0 bottom-0 h-[min(78dvh,680px)] rounded-t-[26px] md:inset-x-auto md:right-[calc(var(--safe-right)+14px)] md:top-[calc(var(--safe-top)+64px)] md:bottom-[calc(var(--safe-bottom)+14px)] md:h-auto md:w-[400px] md:rounded-[26px]'
+          : 'inset-x-0 bottom-0 mx-auto max-w-[720px] rounded-t-[26px] md:bottom-[calc(var(--safe-bottom)+14px)] md:rounded-[26px]'
+      }`}
+    >
+      <div className="flex shrink-0 items-center gap-1 pb-1 pl-5 pr-3 pt-3">
+        <h2 id={titleId} className="min-w-0 flex-1 truncate text-[17px] font-semibold tracking-[-0.015em]">
+          {title}
+        </h2>
+        {actions}
+        {closeButton && (
+          <button type="button" onClick={onClose} aria-label={`Close ${title}`} className={ICON_BUTTON}>
+            <CloseIcon />
+          </button>
+        )}
+      </div>
+      {children}
+    </section>,
+    document.body,
+  );
+}
+
+/** The part of a drawer that scrolls. */
+export function DrawerBody({ children, labelledBy }: { children: ReactNode; labelledBy?: string }) {
+  return (
+    <div
+      role={labelledBy ? 'tabpanel' : undefined}
+      aria-labelledby={labelledBy}
+      className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pt-4"
+      style={{ paddingBottom: 'calc(var(--safe-bottom) + 20px)' }}
+    >
+      {children}
+    </div>
+  );
+}
+
+export function Notice({ text, onDismiss }: { text: string | null; onDismiss: () => void }) {
+  if (!text) return null;
+  return (
+    <div
+      role="status"
+      className="mx-5 mb-1 mt-2 flex shrink-0 items-center gap-2 rounded-2xl border border-[var(--lp-accent-honey)]/50 bg-[var(--lp-accent-honey)]/15 py-1 pl-3.5 pr-1 text-[13px]"
+    >
+      <span className="min-w-0 flex-1">{text}</span>
+      <button type="button" onClick={onDismiss} aria-label="Dismiss" className={ICON_BUTTON}>
+        <CloseIcon size={14} />
+      </button>
+    </div>
+  );
+}
+
+export interface TabItem<T extends string> {
+  id: T;
+  label: string;
+  icon?: (props: IconProps) => ReactNode;
+}
+
+/** Icon over a short label, or the label alone. */
+export function Tabs<T extends string>({
+  label, items, value, onChange, idPrefix,
+}: {
+  label: string;
+  items: readonly TabItem<T>[];
+  value: T;
+  onChange: (value: T) => void;
+  /** Gives each tab an id, for the panel to point at. */
+  idPrefix?: string;
+}) {
+  return (
+    <div
+      role="tablist"
+      aria-label={label}
+      className="flex shrink-0 gap-1 overflow-x-auto border-b border-[var(--lp-glass-border)] px-4 pb-2.5 pt-1 [scrollbar-width:none]"
+    >
+      {items.map(({ id, label: name, icon: Icon }) => {
+        const selected = id === value;
+        return (
+          <button
+            key={id}
+            id={idPrefix && `${idPrefix}-${id}`}
+            type="button"
+            role="tab"
+            aria-selected={selected}
+            onClick={() => onChange(id)}
+            className={`flex shrink-0 items-center justify-center rounded-2xl font-semibold tracking-[-0.01em] transition-colors ${
+              Icon ? 'min-w-[52px] flex-1 flex-col gap-1 whitespace-nowrap px-0.5 py-2 text-[11px]' : 'h-9 px-3.5 text-[13px]'
+            } ${
+              selected
+                ? 'bg-[var(--lp-glass-ink)]/14 text-[var(--lp-glass-ink)]'
+                : `${QUIET} hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)]`
+            }`}
+          >
+            {Icon && <Icon />}
+            {name}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export function Field({
+  label, hint, children, className = '',
+}: { label: string; hint?: string; children: ReactNode; className?: string }) {
+  return (
+    <label className={`block min-w-0 ${className}`}>
+      <span className={`mb-1.5 block text-xs font-medium ${QUIET}`}>
+        {label}
+        {hint && <span className="font-normal"> · {hint}</span>}
+      </span>
+      {children}
+    </label>
+  );
+}
+
+/** A group of controls under one caption, where a <label> would only name the first. */
+export function Group({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div role="group" aria-label={label}>
+      <p className={`mb-1.5 text-xs font-medium ${QUIET}`}>{label}</p>
+      {children}
+    </div>
+  );
+}
+
+export function TextInput(props: InputHTMLAttributes<HTMLInputElement>) {
+  return <input type="text" autoComplete="off" {...props} className={`lp-field ${props.className ?? ''}`} />;
+}
+
+export function TextArea(props: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  return <textarea rows={3} {...props} className={`lp-field resize-none ${props.className ?? ''}`} />;
+}
+
+/** An empty field means "not given", not zero. */
+export function NumberInput({
+  value, onValue, ...props
+}: Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange'> & {
+  value: number | null;
+  onValue: (value: number | null) => void;
+}) {
+  return (
+    <TextInput
+      {...props}
+      type="number"
+      inputMode="decimal"
+      value={value ?? ''}
+      onChange={(event) => {
+        const next = event.target.valueAsNumber;
+        onValue(Number.isFinite(next) ? next : null);
+      }}
+    />
+  );
+}
+
+export function Choices<T extends string>({
+  label, items, value, onChange,
+}: {
+  label: string;
+  items: readonly { id: T; label: string }[];
+  value: T;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <div role="group" aria-label={label} className="flex rounded-[13px] bg-[var(--lp-glass-wash)] p-[3px]">
+      {items.map((item) => (
+        <button
+          key={item.id}
+          type="button"
+          aria-pressed={item.id === value}
+          onClick={() => onChange(item.id)}
+          className={`h-9 min-w-0 flex-1 truncate rounded-[10px] px-1.5 text-[13px] font-semibold transition-colors ${
+            item.id === value
+              ? 'bg-[var(--lp-cream)] text-[var(--lp-espresso)]'
+              : `${QUIET} hover:text-[var(--lp-glass-ink)]`
+          }`}
+        >
+          {item.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function Toggle({
+  label, description, checked, onChange, disabled,
+}: {
+  label: string;
+  description?: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabled?: boolean;
+}) {
+  const id = useId();
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-labelledby={`${id}-label`}
+      aria-describedby={description ? `${id}-text` : undefined}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className="flex min-h-11 w-full items-center gap-3 text-left disabled:cursor-default disabled:opacity-50"
+    >
+      <span className="min-w-0 flex-1">
+        <span id={`${id}-label`} className="block text-[13px] font-semibold">{label}</span>
+        {description && (
+          <span id={`${id}-text`} className={`mt-0.5 block text-xs leading-snug ${QUIET}`}>{description}</span>
+        )}
+      </span>
+      <span
+        aria-hidden="true"
+        className={`relative h-[26px] w-[44px] shrink-0 rounded-full border transition-colors ${
+          checked
+            ? 'border-transparent bg-[var(--lp-accent-sage)]'
+            : 'border-[var(--lp-glass-border)] bg-[var(--lp-glass-wash)]'
+        }`}
+      >
+        <span
+          className={`absolute left-[2px] top-[2px] h-5 w-5 rounded-full bg-[var(--lp-cream)] transition-transform duration-200 ease-[var(--lp-ease-spring)] ${
+            checked ? 'translate-x-[18px]' : ''
+          }`}
+        />
+      </span>
+    </button>
+  );
+}
+
+/** Asks once more, in place, before something is gone for good. */
+export function DeleteButton({
+  onDelete, label, icon,
+}: { onDelete: () => void; label: string; icon: ReactNode }) {
+  const [asking, setAsking] = useState(false);
+  useEffect(() => {
+    if (!asking) return;
+    const timer = setTimeout(() => setAsking(false), 4000);
+    return () => clearTimeout(timer);
+  }, [asking]);
+  return asking ? (
+    <button
+      type="button"
+      onClick={onDelete}
+      onBlur={() => setAsking(false)}
+      autoFocus
+      aria-label={`Confirm: ${label}`}
+      className="h-9 shrink-0 rounded-full bg-[#d9705f] px-3 text-xs font-semibold text-[#2a1310]"
+    >
+      Delete?
+    </button>
+  ) : (
+    <button type="button" onClick={() => setAsking(true)} aria-label={label} title={label} className={ICON_BUTTON}>
+      {icon}
+    </button>
+  );
+}
+
+export function Empty({ children }: { children: ReactNode }) {
+  return <p className={`py-6 text-center text-[13px] leading-relaxed text-balance ${QUIET}`}>{children}</p>;
+}
+
+export function SectionTitle({ children }: { children: ReactNode }) {
+  return <h3 className="mb-2 mt-7 text-[13px] font-semibold tracking-[-0.01em]">{children}</h3>;
+}

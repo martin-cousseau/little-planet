@@ -1,0 +1,28 @@
+import { vi } from 'vitest';
+
+export const SCOPE = { spaceId: 'space', userId: 'me', worldId: 'world' };
+
+export interface Call {
+  method: 'select' | 'insert' | 'update' | 'delete';
+  table: string;
+  name?: string;
+  values?: Record<string, unknown>;
+  filters?: { column: string; op: string; value: unknown }[];
+}
+
+/** Stands in for the proxy. `answer` returns rows, or throws a status. */
+export function mockProxy(answer: (call: Call) => unknown = () => undefined) {
+  const calls: Call[] = [];
+  vi.stubGlobal('fetch', async (_path: string, init: RequestInit) => {
+    const call = JSON.parse(init.body as string) as Call;
+    calls.push(call);
+    try {
+      const rows = (await answer(call)) ??
+        (call.method === 'insert' ? [call.values] : call.method === 'update' ? [{}] : []);
+      return Response.json(rows);
+    } catch (status) {
+      return Response.json({ error: { message: 'no' } }, { status: status as number });
+    }
+  });
+  return calls;
+}
