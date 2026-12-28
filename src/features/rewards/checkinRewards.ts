@@ -8,6 +8,7 @@ import {
 import type { FeatureScope } from '@/lib/supabase/features';
 import { deviceStorage, GUEST, loadCachedState, ownerStorage } from '../gym/offlineQueue';
 import { LOCAL_OWNER } from '../shared/sync';
+import { buildTaskToggleRewardToast } from './rewardReasons';
 
 export const DAILY_CHECKIN_COIN_REWARD = 25;
 export const DAILY_CHECKIN_REASON = 'daily_checkin';
@@ -66,6 +67,331 @@ export function checkinSourceRef(userId: string, date: string): string {
 export const GOAL_CREATED_COIN_REWARD = 5;
 export const GOAL_CREATED_REASON = 'goal_created';
 export const GOAL_CREATED_TOAST_MESSAGE = `+${GOAL_CREATED_COIN_REWARD} Sunlit Coins added to Planet Balance`;
+
+export const TASK_COMPLETED_COIN_REWARD = 3;
+export const TASK_COMPLETED_REASON = 'task_completed';
+export const TASK_COMPLETED_DAILY_CAP = 10;
+
+export const DAILY_TASKS_CLEAR_COIN_REWARD = 10;
+export const DAILY_TASKS_CLEAR_REASON = 'daily_tasks_clear';
+
+export const GOAL_COMPLETED_COIN_REWARD = 20;
+export const GOAL_COMPLETED_REASON = 'goal_completed';
+export const GOAL_COMPLETED_DAILY_CAP = 3;
+
+/** Stable idempotency key for a task completion reward: `task_completed:<task_id>`. */
+export function taskCompletedSourceRef(taskId: string): string {
+  const cleanTask = taskId.trim();
+  if (!cleanTask) {
+    throw new Error('taskId is required for taskCompletedSourceRef');
+  }
+  return `${TASK_COMPLETED_REASON}:${cleanTask}`;
+}
+
+/** Stable idempotency key for a goal completion reward: `goal_completed:<goal_id>`. */
+export function goalCompletedSourceRef(goalId: string): string {
+  const cleanGoal = goalId.trim();
+  if (!cleanGoal) {
+    throw new Error('goalId is required for goalCompletedSourceRef');
+  }
+  return `${GOAL_COMPLETED_REASON}:${cleanGoal}`;
+}
+
+/** Stable idempotency key for a daily all-clear bonus: `daily_tasks_clear:<user_id>:<YYYY-MM-DD>`. */
+export function dailyTasksClearSourceRef(userId: string, localDate: string): string {
+  const cleanUser = userId.trim();
+  if (!cleanUser) {
+    throw new Error('userId is required for dailyTasksClearSourceRef');
+  }
+  return `${DAILY_TASKS_CLEAR_REASON}:${cleanUser}:${normalizeCheckinDate(localDate)}`;
+}
+
+function utcDayKey(isoTimestamp?: string): string {
+  const parsed = isoTimestamp ? new Date(isoTimestamp) : new Date();
+  const safe = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+  return safe.toISOString().slice(0, 10);
+}
+
+/**
+ * Pure in-memory ledger apply function for `task_completed` (+3 coins).
+ * Enforces once-per-task idempotency and max 10 rewarded task completions per user per UTC day.
+ */
+export function applyTaskCompletedReward(
+  ledger: readonly SharedCoinLedgerEntry[],
+  {
+    spaceId,
+    userId,
+    taskId,
+    amount = TASK_COMPLETED_COIN_REWARD,
+    dailyCap = TASK_COMPLETED_DAILY_CAP,
+    createdAt = new Date().toISOString(),
+  }: {
+    spaceId: string;
+    userId: string;
+    taskId: string;
+    amount?: number;
+    dailyCap?: number;
+    createdAt?: string;
+  },
+): {
+  awarded: boolean;
+  delta: number;
+  capReached: boolean;
+  balance: number;
+  ledger: readonly SharedCoinLedgerEntry[];
+  sourceRef: string;
+  reason: 'awarded' | 'already_claimed' | 'daily_cap_reached';
+} {
+  const cleanSpace = spaceId.trim();
+  const cleanUser = userId.trim();
+  if (!cleanSpace) throw new Error('spaceId is required for applyTaskCompletedReward');
+
+  const sourceRef = taskCompletedSourceRef(taskId);
+  const currentBalance = getSpaceBalance(ledger, cleanSpace);
+
+  const day = utcDayKey(createdAt);
+  let dailyCount = 0;
+  for (const entry of ledger) {
+    if (
+      entry.spaceId === cleanSpace &&
+      entry.userId === cleanUser &&
+      entry.reason === TASK_COMPLETED_REASON &&
+      utcDayKey(entry.createdAt) === day
+    ) {
+      dailyCount += 1;
+    }
+  }
+  if (dailyCount >= dailyCap) {
+    return {
+      awarded: false,
+      delta: 0,
+      capReached: true,
+      balance: currentBalance,
+      ledger,
+      sourceRef,
+      reason: 'daily_cap_reached',
+    };
+  }
+
+  const exists = ledger.some(
+    (entry) => entry.spaceId === cleanSpace && entry.sourceRef === sourceRef,
+  );
+  if (exists) {
+    return {
+      awarded: false,
+      delta: 0,
+      capReached: false,
+      balance: currentBalance,
+      ledger,
+      sourceRef,
+      reason: 'already_claimed',
+    };
+  }
+
+  const nextLedger: readonly SharedCoinLedgerEntry[] = [
+    ...ledger,
+    {
+      spaceId: cleanSpace,
+      userId: cleanUser,
+      delta: amount,
+      reason: TASK_COMPLETED_REASON,
+      sourceRef,
+      createdAt,
+    },
+  ];
+  return {
+    awarded: true,
+    delta: amount,
+    capReached: false,
+    balance: getSpaceBalance(nextLedger, cleanSpace),
+    ledger: nextLedger,
+    sourceRef,
+    reason: 'awarded',
+  };
+}
+
+/**
+ * Pure in-memory ledger apply function for `goal_completed` (+20 coins).
+ * Enforces work-proof eligibility, once-per-goal idempotency, and max 3/space/UTC day.
+ */
+export function applyGoalCompletedReward(
+  ledger: readonly SharedCoinLedgerEntry[],
+  {
+    spaceId,
+    userId,
+    goalId,
+    eligible,
+    amount = GOAL_COMPLETED_COIN_REWARD,
+    dailyCap = GOAL_COMPLETED_DAILY_CAP,
+    createdAt = new Date().toISOString(),
+  }: {
+    spaceId: string;
+    userId: string;
+    goalId: string;
+    eligible: boolean;
+    amount?: number;
+    dailyCap?: number;
+    createdAt?: string;
+  },
+): {
+  awarded: boolean;
+  delta: number;
+  eligible: boolean;
+  balance: number;
+  ledger: readonly SharedCoinLedgerEntry[];
+  sourceRef: string;
+  reason: 'awarded' | 'ineligible' | 'already_claimed';
+} {
+  const cleanSpace = spaceId.trim();
+  const cleanUser = userId.trim();
+  if (!cleanSpace) throw new Error('spaceId is required for applyGoalCompletedReward');
+
+  const sourceRef = goalCompletedSourceRef(goalId);
+  const currentBalance = getSpaceBalance(ledger, cleanSpace);
+
+  const day = utcDayKey(createdAt);
+  let dailyGoalAwards = 0;
+  for (const entry of ledger) {
+    if (
+      entry.spaceId === cleanSpace &&
+      entry.reason === GOAL_COMPLETED_REASON &&
+      utcDayKey(entry.createdAt) === day
+    ) {
+      dailyGoalAwards += 1;
+    }
+  }
+
+  const effectiveEligible = eligible && dailyGoalAwards < dailyCap;
+  if (!effectiveEligible) {
+    return {
+      awarded: false,
+      delta: 0,
+      eligible: false,
+      balance: currentBalance,
+      ledger,
+      sourceRef,
+      reason: 'ineligible',
+    };
+  }
+
+  const exists = ledger.some(
+    (entry) => entry.spaceId === cleanSpace && entry.sourceRef === sourceRef,
+  );
+  if (exists) {
+    return {
+      awarded: false,
+      delta: 0,
+      eligible: true,
+      balance: currentBalance,
+      ledger,
+      sourceRef,
+      reason: 'already_claimed',
+    };
+  }
+
+  const nextLedger: readonly SharedCoinLedgerEntry[] = [
+    ...ledger,
+    {
+      spaceId: cleanSpace,
+      userId: cleanUser,
+      delta: amount,
+      reason: GOAL_COMPLETED_REASON,
+      sourceRef,
+      createdAt,
+    },
+  ];
+  return {
+    awarded: true,
+    delta: amount,
+    eligible: true,
+    balance: getSpaceBalance(nextLedger, cleanSpace),
+    ledger: nextLedger,
+    sourceRef,
+    reason: 'awarded',
+  };
+}
+
+/**
+ * Pure in-memory ledger apply function for `daily_tasks_clear` (+10 coins).
+ * Enforces once-per-user-per-date idempotency and criteria check.
+ */
+export function applyDailyTasksClearReward(
+  ledger: readonly SharedCoinLedgerEntry[],
+  {
+    spaceId,
+    userId,
+    localDate,
+    criteriaMet,
+    amount = DAILY_TASKS_CLEAR_COIN_REWARD,
+    createdAt = new Date().toISOString(),
+  }: {
+    spaceId: string;
+    userId: string;
+    localDate: string;
+    criteriaMet: boolean;
+    amount?: number;
+    createdAt?: string;
+  },
+): {
+  awarded: boolean;
+  delta: number;
+  balance: number;
+  ledger: readonly SharedCoinLedgerEntry[];
+  sourceRef: string;
+  reason: 'awarded' | 'criteria_not_met' | 'already_claimed';
+} {
+  const cleanSpace = spaceId.trim();
+  const cleanUser = userId.trim();
+  if (!cleanSpace) throw new Error('spaceId is required for applyDailyTasksClearReward');
+
+  const sourceRef = dailyTasksClearSourceRef(cleanUser, localDate);
+  const currentBalance = getSpaceBalance(ledger, cleanSpace);
+
+  if (!criteriaMet) {
+    return {
+      awarded: false,
+      delta: 0,
+      balance: currentBalance,
+      ledger,
+      sourceRef,
+      reason: 'criteria_not_met',
+    };
+  }
+
+  const exists = ledger.some(
+    (entry) => entry.spaceId === cleanSpace && entry.sourceRef === sourceRef,
+  );
+  if (exists) {
+    return {
+      awarded: false,
+      delta: 0,
+      balance: currentBalance,
+      ledger,
+      sourceRef,
+      reason: 'already_claimed',
+    };
+  }
+
+  const nextLedger: readonly SharedCoinLedgerEntry[] = [
+    ...ledger,
+    {
+      spaceId: cleanSpace,
+      userId: cleanUser,
+      delta: amount,
+      reason: DAILY_TASKS_CLEAR_REASON,
+      sourceRef,
+      createdAt,
+    },
+  ];
+  return {
+    awarded: true,
+    delta: amount,
+    balance: getSpaceBalance(nextLedger, cleanSpace),
+    ledger: nextLedger,
+    sourceRef,
+    reason: 'awarded',
+  };
+}
 
 /** Stable idempotency key for the reward earned by adding one goal: `goal_created:<goal_id>`. */
 export function goalCreatedSourceRef(goalId: string): string {
@@ -219,12 +545,28 @@ export interface PlanetRewardsState {
   toast: PlanetRewardToast | null;
 }
 
+export interface SyncTaskToggleRewardsInput {
+  totalDelta: number;
+  taskCoins: number;
+  goalCoins: number;
+  allClearCoins: number;
+  newBalance: number;
+  localDate: string;
+  /** Optional updated local preview ledger when running offline / preview mode. */
+  localLedger?: readonly SharedCoinLedgerEntry[];
+  /** Explicit mode override when syncing offline fallback inside a scoped session. */
+  mode?: 'local' | 'remote';
+  /** Defaults to false per Section 3.1 (task +3 uses inline micro-float; milestones use RewardToast). */
+  showTaskBannerToast?: boolean;
+}
+
 export interface PlanetRewardsActions {
   setScope: (scope: Pick<FeatureScope, 'spaceId' | 'userId'>) => void;
   hydrate: (scope: Pick<FeatureScope, 'spaceId' | 'userId'>) => Promise<void>;
   refresh: () => Promise<void>;
   awardDailyCheckin: (checkinDate: string) => Promise<DailyCheckinRewardResult>;
   awardGoalCreated: (goalId: string) => Promise<DailyCheckinRewardResult>;
+  syncTaskToggleRewards: (input: SyncTaskToggleRewardsInput) => void;
   recordConfirmedClaim: (checkinDate: string, claimed: boolean) => void;
   syncLocalGymBalance: () => void;
   dismissToast: () => void;
@@ -547,6 +889,46 @@ export const usePlanetRewardsStore = create<PlanetRewardsStore>()((set, get) => 
         if (mine === session && pendingAwards > 0) {
           pendingAwards--;
         }
+      }
+    },
+
+    syncTaskToggleRewards(input) {
+      revision++;
+      const target = scope;
+      const effectiveMode =
+        input.mode ?? (target.spaceId && target.userId ? 'remote' : 'local');
+      const toastInfo = buildTaskToggleRewardToast(
+        {
+          taskCoins: input.taskCoins,
+          goalCoins: input.goalCoins,
+          allClearCoins: input.allClearCoins,
+        },
+        { includeTaskOnly: input.showTaskBannerToast },
+      );
+
+      set((state) => ({
+        balance: input.newBalance,
+        localGymBalance: effectiveMode === 'remote' ? 0 : state.localGymBalance,
+        mode: effectiveMode,
+        status: 'ready',
+        hasBalance: true,
+        balanceError: false,
+        ...(input.localLedger ? { localLedger: input.localLedger } : {}),
+        ...(toastInfo
+          ? {
+              toast: {
+                id: ++toastSeq,
+                message: toastInfo.message,
+                amount: toastInfo.amount,
+                balance: input.newBalance,
+                date: input.localDate,
+              },
+            }
+          : {}),
+      }));
+
+      if (effectiveMode === 'remote' && input.totalDelta > 0 && target.spaceId) {
+        notifyRemoteAwardListeners(target.spaceId);
       }
     },
 

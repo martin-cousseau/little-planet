@@ -8,6 +8,7 @@
 
 import { resolvePetCoat } from '@/engine/petPalettes';
 import {
+  awardGoalCompleted,
   beginPetDeath,
   deleteRows,
   finalizePetDeath,
@@ -15,21 +16,28 @@ import {
   getPartnerCycleSummary,
   insertRows,
   isNotConfigured,
+  normalizeDailyTaskRow,
   normalizePetRow,
+  normalizeProjectGoalRow,
   RequestError,
   selectRows,
   sweepStalePetDeaths,
+  toggleDailyTask,
   updateRows,
   type BeginPetDeathResult,
+  type DailyTask,
   type Filter,
   type FinalizePetDeathResult,
+  type GoalCompletedAwardResult,
   type JournalDayStatus,
   type JournalEntry,
   type JournalOverviewRow,
   type Pet,
   type PetDeathReason,
+  type ProjectGoal,
   type SweepStalePetDeathsResult,
   type Tables,
+  type ToggleDailyTaskResult,
   type WorldPlacement,
 } from './client';
 
@@ -50,6 +58,7 @@ type FeatureTable =
   | 'pets'
   | 'daily_checkins'
   | 'project_goals'
+  | 'daily_tasks'
   | 'trips'
   | 'journal_entries'
   | 'cycle_logs';
@@ -306,11 +315,89 @@ export const goalsApi = defineFeature('project_goals', {
   owned: ({ spaceId }) => [{ column: 'space_id', op: 'eq', value: spaceId }],
   order: [{ column: 'created_at', ascending: false }],
   insertable: [
-    'id', 'title', 'category', 'status', 'progress_pct', 'target_date', 'shared_with_partner',
+    'id',
+    'title',
+    'category',
+    'status',
+    'progress_pct',
+    'target_date',
+    'shared_with_partner',
+    'emoji',
+    'color_token',
   ],
-  updatable: ['title', 'category', 'status', 'progress_pct', 'target_date', 'shared_with_partner'],
+  updatable: [
+    'title',
+    'category',
+    'status',
+    'progress_pct',
+    'target_date',
+    'shared_with_partner',
+    'emoji',
+    'color_token',
+  ],
   stamp: ({ spaceId, userId }) => ({ space_id: spaceId, user_id: userId }),
 });
+
+const dailyTasksTable = defineFeature('daily_tasks', {
+  owned: ({ spaceId }) => [{ column: 'space_id', op: 'eq', value: spaceId }],
+  order: [
+    { column: 'sort_order', ascending: true },
+    { column: 'created_at', ascending: true },
+  ],
+  insertable: [
+    'id',
+    'goal_id',
+    'title',
+    'emoji',
+    'color_token',
+    'scheduled_date',
+    'is_completed',
+    'shared_with_partner',
+    'sort_order',
+  ],
+  updatable: [
+    'goal_id',
+    'title',
+    'emoji',
+    'color_token',
+    'scheduled_date',
+    'is_completed',
+    'shared_with_partner',
+    'sort_order',
+  ],
+  stamp: ({ spaceId, userId }) => ({ space_id: spaceId, user_id: userId }),
+});
+
+export const tasksApi = {
+  ...dailyTasksTable,
+  list: async (scope: FeatureScope): Promise<DailyTask[]> => {
+    const rows = await dailyTasksTable.list(scope);
+    return rows.map((row) => normalizeDailyTaskRow(row as unknown as Record<string, unknown>));
+  },
+  insert: async (scope: FeatureScope, row: DailyTask): Promise<DailyTask> => {
+    const created = await dailyTasksTable.insert(scope, row);
+    return normalizeDailyTaskRow(created as unknown as Record<string, unknown>);
+  },
+  /** Lists normalized goals for the Goals & Daily Tasks v2 store. */
+  listGoals: async (scope: FeatureScope): Promise<ProjectGoal[]> => {
+    const rows = await goalsApi.list(scope);
+    return rows.map((row) => normalizeProjectGoalRow(row as unknown as Record<string, unknown>));
+  },
+  /** Server-authoritative atomic toggle + goal progress + coin rewards. Returns null offline. */
+  toggle: (
+    scope: FeatureScope,
+    taskId: string,
+    completed: boolean,
+    localDate?: string,
+  ): Promise<ToggleDailyTaskResult | null> =>
+    whenLive(scope, null, () => toggleDailyTask(taskId, completed, localDate)),
+  /** Claims manual-mode goal completion reward when eligible. Returns null offline. */
+  awardGoalCompleted: (
+    scope: FeatureScope,
+    goalId: string,
+  ): Promise<GoalCompletedAwardResult | null> =>
+    whenLive(scope, null, () => awardGoalCompleted(goalId)),
+};
 
 export const tripsApi = defineFeature('trips', {
   owned: ({ spaceId }) => [{ column: 'space_id', op: 'eq', value: spaceId }],

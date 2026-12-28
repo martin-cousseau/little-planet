@@ -12,6 +12,7 @@ import { GymTrackerModal } from './gym';
 import { useLifeStore } from './life/lifeStore';
 import { LifeModulesDrawer } from './life/LifeModulesDrawer';
 import { useMoodStore } from './mood/moodStore';
+import { useTasksStore } from '@/stores/useTasksStore';
 import { PetsDrawer } from './pets/PetsDrawer';
 import { usePetStore } from './pets/petStore';
 import { usePlanetRewardsStore } from './rewards/checkinRewards';
@@ -46,6 +47,7 @@ function useFeatureData(grid: WalkGrid) {
     void usePetStore.getState().hydrate(scope, { sweepStale: true });
     void useLifeStore.getState().hydrate(scope);
     void useMoodStore.getState().hydrate({ spaceId, userId });
+    void useTasksStore.getState().hydrate({ spaceId, userId });
     usePetStore.getState().registerPetInteractionHook((petId, eventId) => {
       void useMoodStore.getState().recordPet(petId, eventId);
     });
@@ -57,6 +59,7 @@ function useFeatureData(grid: WalkGrid) {
       void usePetStore.getState().sweepStaleAndRefresh();
       void useLifeStore.getState().refresh();
       void useMoodStore.getState().refresh();
+      void useTasksStore.getState().refresh();
     }
     function onOnline() {
       if (spaceId && userId) {
@@ -88,6 +91,7 @@ function useFeatureData(grid: WalkGrid) {
     usePetStore.getState().reset();
     useLifeStore.getState().reset();
     useMoodStore.getState().reset();
+    useTasksStore.getState().reset();
     useFeatureUi.getState().close();
   }, []);
 }

@@ -177,6 +177,15 @@ export type GymSession = Timestamps & {
   duration_min: number | null;
   notes: string | null;
 };
+export type ColorToken =
+  | 'amber'
+  | 'sage'
+  | 'sky'
+  | 'rose'
+  | 'lavender'
+  | 'terracotta'
+  | 'slate';
+
 export type GoalStatus = 'active' | 'paused' | 'done';
 export type ProjectGoal = Timestamps & {
   id: string;
@@ -188,6 +197,25 @@ export type ProjectGoal = Timestamps & {
   progress_pct: number;
   target_date: string | null;
   shared_with_partner: boolean;
+  emoji?: string;
+  color_token?: ColorToken;
+  completed_at?: string | null;
+  completed_by?: string | null;
+};
+export type DailyTask = Timestamps & {
+  id: string;
+  space_id: string;
+  user_id: string;
+  goal_id: string | null;
+  title: string;
+  emoji: string | null;
+  color_token: ColorToken | null;
+  scheduled_date: string | null;
+  is_completed: boolean;
+  completed_at: string | null;
+  completed_by: string | null;
+  shared_with_partner: boolean;
+  sort_order: number;
 };
 export type TripStatus = 'idea' | 'planned' | 'booked' | 'done';
 export type ChecklistItem = { id: string; text: string; done: boolean };
@@ -249,6 +277,7 @@ export type Tables = {
   daily_checkins: DailyCheckin;
   gym_sessions: GymSession;
   project_goals: ProjectGoal;
+  daily_tasks: DailyTask;
   trips: Trip;
   journal_entries: JournalEntry;
   cycle_logs: CycleLog;
@@ -257,6 +286,7 @@ export type Tables = {
 type LifeTable =
   | 'daily_checkins'
   | 'project_goals'
+  | 'daily_tasks'
   | 'trips'
   | 'journal_entries'
   | 'cycle_logs';
@@ -744,6 +774,237 @@ export async function getSpaceCoinBalance(spaceId: string): Promise<number> {
   if (typeof result === 'number') return result;
   const row = Array.isArray(result) ? result[0] : result;
   return typeof row?.balance === 'number' ? row.balance : 0;
+}
+
+// --- Goals & Daily Tasks v2 (LIT-114) ---------------------------------------
+
+export type TaskCompletedAwardResult = {
+  awarded: boolean;
+  delta: number;
+  cap_reached: boolean;
+  new_balance: number;
+  reason: string;
+};
+
+export type GoalCompletedAwardResult = {
+  awarded: boolean;
+  delta: number;
+  eligible: boolean;
+  new_balance: number;
+  reason: string;
+};
+
+export type DailyTasksClearAwardResult = {
+  awarded: boolean;
+  delta: number;
+  new_balance: number;
+  reason: string;
+};
+
+export type ToggleDailyTaskResult = {
+  task: {
+    id: string;
+    is_completed: boolean;
+    completed_at: string | null;
+    completed_by: string | null;
+    updated_at: string;
+  };
+  goal: {
+    id: string;
+    progress_pct: number;
+    status: GoalStatus;
+    completed_at: string | null;
+    completed_by: string | null;
+    just_completed: boolean;
+  } | null;
+  rewards: {
+    total_delta: number;
+    task_coins: number;
+    goal_coins: number;
+    all_clear_coins: number;
+    cap_reached: boolean;
+    new_balance: number;
+  };
+};
+
+const VALID_COLOR_TOKENS: readonly ColorToken[] = [
+  'amber',
+  'sage',
+  'sky',
+  'rose',
+  'lavender',
+  'terracotta',
+  'slate',
+];
+
+const VALID_GOAL_STATUSES: readonly GoalStatus[] = ['active', 'paused', 'done'];
+
+function normalizeColorToken(value: unknown): ColorToken | null {
+  if (typeof value === 'string' && (VALID_COLOR_TOKENS as readonly string[]).includes(value)) {
+    return value as ColorToken;
+  }
+  return null;
+}
+
+function normalizeGoalStatus(value: unknown): GoalStatus {
+  if (typeof value === 'string' && (VALID_GOAL_STATUSES as readonly string[]).includes(value)) {
+    return value as GoalStatus;
+  }
+  return 'active';
+}
+
+/** Normalizes a `daily_tasks` row from PostgREST or Supabase Realtime. */
+export function normalizeDailyTaskRow(raw: Record<string, unknown>): DailyTask {
+  const nowIso = new Date().toISOString();
+  return {
+    id: String(raw.id ?? ''),
+    space_id: String(raw.space_id ?? ''),
+    user_id: String(raw.user_id ?? ''),
+    goal_id: toNullableString(raw.goal_id),
+    title: typeof raw.title === 'string' ? raw.title : '',
+    emoji: toNullableString(raw.emoji),
+    color_token: normalizeColorToken(raw.color_token),
+    scheduled_date: toNullableString(raw.scheduled_date),
+    is_completed: Boolean(raw.is_completed),
+    completed_at: toNullableString(raw.completed_at),
+    completed_by: toNullableString(raw.completed_by),
+    shared_with_partner: Boolean(raw.shared_with_partner),
+    sort_order: Math.round(toFiniteNumber(raw.sort_order, 0)),
+    created_at: toNullableString(raw.created_at) ?? nowIso,
+    updated_at: toNullableString(raw.updated_at) ?? nowIso,
+  };
+}
+
+/** Normalizes a `project_goals` row from PostgREST or Supabase Realtime. */
+export function normalizeProjectGoalRow(raw: Record<string, unknown>): ProjectGoal {
+  const nowIso = new Date().toISOString();
+  const rawProgress = toFiniteNumber(raw.progress_pct, 0);
+  return {
+    id: String(raw.id ?? ''),
+    space_id: String(raw.space_id ?? ''),
+    user_id: String(raw.user_id ?? ''),
+    title: typeof raw.title === 'string' ? raw.title : '',
+    category: typeof raw.category === 'string' && raw.category.length > 0 ? raw.category : 'general',
+    status: normalizeGoalStatus(raw.status),
+    progress_pct: Math.min(100, Math.max(0, Math.round(rawProgress))),
+    target_date: toNullableString(raw.target_date),
+    shared_with_partner: raw.shared_with_partner === undefined ? true : Boolean(raw.shared_with_partner),
+    emoji: toNullableString(raw.emoji) ?? '🎯',
+    color_token: normalizeColorToken(raw.color_token) ?? 'amber',
+    completed_at: toNullableString(raw.completed_at),
+    completed_by: toNullableString(raw.completed_by),
+    created_at: toNullableString(raw.created_at) ?? nowIso,
+    updated_at: toNullableString(raw.updated_at) ?? nowIso,
+  };
+}
+
+/**
+ * Atomically toggles a daily task's completion state on Postgres, recomputes any
+ * linked goal's progress, and evaluates idempotent Sunlit Coin rewards in one roundtrip.
+ */
+export async function toggleDailyTask(
+  taskId: string,
+  completed: boolean,
+  localDate?: string,
+): Promise<ToggleDailyTaskResult> {
+  const result = await call<Record<string, unknown>>('rpc', {
+    name: 'toggle_daily_task',
+    args: {
+      p_task_id: taskId,
+      p_completed: completed,
+      ...(localDate ? { p_local_date: localDate } : {}),
+    },
+  });
+  const taskRaw =
+    result && typeof result.task === 'object' && result.task !== null
+      ? (result.task as Record<string, unknown>)
+      : {};
+  const goalRaw =
+    result && typeof result.goal === 'object' && result.goal !== null
+      ? (result.goal as Record<string, unknown>)
+      : null;
+  const rewardsRaw =
+    result && typeof result.rewards === 'object' && result.rewards !== null
+      ? (result.rewards as Record<string, unknown>)
+      : {};
+
+  return {
+    task: {
+      id: String(taskRaw.id ?? taskId),
+      is_completed: Boolean(taskRaw.is_completed ?? completed),
+      completed_at: toNullableString(taskRaw.completed_at),
+      completed_by: toNullableString(taskRaw.completed_by),
+      updated_at: toNullableString(taskRaw.updated_at) ?? new Date().toISOString(),
+    },
+    goal: goalRaw
+      ? {
+          id: String(goalRaw.id ?? ''),
+          progress_pct: Math.min(100, Math.max(0, Math.round(toFiniteNumber(goalRaw.progress_pct, 0)))),
+          status: normalizeGoalStatus(goalRaw.status),
+          completed_at: toNullableString(goalRaw.completed_at),
+          completed_by: toNullableString(goalRaw.completed_by),
+          just_completed: Boolean(goalRaw.just_completed),
+        }
+      : null,
+    rewards: {
+      total_delta: Math.round(toFiniteNumber(rewardsRaw.total_delta, 0)),
+      task_coins: Math.round(toFiniteNumber(rewardsRaw.task_coins, 0)),
+      goal_coins: Math.round(toFiniteNumber(rewardsRaw.goal_coins, 0)),
+      all_clear_coins: Math.round(toFiniteNumber(rewardsRaw.all_clear_coins, 0)),
+      cap_reached: Boolean(rewardsRaw.cap_reached),
+      new_balance: Math.round(toFiniteNumber(rewardsRaw.new_balance, 0)),
+    },
+  };
+}
+
+/** Claims the +3 Sunlit Coin task completion reward once per task (max 10/user/UTC day). */
+export async function awardTaskCompleted(taskId: string): Promise<TaskCompletedAwardResult> {
+  const raw = await call<Record<string, unknown>>('rpc', {
+    name: 'award_task_completed',
+    args: { p_task_id: taskId },
+  });
+  return {
+    awarded: Boolean(raw?.awarded),
+    delta: Math.round(toFiniteNumber(raw?.delta, 0)),
+    cap_reached: Boolean(raw?.cap_reached),
+    new_balance: Math.round(toFiniteNumber(raw?.new_balance, 0)),
+    reason: typeof raw?.reason === 'string' ? raw.reason : 'unknown',
+  };
+}
+
+/** Claims the +20 Sunlit Coin goal completion reward once per eligible goal (max 3/space/UTC day). */
+export async function awardGoalCompleted(goalId: string): Promise<GoalCompletedAwardResult> {
+  const raw = await call<Record<string, unknown>>('rpc', {
+    name: 'award_goal_completed',
+    args: { p_goal_id: goalId },
+  });
+  return {
+    awarded: Boolean(raw?.awarded),
+    delta: Math.round(toFiniteNumber(raw?.delta, 0)),
+    eligible: Boolean(raw?.eligible),
+    new_balance: Math.round(toFiniteNumber(raw?.new_balance, 0)),
+    reason: typeof raw?.reason === 'string' ? raw.reason : 'unknown',
+  };
+}
+
+/** Claims the +10 Sunlit Coin daily all-clear bonus once per user and calendar date. */
+export async function awardDailyTasksClear(
+  spaceId: string,
+  localDate?: string,
+): Promise<DailyTasksClearAwardResult> {
+  const raw = await call<Record<string, unknown>>('rpc', {
+    name: 'award_daily_tasks_clear',
+    args: {
+      p_space_id: spaceId,
+      ...(localDate ? { p_local_date: localDate } : {}),
+    },
+  });
+  return {
+    awarded: Boolean(raw?.awarded),
+    delta: Math.round(toFiniteNumber(raw?.delta, 0)),
+    new_balance: Math.round(toFiniteNumber(raw?.new_balance, 0)),
+    reason: typeof raw?.reason === 'string' ? raw.reason : 'unknown',
+  };
 }
 
 export type DailyCheckinRewardStatusResult = {

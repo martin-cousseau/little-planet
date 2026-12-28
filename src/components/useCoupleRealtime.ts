@@ -10,6 +10,8 @@ import {
   requestScopedBalanceRefresh,
   RewardsRealtimeChannel,
 } from '@/features/rewards/rewardsSync';
+import { TasksRealtimeChannel } from '@/features/tasks/tasksRealtime';
+import { useTasksStore } from '@/stores/useTasksStore';
 import { audioEngine } from '@/lib/audio';
 import { loadPartner } from '@/lib/coupleSession';
 import { createLastSeenSync, type LastSeenSyncController } from '@/lib/lastSeenSync';
@@ -70,6 +72,7 @@ export function useCoupleRealtime(
     let petChannel: PetRealtimeChannel | null = null;
     let rewardsChannel: RewardsRealtimeChannel | null = null;
     let moodChannel: EphemeralMoodRealtimeChannel | null = null;
+    let tasksChannel: TasksRealtimeChannel | null = null;
 
     const lastSeen = createLastSeenSync({
       spaceId,
@@ -265,6 +268,23 @@ export function useCoupleRealtime(
             });
             moodChannel.connect();
             useMoodStore.getState().attachRealtime(moodChannel);
+
+            tasksChannel?.disconnect();
+            tasksChannel = new TasksRealtimeChannel({
+              client,
+              spaceId,
+              userId,
+              onTaskEvent: (eventType, row) => {
+                useTasksStore.getState().applyTaskRealtimeEvent(eventType, row, userId);
+              },
+              onGoalEvent: (eventType, row) => {
+                useTasksStore.getState().applyGoalRealtimeEvent(eventType, row, userId);
+              },
+              onSubscribed: () => {
+                if (active) void useTasksStore.getState().refresh();
+              },
+            });
+            tasksChannel.connect();
           }
         }
         const wait = token.expiresAt * 1000 - Date.now() - RENEW_BEFORE_EXPIRY_MS;
@@ -303,6 +323,8 @@ export function useCoupleRealtime(
       useMoodStore.getState().attachRealtime(null);
       moodChannel?.disconnect();
       moodChannel = null;
+      tasksChannel?.disconnect();
+      tasksChannel = null;
       next.disconnect();
       partnerMotion.reset();
       store().clearBubbles();

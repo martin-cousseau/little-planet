@@ -1,11 +1,11 @@
 import type {
-  ChecklistItem, CycleLog, DailyCheckin, FlowLevel, GoalStatus, GymSession,
+  ChecklistItem, ColorToken, CycleLog, DailyCheckin, DailyTask, FlowLevel, GoalStatus, GymSession,
   JournalDayStatus, JournalEntry, JournalOverviewRow, ProjectGoal, Trip, TripStatus,
 } from '@/lib/supabase/client';
 import type { JournalHistoryOptions, JournalOverview } from '@/lib/supabase/features';
 
 export type {
-  ChecklistItem, CycleLog, DailyCheckin, FlowLevel, GoalStatus, GymSession,
+  ChecklistItem, ColorToken, CycleLog, DailyCheckin, DailyTask, FlowLevel, GoalStatus, GymSession,
   JournalDayStatus, JournalEntry, JournalHistoryOptions, JournalOverview, JournalOverviewRow,
   ProjectGoal, Trip, TripStatus,
 };

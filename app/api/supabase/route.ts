@@ -35,6 +35,7 @@ const TABLES = {
   daily_checkins: ['select', 'insert', 'update', 'delete'],
   gym_sessions: ['select'],
   project_goals: ['select', 'insert', 'update', 'delete'],
+  daily_tasks: ['select', 'insert', 'update', 'delete'],
   trips: ['select', 'insert', 'update', 'delete'],
   journal_entries: ['select', 'insert', 'update', 'delete'],
   cycle_logs: ['select', 'insert', 'update', 'delete'],
@@ -117,6 +118,14 @@ const rest = z
     { message: 'Invalid wardrobe values', path: ['values'] },
   );
 
+function isValidCalendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+const calendarDate = z.string().refine(isValidCalendarDate, 'Invalid calendar date');
+
 const rpc = z.discriminatedUnion('name', [
   z.strictObject({
     action: z.literal('rpc'),
@@ -151,6 +160,37 @@ const rpc = z.discriminatedUnion('name', [
     name: z.literal('award_goal_created'),
     args: z.strictObject({
       p_space_id: z.uuid(),
+      p_goal_id: z.uuid(),
+    }),
+  }),
+  z.strictObject({
+    action: z.literal('rpc'),
+    name: z.literal('toggle_daily_task'),
+    args: z.strictObject({
+      p_task_id: z.uuid(),
+      p_completed: z.boolean(),
+      p_local_date: calendarDate.optional(),
+    }),
+  }),
+  z.strictObject({
+    action: z.literal('rpc'),
+    name: z.literal('award_task_completed'),
+    args: z.strictObject({
+      p_task_id: z.uuid(),
+    }),
+  }),
+  z.strictObject({
+    action: z.literal('rpc'),
+    name: z.literal('award_daily_tasks_clear'),
+    args: z.strictObject({
+      p_space_id: z.uuid(),
+      p_local_date: calendarDate.optional(),
+    }),
+  }),
+  z.strictObject({
+    action: z.literal('rpc'),
+    name: z.literal('award_goal_completed'),
+    args: z.strictObject({
       p_goal_id: z.uuid(),
     }),
   }),
@@ -251,16 +291,10 @@ const setPartnerNickname = z.strictObject({
     .transform((value) => value || null),
 });
 
-function isValidCalendarDate(value: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const parsed = new Date(`${value}T00:00:00Z`);
-  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
-}
-
 const dailyCheckinRewardStatus = z.strictObject({
   action: z.literal('daily_checkin_reward_status'),
   spaceId: z.uuid(),
-  checkinDate: z.string().refine(isValidCalendarDate, 'Invalid calendar date'),
+  checkinDate: calendarDate,
 });
 
 const email = z.email().max(254);
