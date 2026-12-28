@@ -1,5 +1,6 @@
 'use client';
 
+import Image from 'next/image';
 import { useEffect, useRef, useState, type Ref } from 'react';
 import {
   selectDisplayedPlanetBalance,
@@ -10,11 +11,11 @@ import { useAnimatedBalance } from './useAnimatedBalance';
 
 const CELEBRATION_MS = 460;
 const DEFAULT_COMPACT_THRESHOLD = 100_000;
-const NARROW_COMPACT_THRESHOLD = 10_000;
-const NARROW_PILL_MAX_PX = 94;
+const MAX_DIGIT_SLOTS = 7;
+const COIN_IMAGE_SRC = '/assets/ui/sunlit-coin-3d.png';
 
 /**
- * Formats coin balances for the compact top-left HUD pill without wrapping or width jitter.
+ * Formats coin balances for the compact top-left HUD trigger without wrapping or width jitter.
  * The full unabridged balance is always preserved in `aria-label`, `title`, and the popover.
  */
 export function formatCoinPillValue(
@@ -32,7 +33,16 @@ export function formatCoinPillValue(
     return `${Number(thousands.toFixed(1))}K`;
   }
   const millions = rounded / 1_000_000;
-  return `${Number(millions.toFixed(2))}M`;
+  if (Math.abs(Math.round(millions * 10) / 10) < 1_000) {
+    const decimals = Math.abs(millions) < 100 ? 2 : 1;
+    return `${Number(millions.toFixed(decimals))}M`;
+  }
+  const billions = rounded / 1_000_000_000;
+  if (Math.abs(Math.round(billions * 10) / 10) < 1_000) {
+    const decimals = Math.abs(billions) < 100 ? 2 : 1;
+    return `${Number(billions.toFixed(decimals))}B`;
+  }
+  return rounded < 0 ? '-999B+' : '999B+';
 }
 
 export interface CoinHudPillProps {
@@ -43,7 +53,7 @@ export interface CoinHudPillProps {
 }
 
 /**
- * Permanent top-left Sunlit Coin HUD pill.
+ * Permanent top-left Sunlit Coin HUD trigger.
  * Subscribes only to primitive rewards store fields so world movement frames never re-render it.
  */
 export function CoinHudPill({ expanded, controlsId, onToggle, ref }: CoinHudPillProps) {
@@ -76,37 +86,10 @@ export function CoinHudPill({ expanded, controlsId, onToggle, ref }: CoinHudPill
 
   const [celebrating, setCelebrating] = useState(false);
   const [gleamKey, setGleamKey] = useState(0);
-  const [narrow, setNarrow] = useState(false);
+  const [imageFailed, setImageFailed] = useState(false);
 
-  const buttonRef = useRef<HTMLButtonElement | null>(null);
   const lastScopeRef = useRef(scopeKey);
   const lastToastIdRef = useRef<number | null>(toastId);
-
-  // Merge local ref with forwarded ref.
-  const setButtonNode = (node: HTMLButtonElement | null) => {
-    buttonRef.current = node;
-    if (typeof ref === 'function') {
-      ref(node);
-    } else if (ref) {
-      ref.current = node;
-    }
-  };
-
-  // Detect narrow 88px pill variant so very large balances stay crisp inside the pill.
-  useEffect(() => {
-    const node = buttonRef.current;
-    if (!node || typeof ResizeObserver === 'undefined') return;
-    const update = (width: number) => {
-      if (width > 0) setNarrow(width <= NARROW_PILL_MAX_PX);
-    };
-    update(node.getBoundingClientRect().width);
-    const observer = new ResizeObserver((entries) => {
-      const width = entries[0]?.contentRect.width;
-      if (typeof width === 'number') update(width);
-    });
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
 
   // Trigger a short bump + gleam sweep only when a fresh personal coin award lands.
   useEffect(() => {
@@ -134,14 +117,19 @@ export function CoinHudPill({ expanded, controlsId, onToggle, ref }: CoinHudPill
   const visibleValue =
     isLoadingInitial || isUnavailable
       ? '—'
-      : formatCoinPillValue(
-          displayedValue,
-          narrow ? NARROW_COMPACT_THRESHOLD : DEFAULT_COMPACT_THRESHOLD,
-        );
+      : formatCoinPillValue(displayedValue);
+  const targetValue =
+    isLoadingInitial || isUnavailable
+      ? '—'
+      : formatCoinPillValue(displayedTotal);
+  const digitSlots = Math.min(
+    MAX_DIGIT_SLOTS,
+    Math.max(2, visibleValue.length, targetValue.length),
+  );
 
   return (
     <button
-      ref={setButtonNode}
+      ref={ref}
       type="button"
       data-testid="coin-hud-pill"
       data-celebrating={celebrating ? 'true' : undefined}
@@ -151,17 +139,41 @@ export function CoinHudPill({ expanded, controlsId, onToggle, ref }: CoinHudPill
       aria-haspopup="dialog"
       aria-controls={expanded ? controlsId : undefined}
       onClick={onToggle}
-      className="lp-glass-pill lp-coin-pill pointer-events-auto"
+      className="lp-coin-pill pointer-events-auto min-h-[40px] bg-transparent border-0 shadow-none backdrop-blur-none"
     >
       <span
+        aria-hidden="true"
         className="lp-coin-emblem"
         data-celebrating={celebrating ? 'true' : undefined}
+        data-fallback={imageFailed ? 'true' : undefined}
       >
-        <SunlitCoinIcon size={24} />
-        {celebrating && <span key={gleamKey} aria-hidden="true" className="lp-coin-gleam" />}
+        {imageFailed ? (
+          <SunlitCoinIcon size={32} />
+        ) : (
+          <Image
+            src={COIN_IMAGE_SRC}
+            alt=""
+            width={128}
+            height={128}
+            unoptimized
+            loading="eager"
+            draggable={false}
+            className="block h-full w-full object-contain"
+            onError={() => setImageFailed(true)}
+          />
+        )}
+        {celebrating && (
+          <span aria-hidden="true" className="lp-coin-gleam-mask">
+            <span key={gleamKey} aria-hidden="true" className="lp-coin-gleam" />
+          </span>
+        )}
       </span>
 
-      <span aria-hidden="true" className="lp-tabular lp-coin-value font-mono">
+      <span
+        aria-hidden="true"
+        className="lp-tabular lp-coin-value font-mono"
+        style={{ inlineSize: `calc(${digitSlots}ch + 4px)` }}
+      >
         {visibleValue}
       </span>
     </button>

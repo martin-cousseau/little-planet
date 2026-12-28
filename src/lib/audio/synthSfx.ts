@@ -366,6 +366,57 @@ const chatReceive: SynthRecipe = (v, at) => {
   }
 };
 
+/** A single soft brass coin strike for opening Planet rewards. */
+const coinCling: SynthRecipe = (v, at) => {
+  const warm = v.filter('lowpass', 6200, 0.7);
+  warm.connect(v.output);
+
+  // A tiny shared pitch variation keeps the metallic character stable.
+  const pitch = v.jitter(0.002);
+
+  v.noiseBurst({
+    kind: 'white',
+    at,
+    filter: 'highpass',
+    freq: 4800,
+    q: 0.7,
+    peak: 0.018,
+    attack: 0.001,
+    decay: 0.005,
+    to: warm,
+  });
+
+  v.tone({
+    type: 'sine',
+    at,
+    freq: 2637 * pitch,
+    peak: 0.070,
+    attack: 0.002,
+    decay: 0.220,
+    to: warm,
+  });
+
+  v.tone({
+    type: 'sine',
+    at,
+    freq: 3951 * pitch,
+    peak: 0.022,
+    attack: 0.0015,
+    decay: 0.180,
+    to: warm,
+  });
+
+  v.tone({
+    type: 'sine',
+    at,
+    freq: 5291 * pitch,
+    peak: 0.007,
+    attack: 0.001,
+    decay: 0.085,
+    to: warm,
+  });
+};
+
 const coinCascade: SynthRecipe = (v, at, options) => {
   const count = coinClinkCount(options.coins);
   for (let index = 0; index < count; index += 1) {
@@ -583,6 +634,7 @@ export const SOUND_DEFINITIONS: Record<SoundId, SoundDefinition> = {
   'ui.drawerClose': { bus: 'ui', priority: 1, render: drawerWhisper(950, 340, 0.07) },
   'ui.chatSend': { bus: 'ui', priority: 2, render: chatSend },
   'ui.chatReceive': { bus: 'ui', priority: 2, render: chatReceive },
+  'reward.coinCling': { bus: 'sfx', priority: 1, render: coinCling },
   'reward.coinCascade': { bus: 'sfx', priority: 2, render: coinCascade },
   'reward.giftSparkle': { bus: 'sfx', priority: 2, render: giftSparkle },
   'gym.restTick': { bus: 'sfx', priority: 2, render: restTick },

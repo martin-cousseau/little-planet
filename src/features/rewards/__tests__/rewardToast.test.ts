@@ -78,9 +78,11 @@ describe('RewardToast and LiveWorldNotices', () => {
     try {
       await click(button('Check in'));
       expect(document.querySelector('[data-testid="reward-toast"]')).not.toBeNull();
-      expect(
-        document.querySelector('[data-testid="coin-hud-pill"]')?.getAttribute('data-celebrating'),
-      ).toBe('true');
+      const pill = document.querySelector('[data-testid="coin-hud-pill"]');
+      expect(pill?.getAttribute('data-celebrating')).toBe('true');
+      expect(pill?.classList.contains('lp-glass-pill')).toBe(false);
+      expect(pill?.querySelector('.lp-coin-gleam-mask')).not.toBeNull();
+      expect(pill?.querySelector('.lp-coin-gleam')).not.toBeNull();
 
       // Closing the Life drawer unmounts CheckInPanel; the world-level toast stays alive.
       await panel.unmount();
@@ -89,9 +91,17 @@ describe('RewardToast and LiveWorldNotices', () => {
         DAILY_CHECKIN_TOAST_MESSAGE,
       );
 
+      // The 460ms coin celebration clears while the 4,500ms reward toast remains visible.
+      await act(async () => {
+        vi.advanceTimersByTime(500);
+      });
+      expect(pill?.getAttribute('data-celebrating')).toBeNull();
+      expect(pill?.querySelector('.lp-coin-gleam')).toBeNull();
+      expect(document.querySelector('[data-testid="reward-toast"]')).not.toBeNull();
+
       // Still visible just before expiry; disappears cleanly at 4,500ms.
       await act(async () => {
-        vi.advanceTimersByTime(REWARD_TOAST_DURATION_MS - 100);
+        vi.advanceTimersByTime(REWARD_TOAST_DURATION_MS - 600);
       });
       expect(document.querySelector('[data-testid="reward-toast"]')).not.toBeNull();
 

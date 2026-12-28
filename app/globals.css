@@ -194,31 +194,37 @@ body {
 
   /* Responsive three-column top HUD header: [Coin] [Hub + Partner] [Wardrobe] */
   .lp-hud-scope {
-    container-type: inline-size;
+    container: hud / inline-size;
     width: 100%;
   }
 
   .lp-hud-row {
-    --lp-coin-width: 88px;
     --lp-hud-gap: 8px;
-    --lp-partner-min: 96px;
-    --lp-coin-icon-size: 20px;
+    --lp-coin-icon-size: 28px;
     --lp-coin-font-size: 12px;
+
     display: grid;
-    grid-template-columns: var(--lp-coin-width) minmax(0, 1fr) 40px;
+    grid-template-columns: max-content minmax(0, 1fr) 40px;
     align-items: center;
     column-gap: var(--lp-hud-gap);
     width: 100%;
   }
 
   .lp-hud-identity {
+    container: identity / inline-size;
+    justify-self: stretch;
     min-width: 0;
     max-width: 100%;
-    justify-self: start;
+  }
+
+  .lp-hud-hub {
+    max-inline-size: 40px;
   }
 
   .lp-hud-hub-full,
-  .lp-hud-hub-short {
+  .lp-hud-hub-short,
+  .lp-hud-hub-chevron,
+  .lp-hud-partner-cue {
     display: none;
   }
 
@@ -226,21 +232,28 @@ body {
     display: inline-flex;
   }
 
-  .lp-hud-partner-slot {
-    min-width: var(--lp-partner-min);
+  @container hud (min-width: 344px) {
+    .lp-hud-row {
+      --lp-coin-icon-size: 30px;
+      --lp-coin-font-size: 13px;
+    }
   }
 
-  @container (min-width: 344px) {
+  @container hud (min-width: 600px) {
     .lp-hud-row {
-      --lp-coin-width: 104px;
       --lp-hud-gap: 12px;
-      --lp-partner-min: 104px;
-      --lp-coin-icon-size: 24px;
-      --lp-coin-font-size: 13px;
+      --lp-coin-icon-size: 32px;
+      --lp-coin-font-size: 14px;
+    }
+  }
+
+  @container identity (min-width: 210px) {
+    .lp-hud-hub {
+      max-inline-size: 76px;
     }
 
     .lp-hud-hub-short {
-      display: inline;
+      display: block;
     }
 
     .lp-hud-hub-icon {
@@ -248,21 +261,24 @@ body {
     }
   }
 
-  @container (min-width: 600px) {
-    .lp-hud-row {
-      --lp-coin-width: 144px;
-      --lp-hud-gap: 12px;
-      --lp-partner-min: 104px;
-      --lp-coin-icon-size: 26px;
-      --lp-coin-font-size: 14px;
-    }
-
-    .lp-hud-hub-full {
-      display: inline;
+  @container identity (min-width: 400px) {
+    .lp-hud-hub {
+      max-inline-size: 184px;
     }
 
     .lp-hud-hub-short {
       display: none;
+    }
+
+    .lp-hud-hub-full,
+    .lp-hud-hub-chevron {
+      display: block;
+    }
+  }
+
+  @container identity (min-width: 520px) {
+    .lp-hud-partner-cue {
+      display: block;
     }
   }
 
@@ -270,26 +286,21 @@ body {
     position: relative;
     display: inline-flex;
     align-items: center;
-    justify-content: center;
-    gap: 6px;
-    width: 100%;
+    justify-content: flex-start;
+    gap: 4px;
+    width: max-content;
+    min-width: 40px;
+    max-width: 104px;
     height: var(--lp-hud-height);
-    min-width: 0;
-    padding: 0 10px;
-    border-radius: 9999px;
-    border-color: rgb(255 218 115 / 26%);
+    padding: 0;
+    border: 0;
+    border-radius: 12px;
+    background: transparent;
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
     color: var(--lp-cream);
     touch-action: manipulation;
-  }
-
-  .lp-coin-pill:hover {
-    background-color: var(--lp-glass-bg-hover);
-    border-color: rgb(255 218 115 / 42%);
-  }
-
-  .lp-coin-pill[aria-expanded='true'] {
-    background-color: var(--lp-glass-bg-dense);
-    border-color: rgb(255 218 115 / 50%);
   }
 
   .lp-coin-pill::after {
@@ -301,24 +312,40 @@ body {
 
   .lp-coin-emblem {
     position: relative;
-    flex: none;
     display: inline-flex;
+    flex: none;
     align-items: center;
     justify-content: center;
-    width: var(--lp-coin-icon-size, 24px);
-    height: var(--lp-coin-icon-size, 24px);
-    border-radius: 9999px;
-    overflow: hidden;
+    width: var(--lp-coin-icon-size, 30px);
+    height: var(--lp-coin-icon-size, 30px);
     transform-origin: center;
+    pointer-events: none;
   }
 
+  .lp-coin-emblem > img,
   .lp-coin-emblem > svg {
+    display: block;
     width: 100%;
     height: 100%;
   }
 
   .lp-coin-emblem[data-celebrating='true'] {
     animation: lp-coin-bump 450ms var(--lp-ease-spring);
+  }
+
+  .lp-coin-gleam-mask {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+    -webkit-mask: url('/assets/ui/sunlit-coin-3d.png') center / contain no-repeat;
+    mask: url('/assets/ui/sunlit-coin-3d.png') center / contain no-repeat;
+  }
+
+  .lp-coin-emblem[data-fallback='true'] .lp-coin-gleam-mask {
+    border-radius: 9999px;
+    -webkit-mask: none;
+    mask: none;
   }
 
   .lp-coin-gleam {
@@ -334,18 +361,38 @@ body {
     animation: lp-coin-gleam 380ms ease-out 40ms both;
   }
 
+  @media (prefers-reduced-motion: no-preference) {
+    .lp-coin-emblem {
+      transition: scale 160ms var(--lp-ease-spring);
+    }
+
+    .lp-coin-pill:active .lp-coin-emblem {
+      scale: 0.96;
+    }
+  }
+
+  @media (hover: hover) and (prefers-reduced-motion: no-preference) {
+    .lp-coin-pill:hover:not(:active) .lp-coin-emblem {
+      scale: 1.06;
+    }
+  }
+
   .lp-coin-value {
+    min-width: 0;
+    padding: 2px;
     white-space: nowrap;
     font-size: var(--lp-coin-font-size, 13px);
-    line-height: 1;
+    line-height: 1.25;
     font-variant-numeric: tabular-nums;
     font-weight: 600;
     letter-spacing: -0.02em;
-  }
-
-  .lp-coin-pill[data-celebrating='true'] {
-    border-color: rgb(255 218 115 / 58%);
-    box-shadow: var(--lp-glass-shadow), 0 0 0 1px rgb(255 218 115 / 18%), 0 0 18px rgb(246 185 66 / 24%);
+    color: #fff6db;
+    text-shadow:
+      -1px 0 1px rgba(42, 29, 24, 0.92),
+      1px 0 1px rgba(42, 29, 24, 0.92),
+      0 -1px 1px rgba(42, 29, 24, 0.92),
+      0 1px 1px rgba(42, 29, 24, 0.95),
+      0 2px 3px rgba(24, 15, 11, 0.65);
   }
 
   .lp-rewards-popover {
@@ -436,6 +483,7 @@ body {
   .lp-connecting,
   .lp-coin-pill,
   .lp-coin-emblem,
+  .lp-coin-gleam-mask,
   .lp-coin-gleam,
   .lp-reward-toast,
   .lp-rewards-popover {
@@ -443,7 +491,10 @@ body {
     transition: none !important;
   }
 
-  button.lp-coin-pill:active {
+  button.lp-coin-pill:active,
+  .lp-coin-pill:active .lp-coin-emblem,
+  .lp-coin-pill:hover .lp-coin-emblem {
     transform: none;
+    scale: none;
   }
 }

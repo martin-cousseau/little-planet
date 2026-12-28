@@ -27,6 +27,7 @@ export type SoundId =
   | 'ui.drawerClose'
   | 'ui.chatSend'
   | 'ui.chatReceive'
+  | 'reward.coinCling'
   | 'reward.coinCascade'
   | 'reward.giftSparkle'
   | 'gym.restTick'
