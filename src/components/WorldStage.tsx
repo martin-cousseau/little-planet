@@ -36,6 +36,7 @@ import { LiveWorldNotices } from '@/features/rewards/RewardToast';
 import { useFeatureUi } from '@/features/shared/featureUi';
 import { PetDeathOverlay, type PetDeathOverlayHandle } from '@/features/pets/PetDeathOverlay';
 import { usePetStore } from '@/features/pets/petStore';
+import { usePinStore } from '@/features/pins/pinStore';
 import { Phase23Layer } from '@/features/Phase23Layer';
 import { EspressoHud } from '@/hud/EspressoHud';
 import { SpeechBubbleOverlay } from '@/hud/SpeechBubbleOverlay';
@@ -817,6 +818,27 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       const renderer = rendererRef.current;
       if (!local || !renderer) return;
 
+      // Pin Placement Mode captures the tapped world coordinate without walking or interacting.
+      const pinState = usePinStore.getState();
+      if (pinState.placementMode) {
+        if (pinState.pendingPoint !== null) return;
+        const pickedTile = renderer.pickTile({ x, y });
+        const raw = pickedTile
+          ? renderer.screenToWorld({ x, y }, pickedTile.z)
+          : renderer.screenToWorld({ x, y });
+        if (!Number.isFinite(raw.x) || !Number.isFinite(raw.y)) return;
+        const worldX = pickedTile
+          ? Math.min(pickedTile.x + 0.999, Math.max(pickedTile.x + 0.001, raw.x))
+          : Math.min(world.grid.width + 2, Math.max(-2, raw.x));
+        const worldY = pickedTile
+          ? Math.min(pickedTile.y + 0.999, Math.max(pickedTile.y + 0.001, raw.y))
+          : Math.min(world.grid.height + 2, Math.max(-2, raw.y));
+        setPartnerMenu(null);
+        audioEngine.play('ui.inspectorTap');
+        pinState.setPendingPoint({ x: worldX, y: worldY });
+        return;
+      }
+
       // Check canvas-native pets first (unless build mode is intercepting taps).
       if (!useBuildStore.getState().buildModeActive) {
         const hitPetId = renderer.pickPet({ x, y });
@@ -884,6 +906,14 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
     const renderer = rendererRef.current;
     if (!renderer || useBuildStore.getState().buildModeActive) {
       if (event.currentTarget.style.cursor) event.currentTarget.style.cursor = '';
+      return;
+    }
+    const pinState = usePinStore.getState();
+    if (pinState.placementMode) {
+      const nextCursor = pinState.pendingPoint ? '' : 'crosshair';
+      if (event.currentTarget.style.cursor !== nextCursor) {
+        event.currentTarget.style.cursor = nextCursor;
+      }
       return;
     }
     const rect = event.currentTarget.getBoundingClientRect();

@@ -1,6 +1,7 @@
 export type RewardReason =
   | 'daily_checkin'
   | 'goal_created'
+  | 'map_pin_created'
   | 'task_completed'
   | 'daily_tasks_clear'
   | 'goal_completed';
@@ -24,6 +25,12 @@ export const REWARD_REASONS: Readonly<Record<RewardReason, RewardReasonMeta>> = 
     reason: 'goal_created',
     label: 'Goal created',
     defaultDelta: 5,
+    showBannerToast: true,
+  },
+  map_pin_created: {
+    reason: 'map_pin_created',
+    label: 'Note pinned',
+    defaultDelta: 1,
     showBannerToast: true,
   },
   task_completed: {

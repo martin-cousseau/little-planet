@@ -265,6 +265,17 @@ export type CycleLog = Timestamps & {
   share_phase_summary: boolean;
 };
 
+/** A 24-hour text note pinned to a world coordinate, shared across a space. */
+export type MapPinnedNote = Timestamps & {
+  id: string;
+  space_id: string;
+  user_id: string;
+  world_x: number;
+  world_y: number;
+  text: string;
+  expires_at: string;
+};
+
 export type Tables = {
   profiles: Profile;
   spaces: Space;
@@ -281,6 +292,7 @@ export type Tables = {
   trips: Trip;
   journal_entries: JournalEntry;
   cycle_logs: CycleLog;
+  map_pinned_notes: MapPinnedNote;
 };
 
 type LifeTable =
@@ -297,6 +309,7 @@ type Insertable =
   | 'worlds'
   | 'world_placements'
   | 'pets'
+  | 'map_pinned_notes'
   | LifeTable;
 type Updatable =
   | 'profiles'
@@ -305,6 +318,7 @@ type Updatable =
   | 'worlds'
   | 'world_placements'
   | 'pets'
+  | 'map_pinned_notes'
   | LifeTable;
 type Deletable = Exclude<Insertable, 'wardrobe_state'> | 'space_members';
 
@@ -762,6 +776,42 @@ export async function awardGoalCreated(
   return {
     awarded: Boolean(row?.awarded),
     balance: typeof row?.balance === 'number' ? row.balance : 0,
+  };
+}
+
+/**
+ * Awards +1 Sunlit Coin to the shared space balance for a 24h map pin the caller
+ * just created. Safe to retry; a second call for the same pin returns
+ * awarded false and the unchanged balance.
+ */
+export async function awardPinCreated(
+  spaceId: string,
+  pinId: string,
+): Promise<DailyCheckinAwardResult> {
+  const result = await call<DailyCheckinAwardResult | DailyCheckinAwardResult[]>('rpc', {
+    name: 'award_pin_created',
+    args: { p_space_id: spaceId, p_pin_id: pinId },
+  });
+  const row = Array.isArray(result) ? result[0] : result;
+  return {
+    awarded: Boolean(row?.awarded),
+    balance: typeof row?.balance === 'number' ? row.balance : 0,
+  };
+}
+
+/** Normalizes a `map_pinned_notes` row from PostgREST or Supabase Realtime. */
+export function normalizeMapPinnedNoteRow(raw: Record<string, unknown>): MapPinnedNote {
+  const nowIso = new Date().toISOString();
+  return {
+    id: String(raw.id ?? ''),
+    space_id: String(raw.space_id ?? ''),
+    user_id: String(raw.user_id ?? ''),
+    world_x: toFiniteNumber(raw.world_x, 0),
+    world_y: toFiniteNumber(raw.world_y, 0),
+    text: typeof raw.text === 'string' ? raw.text : '',
+    created_at: toNullableString(raw.created_at) ?? nowIso,
+    updated_at: toNullableString(raw.updated_at) ?? nowIso,
+    expires_at: toNullableString(raw.expires_at) ?? nowIso,
   };
 }
 

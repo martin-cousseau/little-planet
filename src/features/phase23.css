@@ -177,6 +177,35 @@
     user-select: text;
     -webkit-user-select: text;
   }
+
+  /* 24h Pinned Map Notes (LIT-118) */
+  .lp-pin-badge {
+    background: linear-gradient(180deg, #fffaf0 0%, #f4e4c8 100%);
+    border: 1.5px solid rgba(164, 108, 62, 0.55);
+    box-shadow:
+      0 3px 10px rgba(20, 12, 8, 0.34),
+      inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  }
+
+  .lp-pin-card {
+    background: linear-gradient(180deg, #fffbf2 0%, #f8ebd4 100%);
+    border: 1px solid rgba(182, 128, 78, 0.48);
+    box-shadow:
+      0 10px 26px rgba(20, 12, 8, 0.34),
+      0 2px 6px rgba(20, 12, 8, 0.2),
+      inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    transform-origin: bottom center;
+  }
+
+  .lp-pin-card-tail {
+    background: #f8ebd4;
+    border-right: 1px solid rgba(182, 128, 78, 0.48);
+    border-bottom: 1px solid rgba(182, 128, 78, 0.48);
+  }
+
+  .lp-pin-unwrap {
+    animation: lp-pin-unwrap 260ms var(--lp-ease-spring);
+  }
 }
 
 @keyframes lp-placing {
@@ -185,8 +214,24 @@
   }
 }
 
+@keyframes lp-pin-unwrap {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.84, 0.58);
+  }
+  65% {
+    opacity: 1;
+    transform: translateY(-1px) scale(1.02, 1.02);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1, 1);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .lp-placing {
+  .lp-placing,
+  .lp-pin-unwrap {
     animation: none !important;
   }
 }

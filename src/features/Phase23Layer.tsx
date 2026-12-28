@@ -15,6 +15,7 @@ import { useMoodStore } from './mood/moodStore';
 import { useTasksStore } from '@/stores/useTasksStore';
 import { PetsDrawer } from './pets/PetsDrawer';
 import { usePetStore } from './pets/petStore';
+import { MapPinsOverlay, PinPlacementUi, usePinStore } from './pins';
 import { usePlanetRewardsStore } from './rewards/checkinRewards';
 import { requestScopedBalanceRefresh } from './rewards/rewardsSync';
 import { useFeatureUi, type FeaturePanel } from './shared/featureUi';
@@ -48,6 +49,7 @@ function useFeatureData(grid: WalkGrid) {
     void useLifeStore.getState().hydrate(scope);
     void useMoodStore.getState().hydrate({ spaceId, userId });
     void useTasksStore.getState().hydrate({ spaceId, userId });
+    void usePinStore.getState().hydrate({ spaceId, userId });
     usePetStore.getState().registerPetInteractionHook((petId, eventId) => {
       void useMoodStore.getState().recordPet(petId, eventId);
     });
@@ -60,11 +62,14 @@ function useFeatureData(grid: WalkGrid) {
       void useLifeStore.getState().refresh();
       void useMoodStore.getState().refresh();
       void useTasksStore.getState().refresh();
+      usePinStore.getState().pruneExpired();
+      void usePinStore.getState().refresh();
     }
     function onOnline() {
       if (spaceId && userId) {
         requestScopedBalanceRefresh(spaceId);
         void useMoodStore.getState().refresh();
+        void usePinStore.getState().refresh();
       }
     }
     document.addEventListener('visibilitychange', onVisible);
@@ -92,6 +97,7 @@ function useFeatureData(grid: WalkGrid) {
     useLifeStore.getState().reset();
     useMoodStore.getState().reset();
     useTasksStore.getState().reset();
+    usePinStore.getState().reset();
     useFeatureUi.getState().close();
   }, []);
 }
@@ -133,6 +139,7 @@ export function Phase23Layer({ rendererRef, grid }: Phase23LayerProps) {
   const close = useFeatureUi((state) => state.close);
   const [gymOpen, setGymOpen] = useState(false);
   const wasGymOpenRef = useRef(false);
+  const pinPlacementMode = usePinStore((state) => state.placementMode);
   const spaceId = useWorldStore((state) => state.spaceId);
   const userId = useWorldStore((state) => state.userId);
   // Chat is the one HUD sheet that leaves room for the rest.
@@ -159,17 +166,20 @@ export function Phase23Layer({ rendererRef, grid }: Phase23LayerProps) {
     if (hudSheetOpen) {
       close();
       setGymOpen(false);
+      usePinStore.getState().exitPlacementMode();
     }
   }, [close, hudSheetOpen]);
   useEffect(() => {
     if (panel !== 'none') {
       setGymOpen(false);
+      usePinStore.getState().exitPlacementMode();
       useWorldStore.getState().setActiveSheet('none');
     }
   }, [panel]);
   useEffect(() => {
     if (gymOpen) {
       close();
+      usePinStore.getState().exitPlacementMode();
       useWorldStore.getState().setActiveSheet('none');
     }
   }, [close, gymOpen]);
@@ -190,10 +200,23 @@ export function Phase23Layer({ rendererRef, grid }: Phase23LayerProps) {
     setGymOpen((wasOpen) => !wasOpen);
   }, []);
 
+  const togglePinPlacement = useCallback(() => {
+    const store = usePinStore.getState();
+    if (store.placementMode) {
+      store.exitPlacementMode();
+      return;
+    }
+    close();
+    setGymOpen(false);
+    useWorldStore.getState().setActiveSheet('none');
+    store.enterPlacementMode();
+  }, [close]);
+
   return (
     <>
       <div className="pointer-events-none absolute inset-0 isolate z-[1] overflow-hidden">
         <BuildModeOverlay view={rendererRef} grid={grid} />
+        <MapPinsOverlay view={rendererRef} grid={grid} />
       </div>
 
       {!hudSheetOpen && (
@@ -225,9 +248,24 @@ export function Phase23Layer({ rendererRef, grid }: Phase23LayerProps) {
           >
             <DumbbellIcon />
           </button>
+          <button
+            type="button"
+            data-testid="pin-note-button"
+            onClick={togglePinPlacement}
+            aria-pressed={pinPlacementMode}
+            aria-label="Pin a 24h note"
+            title="Pin a 24h note"
+            className="flex h-10 w-10 items-center justify-center rounded-full text-[var(--lp-glass-muted)] transition-colors hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)] aria-pressed:bg-[var(--lp-cream)] aria-pressed:text-[var(--lp-espresso)]"
+          >
+            <span aria-hidden="true" className="text-[18px] leading-none">
+              📌
+            </span>
+          </button>
         </nav>
       )}
-      {panel === 'none' && !hudSheetOpen && !gymOpen && <StationPill />}
+      {panel === 'none' && !hudSheetOpen && !gymOpen && !pinPlacementMode && <StationPill />}
+
+      <PinPlacementUi view={rendererRef} grid={grid} />
 
       {panel === 'build' && <BuildModeDrawer onClose={close} />}
       {panel === 'pets' && <PetsDrawer onClose={close} />}

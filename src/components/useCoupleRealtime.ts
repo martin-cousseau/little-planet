@@ -5,6 +5,8 @@ import { EphemeralMoodRealtimeChannel } from '@/features/mood/moodRealtime';
 import { useMoodStore } from '@/features/mood/moodStore';
 import { PetRealtimeChannel } from '@/features/pets/petRealtime';
 import { usePetStore } from '@/features/pets/petStore';
+import { MapPinsRealtimeChannel } from '@/features/pins/pinRealtime';
+import { usePinStore } from '@/features/pins/pinStore';
 import {
   attachRewardsRealtime,
   requestScopedBalanceRefresh,
@@ -73,6 +75,7 @@ export function useCoupleRealtime(
     let rewardsChannel: RewardsRealtimeChannel | null = null;
     let moodChannel: EphemeralMoodRealtimeChannel | null = null;
     let tasksChannel: TasksRealtimeChannel | null = null;
+    let pinsChannel: MapPinsRealtimeChannel | null = null;
 
     const lastSeen = createLastSeenSync({
       spaceId,
@@ -285,6 +288,19 @@ export function useCoupleRealtime(
               },
             });
             tasksChannel.connect();
+
+            pinsChannel?.disconnect();
+            pinsChannel = new MapPinsRealtimeChannel({
+              client,
+              spaceId,
+              onPinEvent: (eventType, row) => {
+                usePinStore.getState().applyRealtimeEvent(eventType, row);
+              },
+              onSubscribed: () => {
+                if (active) void usePinStore.getState().refresh();
+              },
+            });
+            pinsChannel.connect();
           }
         }
         const wait = token.expiresAt * 1000 - Date.now() - RENEW_BEFORE_EXPIRY_MS;
@@ -325,6 +341,8 @@ export function useCoupleRealtime(
       moodChannel = null;
       tasksChannel?.disconnect();
       tasksChannel = null;
+      pinsChannel?.disconnect();
+      pinsChannel = null;
       next.disconnect();
       partnerMotion.reset();
       store().clearBubbles();

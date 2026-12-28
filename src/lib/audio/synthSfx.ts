@@ -628,6 +628,76 @@ const buildRefuse: SynthRecipe = (v, at) => {
   v.tone({ type: 'triangle', at: at + 0.04, freq: 150, peak: 0.14, attack: 0.002, decay: 0.042, to: lp });
 };
 
+/**
+ * Warm tactile parchment/paper unfold for 24h pinned map notes (~370 ms, quiet).
+ * Layers a filtered rustle crease, a gentle crisp high-shelf swell, and a soft woody settle.
+ */
+const pinUnwrap: SynthRecipe = (v, at) => {
+  const out = v.output;
+  const p = v.jitter(0.035);
+
+  // (0–160 ms) Tactile parchment crease rustle burst gliding upward.
+  v.noiseBurst({
+    kind: 'pink',
+    at,
+    filter: 'bandpass',
+    freq: [[0, 760 * p], [0.14, 1720 * p]],
+    q: 1.7,
+    peak: 0.085,
+    attack: 0.014,
+    decay: 0.145,
+    to: out,
+  });
+
+  // (40–290 ms) Gentle crisp high-shelf swell as the note opens flat.
+  const crispAt = at + 0.04;
+  const crispSource = v.noise('white');
+  const crispBand = v.filter('bandpass', 2450 * p, 1.05);
+  v.glide(crispBand.frequency, crispAt, [[0, 2450 * p], [0.22, 3900 * p]]);
+  const highShelf = v.filter('highshelf', 2800 * p, 0.7071);
+  v.shape(highShelf.gain, crispAt, [[0, 1], [0.09, 5.5], [0.24, 2]]);
+  const crispAmp = v.gain(0);
+  v.shape(crispAmp.gain, crispAt, [[0, 0], [0.065, 0.048], [0.24, 0]]);
+  crispSource.connect(crispBand);
+  crispBand.connect(highShelf);
+  highShelf.connect(crispAmp);
+  crispAmp.connect(out);
+  v.playNoise(crispSource, crispAt, crispAt + 0.25);
+
+  // (140–370 ms) Soft parchment-to-wood settle with gentle brush tail.
+  const warmSettle = v.filter('lowpass', 1550 * p, 0.75);
+  warmSettle.connect(out);
+  v.tone({
+    type: 'triangle',
+    at: at + 0.155,
+    freq: [[0, 310 * p], [0.095, 205 * p]],
+    peak: 0.052,
+    attack: 0.008,
+    decay: 0.135,
+    to: warmSettle,
+  });
+  v.tone({
+    type: 'sine',
+    at: at + 0.165,
+    freq: [[0, 520 * p], [0.11, 440 * p]],
+    peak: 0.026,
+    attack: 0.01,
+    decay: 0.16,
+    to: warmSettle,
+  });
+  v.noiseBurst({
+    kind: 'pink',
+    at: at + 0.145,
+    filter: 'bandpass',
+    freq: [[0, 1220 * p], [0.18, 720 * p]],
+    q: 1.4,
+    peak: 0.038,
+    attack: 0.022,
+    decay: 0.175,
+    to: out,
+  });
+};
+
 export const SOUND_DEFINITIONS: Record<SoundId, SoundDefinition> = {
   'ui.inspectorTap': { bus: 'ui', priority: 1, render: inspectorTap },
   'ui.drawerOpen': { bus: 'ui', priority: 1, render: drawerWhisper(380, 1150, 0.09) },
@@ -648,6 +718,7 @@ export const SOUND_DEFINITIONS: Record<SoundId, SoundDefinition> = {
   'build.rotate': { bus: 'sfx', priority: 2, render: buildRotate },
   'build.remove': { bus: 'sfx', priority: 2, render: buildRemove },
   'build.refuse': { bus: 'ui', priority: 1, render: buildRefuse },
+  'pin.unwrap': { bus: 'sfx', priority: 2, render: pinUnwrap },
   'pet.cat': { bus: 'sfx', priority: 2, render: PET_SOUND_RECIPES['pet.cat'] },
   'pet.dog': { bus: 'sfx', priority: 2, render: PET_SOUND_RECIPES['pet.dog'] },
   'pet.bunny': { bus: 'sfx', priority: 2, render: PET_SOUND_RECIPES['pet.bunny'] },

@@ -8,6 +8,7 @@ import {
   MOOD_TOAST_DURATION_MS,
   MoodBoostToast,
 } from '../interactions/MoodBoostToast';
+import { usePinStore } from '../pins/pinStore';
 import { ICON_BUTTON } from '../shared/ui';
 import { usePlanetRewardsStore, type PlanetRewardToast } from './checkinRewards';
 import { SunlitCoinArt } from './SunlitCoinArt';
@@ -36,7 +37,8 @@ export function RewardToast({ toast, onDismiss, hidden = false }: RewardToastPro
 
   if (!toast || hidden) return null;
 
-  const shortPrefix = `+${toast.amount} Sunlit Coins`;
+  const unit = toast.amount === 1 ? 'Sunlit Coin' : 'Sunlit Coins';
+  const shortPrefix = `+${toast.amount} ${unit}`;
   const hasMatchingPrefix = toast.message.startsWith(shortPrefix);
   const trailingMessage = hasMatchingPrefix ? toast.message.slice(shortPrefix.length) : '';
 
@@ -55,7 +57,7 @@ export function RewardToast({ toast, onDismiss, hidden = false }: RewardToastPro
               <span className="lp-tabular font-mono font-semibold text-[var(--lp-coin-light)]">
                 +{toast.amount}
               </span>{' '}
-              <span>Sunlit Coins</span>
+              <span>{unit}</span>
               {trailingMessage && <span className="sr-only">{trailingMessage}</span>}
             </>
           ) : (
@@ -91,6 +93,7 @@ export function LiveWorldNotices({ suppressed = false }: { suppressed?: boolean 
   const mood = useWorldStore((state) => state.moodToast);
   const dismissMood = useWorldStore((state) => state.dismissMoodToast);
   const activeSheet = useWorldStore((state) => state.activeSheet);
+  const pinPlacementMode = usePinStore((state) => state.placementMode);
 
   const sheetBlocksLane =
     activeSheet === 'rewards' ||
@@ -98,7 +101,7 @@ export function LiveWorldNotices({ suppressed = false }: { suppressed?: boolean 
     activeSheet === 'settings' ||
     activeSheet === 'wardrobe' ||
     activeSheet === 'mood-picker';
-  const laneHidden = suppressed || sheetBlocksLane;
+  const laneHidden = suppressed || sheetBlocksLane || pinPlacementMode;
 
   // Keep mood toast expiry active even while a reward toast or popover owns the lane.
   const moodVisible = Boolean(mood) && !reward && !laneHidden;

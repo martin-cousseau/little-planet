@@ -39,6 +39,7 @@ const TABLES = {
   trips: ['select', 'insert', 'update', 'delete'],
   journal_entries: ['select', 'insert', 'update', 'delete'],
   cycle_logs: ['select', 'insert', 'update', 'delete'],
+  map_pinned_notes: ['select', 'insert', 'update', 'delete'],
 } as const satisfies Record<string, readonly Operation[]>;
 
 const table = z.enum(Object.keys(TABLES) as [keyof typeof TABLES, ...(keyof typeof TABLES)[]]);
@@ -161,6 +162,14 @@ const rpc = z.discriminatedUnion('name', [
     args: z.strictObject({
       p_space_id: z.uuid(),
       p_goal_id: z.uuid(),
+    }),
+  }),
+  z.strictObject({
+    action: z.literal('rpc'),
+    name: z.literal('award_pin_created'),
+    args: z.strictObject({
+      p_space_id: z.uuid(),
+      p_pin_id: z.uuid(),
     }),
   }),
   z.strictObject({

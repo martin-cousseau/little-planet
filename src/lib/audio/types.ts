@@ -41,6 +41,7 @@ export type SoundId =
   | 'build.rotate'
   | 'build.remove'
   | 'build.refuse'
+  | 'pin.unwrap'
   | PetSpeciesSoundId
   | 'pet.adopt';
 

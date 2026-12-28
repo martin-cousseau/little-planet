@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import {
   awardDailyCheckin as awardDailyCheckinRpc,
   awardGoalCreated as awardGoalCreatedRpc,
+  awardPinCreated as awardPinCreatedRpc,
   getSpaceCoinBalance,
   isNotConfigured,
 } from '@/lib/supabase/client';
@@ -67,6 +68,10 @@ export function checkinSourceRef(userId: string, date: string): string {
 export const GOAL_CREATED_COIN_REWARD = 5;
 export const GOAL_CREATED_REASON = 'goal_created';
 export const GOAL_CREATED_TOAST_MESSAGE = `+${GOAL_CREATED_COIN_REWARD} Sunlit Coins added to Planet Balance`;
+
+export const MAP_PIN_CREATED_COIN_REWARD = 1;
+export const MAP_PIN_CREATED_REASON = 'map_pin_created';
+export const MAP_PIN_CREATED_TOAST_MESSAGE = `+${MAP_PIN_CREATED_COIN_REWARD} Sunlit Coin — Note pinned`;
 
 export const TASK_COMPLETED_COIN_REWARD = 3;
 export const TASK_COMPLETED_REASON = 'task_completed';
@@ -402,6 +407,69 @@ export function goalCreatedSourceRef(goalId: string): string {
   return `${GOAL_CREATED_REASON}:${cleanGoal}`;
 }
 
+/** Stable idempotency key for the reward earned by pinning one 24h map note: `map_pin_created:<pin_id>`. */
+export function mapPinCreatedSourceRef(pinId: string): string {
+  const cleanPin = pinId.trim();
+  if (!cleanPin) {
+    throw new Error('pinId is required for mapPinCreatedSourceRef');
+  }
+  return `${MAP_PIN_CREATED_REASON}:${cleanPin}`;
+}
+
+/**
+ * Pure in-memory ledger apply function for the new map pin reward.
+ * Awards `MAP_PIN_CREATED_COIN_REWARD` (1) once per `(spaceId, pinId)`.
+ * Re-applying for the same pin leaves the ledger and balance unchanged.
+ */
+export function applyMapPinCreatedReward(
+  ledger: readonly SharedCoinLedgerEntry[],
+  {
+    spaceId,
+    userId,
+    pinId,
+    amount = MAP_PIN_CREATED_COIN_REWARD,
+    createdAt,
+  }: {
+    spaceId: string;
+    userId: string;
+    pinId: string;
+    amount?: number;
+    createdAt?: string;
+  },
+): ApplyDailyCheckinRewardResult {
+  const cleanSpace = spaceId.trim();
+  if (!cleanSpace) {
+    throw new Error('spaceId is required for applyMapPinCreatedReward');
+  }
+  const sourceRef = mapPinCreatedSourceRef(pinId);
+  const exists = ledger.some(
+    (entry) => entry.spaceId === cleanSpace && entry.sourceRef === sourceRef,
+  );
+  if (exists) {
+    return {
+      awarded: false,
+      balance: getSpaceBalance(ledger, cleanSpace),
+      ledger,
+      sourceRef,
+    };
+  }
+  const nextEntry: SharedCoinLedgerEntry = {
+    spaceId: cleanSpace,
+    userId: userId.trim(),
+    delta: amount,
+    reason: MAP_PIN_CREATED_REASON,
+    sourceRef,
+    ...(createdAt ? { createdAt } : {}),
+  };
+  const nextLedger: readonly SharedCoinLedgerEntry[] = [...ledger, nextEntry];
+  return {
+    awarded: true,
+    balance: getSpaceBalance(nextLedger, cleanSpace),
+    ledger: nextLedger,
+    sourceRef,
+  };
+}
+
 /**
  * Pure in-memory ledger apply function for the new-goal reward.
  * Awards `GOAL_CREATED_COIN_REWARD` (5) once per `(spaceId, goalId)`.
@@ -566,6 +634,7 @@ export interface PlanetRewardsActions {
   refresh: () => Promise<void>;
   awardDailyCheckin: (checkinDate: string) => Promise<DailyCheckinRewardResult>;
   awardGoalCreated: (goalId: string) => Promise<DailyCheckinRewardResult>;
+  awardPinCreated: (pinId: string) => Promise<DailyCheckinRewardResult>;
   syncTaskToggleRewards: (input: SyncTaskToggleRewardsInput) => void;
   recordConfirmedClaim: (checkinDate: string, claimed: boolean) => void;
   syncLocalGymBalance: () => void;
@@ -701,6 +770,37 @@ export const usePlanetRewardsStore = create<PlanetRewardsStore>()((set, get) => 
             amount: GOAL_CREATED_COIN_REWARD,
             balance: applied.balance,
             date: goalId,
+          }
+        : null,
+    });
+    return { awarded: applied.awarded, balance: applied.balance };
+  }
+
+  function applyLocalPinAward(
+    spaceId: string,
+    userId: string,
+    pinId: string,
+  ): DailyCheckinRewardResult {
+    const applied = applyMapPinCreatedReward(get().localLedger, {
+      spaceId,
+      userId,
+      pinId,
+      createdAt: new Date().toISOString(),
+    });
+    set({
+      localLedger: applied.ledger,
+      balance: applied.balance,
+      mode: 'local',
+      status: 'ready',
+      hasBalance: true,
+      balanceError: false,
+      toast: applied.awarded
+        ? {
+            id: ++toastSeq,
+            message: MAP_PIN_CREATED_TOAST_MESSAGE,
+            amount: MAP_PIN_CREATED_COIN_REWARD,
+            balance: applied.balance,
+            date: pinId,
           }
         : null,
     });
@@ -884,6 +984,58 @@ export const usePlanetRewardsStore = create<PlanetRewardsStore>()((set, get) => 
           return applyLocalGoalAward(target.spaceId, target.userId, cleanGoal);
         }
         // Keep the saved goal intact even if the reward RPC is unreachable or not migrated yet.
+        return { awarded: false, balance: get().balance };
+      } finally {
+        if (mine === session && pendingAwards > 0) {
+          pendingAwards--;
+        }
+      }
+    },
+
+    async awardPinCreated(pinId) {
+      const cleanPin = pinId.trim();
+      const target = scope;
+      const mine = session;
+      revision++;
+
+      if (!cleanPin) return { awarded: false, balance: get().balance };
+
+      if (!target.spaceId || !target.userId) {
+        return applyLocalPinAward(target.spaceId ?? LOCAL_OWNER, target.userId ?? LOCAL_OWNER, cleanPin);
+      }
+
+      pendingAwards++;
+      try {
+        const result = await awardPinCreatedRpc(target.spaceId, cleanPin);
+        if (mine !== session) return { awarded: false, balance: get().balance };
+        revision++;
+        set({
+          balance: result.balance,
+          localGymBalance: 0,
+          mode: 'remote',
+          status: 'ready',
+          hasBalance: true,
+          balanceError: false,
+          toast: result.awarded
+            ? {
+                id: ++toastSeq,
+                message: MAP_PIN_CREATED_TOAST_MESSAGE,
+                amount: MAP_PIN_CREATED_COIN_REWARD,
+                balance: result.balance,
+                date: cleanPin,
+              }
+            : null,
+        });
+        if (result.awarded) {
+          notifyRemoteAwardListeners(target.spaceId);
+        }
+        return result;
+      } catch (error) {
+        if (mine !== session) return { awarded: false, balance: get().balance };
+        if (isNotConfigured(error)) {
+          return applyLocalPinAward(target.spaceId, target.userId, cleanPin);
+        }
+        // Keep the saved pin intact even if the reward RPC is unreachable or not migrated yet.
         return { awarded: false, balance: get().balance };
       } finally {
         if (mine === session && pendingAwards > 0) {
