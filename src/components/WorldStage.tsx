@@ -1,0 +1,309 @@
+'use client';
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useStore } from 'zustand';
+import { createStore, type StoreApi } from 'zustand/vanilla';
+import { createAtriumWorld, type AtriumArt } from '@/engine/atriumWorld';
+import { UnifiedMovementController } from '@/engine/input/stickController';
+import type { ScreenPoint, WorldPoint } from '@/engine/isoMath';
+import { findPath } from '@/engine/pathfinding';
+import { IsoRenderer } from '@/engine/renderer';
+import type { Direction8, PlayerEntity, SpeechAnchor } from '@/engine/types';
+import { EspressoHud } from '@/hud/EspressoHud';
+import { SpeechBubbleOverlay } from '@/hud/SpeechBubbleOverlay';
+import { createCoupleSync } from '@/lib/coupleSync';
+import { toEngineOutfit } from '@/lib/outfitAdapter';
+import { toEngineAction, toEngineFacing, toRealtimeDirection } from '@/lib/poseAdapter';
+import type { EmoteId, PlayerAction } from '@/lib/realtime/interpolation';
+import { MOVE_MIN_INTERVAL_MS } from '@/lib/realtime/presence';
+import { RequestError } from '@/lib/supabase/client';
+import { LOCAL_PLAYER_LABEL, useWorldStore } from '@/store/worldStore';
+import { TouchStickOverlay } from './TouchStickOverlay';
+import { useCoupleRealtime } from './useCoupleRealtime';
+
+/** A tab that was in the background must not walk the missed time in one step. */
+const MAX_STEP_SECONDS = 0.1;
+const EMOTE_POSE_MS = 1600;
+const NOTICE_MS = 5000;
+/** From the top of the 64 px sprite cell down to the hair. */
+const HEAD_GAP_PX = 6;
+
+/** The player as simulated on every frame. The store gets a copy at 12 Hz. */
+interface LocalMotion {
+  position: WorldPoint;
+  facing: Direction8;
+  emote: { action: PlayerAction; until: number } | null;
+}
+
+interface Anchors {
+  local?: ScreenPoint;
+  partner?: ScreenPoint;
+}
+
+function isEditable(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && target.closest('input, textarea, select') !== null;
+}
+
+function AnchoredBubbles({ anchors }: { anchors: StoreApi<Anchors> }) {
+  const { local, partner } = useStore(anchors);
+  return <SpeechBubbleOverlay localScreenPos={local} partnerScreenPos={partner} />;
+}
+
+/** Follows the avatars only while somebody is talking. */
+function SpeechLayer({ anchors }: { anchors: StoreApi<Anchors> }) {
+  const talking = useWorldStore((state) => state.bubbles.length > 0);
+  return talking ? <AnchoredBubbles anchors={anchors} /> : null;
+}
+
+export interface WorldStageProps {
+  art?: AtriumArt;
+  outfitRev?: number;
+  onSessionExpired?: () => void;
+}
+
+/** The playable world: canvas, movement, speech and HUD. Reads the session from the store. */
+export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageProps) {
+  const wrapperRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const rendererRef = useRef<IsoRenderer | null>(null);
+  const localRef = useRef<LocalMotion | null>(null);
+  const [world] = useState(() => createAtriumWorld(art));
+  const [controller] = useState(() => new UnifiedMovementController());
+  const [anchors] = useState(() => createStore<Anchors>(() => ({})));
+  const [notice, setNotice] = useState<string | null>(null);
+  const signedIn = useWorldStore((state) => state.spaceId !== null);
+  const { manager, motion } = useCoupleRealtime(outfitRev, onSessionExpired);
+
+  const sync = useMemo(
+    () =>
+      createCoupleSync({
+        channel: () => manager.current,
+        onError: (message, error) => {
+          if (error instanceof RequestError && error.status === 401) onSessionExpired?.();
+          else setNotice(message);
+        },
+      }),
+    [manager, onSessionExpired],
+  );
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  // A key held down while a text field takes focus would keep the avatar walking.
+  useEffect(() => {
+    function onFocusIn(event: FocusEvent) {
+      if (isEditable(event.target)) controller.releaseKeys();
+    }
+    document.addEventListener('focusin', onFocusIn);
+    return () => document.removeEventListener('focusin', onFocusIn);
+  }, [controller]);
+
+  useEffect(() => {
+    const wrapper = wrapperRef.current;
+    const canvas = canvasRef.current;
+    if (!wrapper || !canvas) return;
+    const store = useWorldStore.getState;
+    const start = store().localPlayer;
+    const local: LocalMotion = {
+      position: { x: start.x, y: start.y, z: start.z },
+      facing: toEngineFacing(start.dir),
+      emote: null,
+    };
+    localRef.current = local;
+
+    const entity = (
+      id: string,
+      isLocal: boolean,
+      pose: Pick<PlayerEntity, 'position' | 'facing' | 'action'>,
+    ): PlayerEntity => ({
+      ...pose,
+      id,
+      isLocal,
+      displayName: isLocal ? LOCAL_PLAYER_LABEL : store().partnerNickname,
+      velocity: { vx: 0, vy: 0 },
+      outfit: toEngineOutfit((isLocal ? store().localPlayer : store().partner).outfit),
+      animPhaseOffset: isLocal ? 0 : 1.7,
+    });
+
+    function partnerEntity(now: number): PlayerEntity | null {
+      const { partner, spaceId, partnerUserId } = store();
+      // Nobody has joined this space yet.
+      if (spaceId && !partnerUserId) return null;
+      const pose = (partner.online && motion.current.sample(now)) || partner;
+      return entity(partner.id, false, {
+        position: { x: pose.x, y: pose.y, z: pose.z },
+        facing: toEngineFacing(pose.dir),
+        // A partner who is away naps where they were last seen.
+        action: partner.online ? toEngineAction(pose.action) : spaceId ? 'sleep' : 'idle',
+      });
+    }
+
+    function placeBubbles(list: SpeechAnchor[]) {
+      const next: Anchors = {};
+      const gap = HEAD_GAP_PX * renderer.camera.zoom;
+      for (const anchor of list) {
+        next[anchor.isLocal ? 'local' : 'partner'] = {
+          x: Math.round(anchor.screenX),
+          y: Math.round(anchor.screenY + gap),
+        };
+      }
+      const old = anchors.getState();
+      const same = (a?: ScreenPoint, b?: ScreenPoint) => a?.x === b?.x && a?.y === b?.y;
+      if (!same(old.local, next.local) || !same(old.partner, next.partner)) {
+        anchors.setState(next, true);
+      }
+    }
+
+    const localEntity = (action: PlayerAction) =>
+      entity(store().localPlayer.id, true, {
+        position: local.position,
+        facing: local.facing,
+        action: toEngineAction(action),
+      });
+
+    const renderer = new IsoRenderer(
+      canvas,
+      { ...world.scene, players: [localEntity('idle')] },
+      { gestureTarget: wrapper, onSpeechAnchors: placeBubbles },
+    );
+    rendererRef.current = renderer;
+
+    let raf = 0;
+    let previous: number | undefined;
+    let published = 0;
+
+    function publish(action: PlayerAction, partner: PlayerEntity | null, now: number) {
+      const pose = { ...local.position, dir: toRealtimeDirection(local.facing), action };
+      // The manager limits itself to 12 Hz and always sends the final pose.
+      manager.current?.sendMove(pose);
+      if (now - published < MOVE_MIN_INTERVAL_MS) return;
+      published = now;
+      const { localPlayer, partner: known, setLocalPosition, setPartnerPose } = store();
+      const moved = (a: WorldPoint, b: WorldPoint) => a.x !== b.x || a.y !== b.y || a.z !== b.z;
+      if (moved(pose, localPlayer) || pose.dir !== localPlayer.dir || action !== localPlayer.action) {
+        setLocalPosition(pose);
+      }
+      if (known.online && partner && moved(partner.position, known)) {
+        const remote = motion.current.sample(Date.now());
+        if (remote) setPartnerPose(remote);
+      }
+    }
+
+    function frame(now: number) {
+      raf = requestAnimationFrame(frame);
+      const dt = Math.min(MAX_STEP_SECONDS, Math.max(0, now - (previous ?? now)) / 1000);
+      previous = now;
+
+      const step = controller.step(local.position, dt, world.grid, local.facing);
+      const { source } = controller.input;
+      // Pushing against a wall still turns the avatar towards it.
+      const steering = source === 'keyboard' || source === 'touch';
+      const moving =
+        step.position.x !== local.position.x || step.position.y !== local.position.y;
+      local.position = step.position;
+      if (moving || steering) local.facing = step.facing;
+      if (local.emote && (moving || now >= local.emote.until)) local.emote = null;
+      const action = moving ? 'walk' : (local.emote?.action ?? 'idle');
+
+      const partner = partnerEntity(Date.now());
+      const players = [localEntity(action)];
+      if (partner) players.push(partner);
+      renderer.setScene({ ...world.scene, players });
+      renderer.renderFrame(now);
+      publish(action, partner, now);
+    }
+
+    function resize() {
+      renderer.resize(wrapper!.clientWidth, wrapper!.clientHeight);
+      // Resizing clears the canvas after this frame's callbacks have already run.
+      renderer.renderFrame(previous ?? performance.now());
+    }
+    const observer = new ResizeObserver(resize);
+    observer.observe(wrapper);
+    // Catches a device pixel ratio change that keeps the CSS size.
+    window.addEventListener('resize', resize);
+    raf = requestAnimationFrame(frame);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      observer.disconnect();
+      window.removeEventListener('resize', resize);
+      renderer.destroy();
+      rendererRef.current = null;
+      localRef.current = null;
+    };
+  }, [anchors, controller, manager, motion, world]);
+
+  const handleTap = useCallback(
+    (x: number, y: number) => {
+      const local = localRef.current;
+      const renderer = rendererRef.current;
+      if (!local || !renderer) return;
+      // Side faces have no tile. Aim for the ground behind them instead.
+      const goal = renderer.pickTile({ x, y }) ?? renderer.screenToWorld({ x, y });
+      if (!world.grid.tiles[Math.floor(goal.y)]?.[Math.floor(goal.x)]) return;
+      controller.setPath(findPath(world.grid, local.position, goal, { allowNearestReachable: true }));
+    },
+    [controller, world],
+  );
+
+  const handleFocusPartner = useCallback(() => {
+    const local = localRef.current;
+    if (!local) return;
+    const { x, y } = useWorldStore.getState().partner;
+    // Stop one tile short instead of standing inside them.
+    controller.setPath(findPath(world.grid, local.position, { x, y }).slice(0, -1));
+  }, [controller, world]);
+
+  const handleEmote = useCallback(
+    (emote: EmoteId) => {
+      if (localRef.current) {
+        localRef.current.emote = {
+          action: emote === 'coffee' ? 'sip' : 'emote',
+          until: performance.now() + EMOTE_POSE_MS,
+        };
+      }
+      sync.emoteSent(emote);
+    },
+    [sync],
+  );
+
+  return (
+    <main className="fixed inset-0 overflow-hidden bg-[radial-gradient(circle_at_50%_40%,#5a4335_0%,#33261f_55%,#1d1613_100%)]">
+      <div ref={wrapperRef} className="absolute inset-0 touch-none">
+        <canvas
+          ref={canvasRef}
+          role="img"
+          aria-label="University Coffee Atrium"
+          className="lp-canvas absolute inset-0 h-full w-full"
+        />
+        <TouchStickOverlay controller={controller} onTap={handleTap} allowMouse />
+      </div>
+      <SpeechLayer anchors={anchors} />
+      <EspressoHud
+        onSendChat={sync.chatSent}
+        onSendEmote={handleEmote}
+        onOutfitChange={sync.outfitChanged}
+        onRenamePartner={sync.partnerRenamed}
+        onFocusPartner={handleFocusPartner}
+      />
+      {(notice || !signedIn) && (
+        <p
+          role="status"
+          // A notice stays above an open sheet, the preview label goes under it.
+          className={`lp-glass-pill pointer-events-none fixed ${notice ? 'z-50' : 'z-10'} max-w-[calc(100vw-28px)] rounded-full px-3 py-1.5 text-[11px] font-medium`}
+          style={{
+            left: 'calc(var(--safe-left) + 14px)',
+            // Above the action pills, which a long notice would run into.
+            bottom: 'calc(var(--safe-bottom) + 66px)',
+          }}
+        >
+          {notice ?? 'Local preview'}
+        </p>
+      )}
+    </main>
+  );
+}

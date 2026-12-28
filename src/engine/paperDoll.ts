@@ -157,6 +157,9 @@ export function drawProceduralStudio64(
   const top = color('top', '#91bca5');
   const hair = color('hair', '#774653');
   const shoes = color('shoes', '#a65344');
+  const accessory = outfit.accessory;
+  const accent = outfit.palette?.accessory ?? '#d89b62';
+  const skirt = outfit.pants === 'pleated-skirt';
   const back = facing.includes('N');
   const side = facing.includes('E') ? 1 : facing.includes('W') ? -1 : 0;
   const sitting = action === 'sit' || action === 'study' || action === 'sleep';
@@ -164,12 +167,14 @@ export function drawProceduralStudio64(
   const lift = Math.round(breathOffsetPx) + (sitting ? 6 : 0) - Math.abs(swing);
   const head = lift - 48;
 
+  if (outfit.hair === 'wavy-long' && !back) shape(-14, head + 6, 28, 27, hair, 5);
+
   // Ankles, turned-out shoes, and a single pixel of light along each sole.
   for (const leg of [-1, 1]) {
     const stride = leg * swing;
     const left = leg * 4 - 4 + side * stride * 3;
     const foot = Math.min(0, stride * 2) - (sitting ? 2 : 0);
-    shape(left, -16 + (sitting ? 6 : 0), 8, sitting ? 7 : 14, pants);
+    shape(left, -16 + (sitting ? 6 : 0), 8, sitting ? 7 : 14, skirt ? skin : pants);
     shape(left + side - 1, foot - 6, 10, 6, shoes, 2);
     rect(left + side + 1, foot - 2, 6, 1, '#ffe7c0');
   }
@@ -180,6 +185,10 @@ export function drawProceduralStudio64(
     shape(left, shoulder, 7, 12, top, 2);
     shape(left + 1, shoulder + (wave ? -3 : 9), 5, 6, skin, 2);
   }
+  if (skirt) {
+    shape(-10, lift - 14, 20, 9, pants, 2);
+    for (const pleat of [-5, 0, 5]) rect(pleat, lift - 11, 1, 5, '#00000030');
+  }
   shape(-9, lift - 28, 18, 17, top, 3);
   rect(-7, lift - 15, 14, 2, '#00000024');
   rect(-5, lift - 25, 10, 2, '#fff3d4');
@@ -187,6 +196,15 @@ export function drawProceduralStudio64(
     rect(side * 3 - 1, lift - 21, 2, 4, '#fff3d4');
     rect(side * 3 - 2, lift - 20, 4, 2, '#fff3d4');
     if (action === 'coffee') shape(2, lift - 19, 7, 7, '#fff3d4');
+    else if (accessory === 'coffee-cup') {
+      shape(8, lift - 19, 7, 8, accent);
+      rect(9, lift - 16, 5, 2, '#6f4e37');
+    }
+  }
+
+  if (accessory === 'scarf') {
+    shape(-10, lift - 29, 20, 7, accent, 2);
+    if (!back) shape(3, lift - 24, 5, 10, accent);
   }
 
   shape(-12, head, 24, 23, skin, 5);
@@ -198,20 +216,40 @@ export function drawProceduralStudio64(
       if ((facing === 'E' || facing === 'W') && sign !== side) continue;
       eye(gaze + sign * 5 - 1, head + 12, blink);
       rect(gaze + sign * 5 - 2, head + 16, 3, 1, '#df827e');
+      if (accessory === 'round-glasses') {
+        const left = gaze + sign * 5 - 3;
+        rect(left + 1, head + 10, 4, 1, accent);
+        rect(left + 1, head + 16, 4, 1, accent);
+        rect(left, head + 11, 1, 5, accent);
+        rect(left + 5, head + 11, 1, 5, accent);
+      }
     }
+    if (accessory === 'round-glasses') rect(gaze - 2, head + 13, 4, 1, accent);
     rect(gaze - 1, head + 18, 3, 1, OUTLINE);
     rect(gaze + 2, head + 17, 1, 1, OUTLINE);
   }
   if (outfit.hair) {
-    shape(-13, head - 3, 26, back ? 25 : 13, hair, 5);
+    const short = outfit.hair === 'messy-crop' || outfit.hair === 'side-part';
+    if (outfit.hair === 'curly-puff') shape(-16, head - 7, 32, 20, hair, 7);
+    if (outfit.hair === 'high-bun') shape(-5, head - 11, 10, 10, hair, 3);
+    const length = outfit.hair === 'wavy-long' ? 36 : short ? 18 : 25;
+    shape(-13, head - 3, 26, back ? length : 13, hair, 5);
     rect(-7, head, 10, 2, '#ffffff35');
-    for (const sign of [-1, 1]) {
+    if (outfit.hair === 'messy-crop') {
+      for (const tuft of [-8, -1, 5]) shape(tuft, head - 6, 5, 6, hair, 2);
+    }
+    if (!short) for (const sign of [-1, 1]) {
       shape(sign * 11 - 2, head + 5, 5, 9, hair, 2);
     }
     if (!back) {
       rect(-6 + side, head + 7, 5, 4, hair);
       rect(-6 + side, head + 11, 5, 1, OUTLINE);
     }
+  }
+  if (accessory === 'headset') {
+    rect(-12, head - 5, 24, 1, OUTLINE);
+    rect(-12, head - 4, 24, 2, accent);
+    for (const sign of [-1, 1]) shape(sign * 13 - 3, head + 6, 6, 9, accent, 2);
   }
   if (outfit.hat) {
     const hat = color('hat', '#d97556');

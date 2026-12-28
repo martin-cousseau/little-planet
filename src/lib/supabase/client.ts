@@ -138,6 +138,11 @@ export class RequestError extends Error {
   }
 }
 
+/** This deployment has no Supabase. An outage is also a 503, but not this. */
+export function isNotConfigured(error: unknown): boolean {
+  return error instanceof RequestError && error.code === 'SUPABASE_NOT_CONFIGURED';
+}
+
 /** Same-origin JSON POST, shared with the passkey routes. */
 export async function postJson<T>(path: string, body: object): Promise<T> {
   const response = await fetch(path, {

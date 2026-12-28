@@ -93,6 +93,11 @@ export class UnifiedMovementController {
     return this.keys.delete(normalizedCode(key));
   }
 
+  /** For when a text field takes focus. A route that is already set goes on. */
+  releaseKeys() {
+    this.keys.clear();
+  }
+
   onPointerDown(sample: PointerSample) {
     if (this.down) return false;
     this.down = { ...sample };

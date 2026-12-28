@@ -10,14 +10,19 @@ import { CHAT_MAX_LENGTH } from '@/lib/realtime/presence';
 import {
   EMOTE_META,
   EMOTE_ORDER,
+  LOCAL_PLAYER_LABEL,
   useWorldStore,
+  type AvatarTarget,
 } from '@/store/worldStore';
+import { PartnerRenameForm, PencilIcon } from './PartnerRename';
 import { WardrobeSheet } from './WardrobeSheet';
 
 export interface EspressoHudProps {
   onSendChat?: (text: string) => void;
   onSendEmote?: (emote: EmoteId) => void;
-  onOutfitChange?: (outfit: OutfitConfig) => void;
+  onOutfitChange?: (outfit: OutfitConfig, target: AvatarTarget) => void;
+  /** The new nickname is already in the store. */
+  onRenamePartner?: () => void;
   onSelectHub?: (hubId: string) => void;
   onFocusPartner?: () => void;
 }
@@ -32,21 +37,27 @@ const ACTIVITY_LABELS: Record<PlayerActivity, string> = {
 
 function getInitial(name: string): string {
   const trimmed = name.trim();
-  return trimmed.length > 0 ? trimmed.charAt(0).toUpperCase() : 'P';
+  // Spread by code point, because a nickname can start with an emoji.
+  return [...trimmed][0]?.toUpperCase() ?? 'P';
 }
 
 export function EspressoHud({
   onSendChat,
   onSendEmote,
   onOutfitChange,
+  onRenamePartner,
   onSelectHub,
   onFocusPartner,
 }: EspressoHudProps) {
   const connectionStatus = useWorldStore((state) => state.connectionStatus);
   const currentHubId = useWorldStore((state) => state.currentHubId);
   const hubs = useWorldStore((state) => state.hubs);
-  const localPlayer = useWorldStore((state) => state.localPlayer);
-  const partner = useWorldStore((state) => state.partner);
+  // Single fields only. The avatars' positions change many times per second.
+  const localPlayerId = useWorldStore((state) => state.localPlayer.id);
+  const partnerOnline = useWorldStore((state) => state.partner.online);
+  const partnerActivity = useWorldStore((state) => state.partner.activity);
+  const partnerNickname = useWorldStore((state) => state.partnerNickname);
+  const signedIn = useWorldStore((state) => state.spaceId !== null);
   const activeSheet = useWorldStore((state) => state.activeSheet);
   const emoteWheelOpen = useWorldStore((state) => state.emoteWheelOpen);
 
@@ -58,6 +69,7 @@ export function EspressoHud({
   const pushEmoteBubble = useWorldStore((state) => state.pushEmoteBubble);
 
   const [chatDraft, setChatDraft] = useState('');
+  const [renaming, setRenaming] = useState(false);
   const chatInputRef = useRef<HTMLInputElement | null>(null);
 
   const currentHub = hubs.find((hub) => hub.id === currentHubId) ?? hubs[0];
@@ -93,8 +105,8 @@ export function EspressoHud({
 
     const bounded = trimmed.slice(0, CHAT_MAX_LENGTH);
     pushChatBubble({
-      playerId: localPlayer.id,
-      displayName: localPlayer.displayName,
+      playerId: localPlayerId,
+      displayName: LOCAL_PLAYER_LABEL,
       text: bounded,
     });
     onSendChat?.(bounded);
@@ -104,7 +116,7 @@ export function EspressoHud({
 
   const handleTriggerEmote = (emote: EmoteId) => {
     pushEmoteBubble({
-      playerId: localPlayer.id,
+      playerId: localPlayerId,
       emote,
     });
     onSendEmote?.(emote);
@@ -118,9 +130,9 @@ export function EspressoHud({
     setActiveSheet('none');
   };
 
-  const partnerCue = partner.online
-    ? ACTIVITY_LABELS[partner.activity]
-    : connectionStatus === 'offline-demo'
+  const partnerCue = partnerOnline
+    ? ACTIVITY_LABELS[partnerActivity]
+    : connectionStatus === 'offline-demo' && !signedIn
       ? 'Local demo'
       : 'Offline';
 
@@ -154,52 +166,65 @@ export function EspressoHud({
           </span>
         </button>
 
-        {/* Partner Online Status Pill */}
-        <button
-          type="button"
-          onClick={() => {
-            if (partner.online) {
-              onFocusPartner?.();
-            }
-          }}
-          aria-label={
-            partner.online
-              ? `${partner.displayName} is online (${partnerCue})`
-              : `${partner.displayName} is ${partnerCue}`
-          }
-          className="lp-glass-pill pointer-events-auto inline-flex items-center gap-2 rounded-full py-1.5 pl-2 pr-3 text-xs font-medium shadow-lg hover:bg-[var(--lp-glass-bg-hover)]"
-        >
-          <span className="relative flex h-5 w-5 items-center justify-center rounded-full bg-white/12 text-[11px] font-semibold text-[var(--lp-glass-ink)]">
-            {getInitial(partner.displayName)}
-            <span className="absolute -bottom-0.5 -right-0.5 flex h-2.5 w-2.5 items-center justify-center">
-              {partner.online && (
-                <span
-                  aria-hidden="true"
-                  className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[var(--lp-accent-sage)] opacity-65"
-                />
-              )}
-              <span
-                aria-hidden="true"
-                className="relative inline-flex h-2 w-2 rounded-full border border-[#1D1613]"
-                style={{
-                  backgroundColor: partner.online
-                    ? 'var(--lp-accent-sage)'
-                    : 'rgba(250, 245, 238, 0.35)',
+        {/* Partner Online Status Pill, with inline rename */}
+        <div className="lp-glass-pill pointer-events-auto inline-flex items-center rounded-full py-1.5 pl-2 pr-1.5 text-xs font-medium shadow-lg">
+          {renaming ? (
+            <PartnerRenameForm onRenamed={onRenamePartner} onClose={() => setRenaming(false)} />
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  if (partnerOnline) onFocusPartner?.();
                 }}
-              />
-            </span>
-          </span>
+                aria-label={
+                  partnerOnline
+                    ? `${partnerNickname} is online (${partnerCue}). Walk over.`
+                    : `${partnerNickname}: ${partnerCue}`
+                }
+                className="inline-flex items-center gap-2 rounded-full"
+              >
+                <span className="relative flex h-5 w-5 items-center justify-center rounded-full bg-white/12 text-[11px] font-semibold text-[var(--lp-glass-ink)]">
+                  {getInitial(partnerNickname)}
+                  <span className="absolute -bottom-0.5 -right-0.5 flex h-2.5 w-2.5 items-center justify-center">
+                    {partnerOnline && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[var(--lp-accent-sage)] opacity-65"
+                      />
+                    )}
+                    <span
+                      aria-hidden="true"
+                      className="relative inline-flex h-2 w-2 rounded-full border border-[#1D1613]"
+                      style={{
+                        backgroundColor: partnerOnline
+                          ? 'var(--lp-accent-sage)'
+                          : 'rgba(250, 245, 238, 0.35)',
+                      }}
+                    />
+                  </span>
+                </span>
 
-          <span className="max-w-[92px] truncate text-[12px] text-[var(--lp-glass-ink)]">
-            {partner.displayName}
-          </span>
-          <span aria-hidden="true" className="text-[10px] opacity-35">
-            ·
-          </span>
-          <span className="text-[11px] text-[var(--lp-glass-muted)]">
-            {partnerCue}
-          </span>
-        </button>
+                <span className="max-w-[92px] truncate text-[12px] text-[var(--lp-glass-ink)]">
+                  {partnerNickname}
+                </span>
+                <span aria-hidden="true" className="text-[10px] opacity-35">
+                  ·
+                </span>
+                <span className="text-[11px] text-[var(--lp-glass-muted)]">{partnerCue}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setRenaming(true)}
+                aria-label={`Rename ${partnerNickname}`}
+                title="Rename"
+                className="ml-1 flex h-6 w-6 items-center justify-center rounded-full text-[var(--lp-glass-muted)] hover:bg-white/12 hover:text-[var(--lp-glass-ink)]"
+              >
+                <PencilIcon />
+              </button>
+            </>
+          )}
+        </div>
       </header>
 
       {/* Compact Warm-Paper Hub Switcher Sheet */}
@@ -455,6 +480,7 @@ export function EspressoHud({
         <WardrobeSheet
           onClose={() => setActiveSheet('none')}
           onOutfitChange={onOutfitChange}
+          onRenamePartner={onRenamePartner}
         />
       )}
     </div>

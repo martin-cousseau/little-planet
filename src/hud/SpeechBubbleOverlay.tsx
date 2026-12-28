@@ -9,6 +9,7 @@ import {
 } from '@/engine/isoMath';
 import {
   EMOTE_META,
+  LOCAL_PLAYER_LABEL,
   useWorldStore,
   type SpeechBubble,
 } from '@/store/worldStore';
@@ -159,6 +160,7 @@ export function SpeechBubbleOverlay({
   const bubbles = useWorldStore((state) => state.bubbles);
   const localPlayer = useWorldStore((state) => state.localPlayer);
   const partner = useWorldStore((state) => state.partner);
+  const partnerNickname = useWorldStore((state) => state.partnerNickname);
   const pruneExpiredBubbles = useWorldStore((state) => state.pruneExpiredBubbles);
 
   const hasBubbles = bubbles.length > 0;
@@ -215,14 +217,14 @@ export function SpeechBubbleOverlay({
       className="pointer-events-none fixed inset-0 z-10 overflow-hidden"
     >
       <PlayerBubbleStack
-        speakerName={localPlayer.displayName}
+        speakerName={LOCAL_PLAYER_LABEL}
         anchor={localAnchor}
         bubbles={localBubbles}
         isPartner={false}
       />
 
       <PlayerBubbleStack
-        speakerName={partner.displayName}
+        speakerName={partnerNickname}
         anchor={partnerAnchor}
         bubbles={partnerBubbles}
         isPartner={true}

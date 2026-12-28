@@ -30,6 +30,8 @@ cp .env.example .env.local
 npm run dev
 ```
 
+Without Supabase variables, `npm run dev` opens a playable local preview: nothing is saved or shared. `npm start` only accepts API calls over HTTPS, so use `npm run dev` for plain `http://localhost`.
+
 ### Quality Checks
 
 ```bash

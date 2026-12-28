@@ -1,0 +1,104 @@
+/**
+ * Three shapes describe the same clothes:
+ *   - wardrobe `OutfitConfig`: catalog ids, used by the store, HUD and Realtime
+ *   - engine `OutfitConfig`: paper-doll slots plus colors, used by IsoRenderer
+ *   - `wardrobe_state.equipped`: untrusted JSON that either partner can write
+ */
+import type { OutfitConfig as EngineOutfit } from '@/engine/types';
+import type { OutfitConfig } from '@/lib/realtime/interpolation';
+import type { Json, WardrobeState } from '@/lib/supabase/client';
+import { DEFAULT_OUTFIT, WARDROBE_CATALOG, type WardrobeSwatchItem } from '@/store/worldStore';
+
+type Equipped = WardrobeState['equipped'];
+
+const SLOTS: Record<keyof OutfitConfig, WardrobeSwatchItem[]> = {
+  skinTone: WARDROBE_CATALOG.skinTones,
+  hairStyle: WARDROBE_CATALOG.hairStyles,
+  hairColor: WARDROBE_CATALOG.hairColors,
+  top: WARDROBE_CATALOG.tops,
+  bottom: WARDROBE_CATALOG.bottoms,
+  accessory: WARDROBE_CATALOG.accessories,
+};
+const SLOT_NAMES = Object.keys(SLOTS) as (keyof OutfitConfig)[];
+
+const BODY = 'body_studio64_neutral';
+const SHOES = 'atrium-loafers';
+const SHOE_COLOR = '#6b4636';
+
+function has(slot: keyof OutfitConfig, id: unknown): id is string {
+  return SLOTS[slot].some((item) => item.id === id);
+}
+
+function hex(slot: keyof OutfitConfig, id: string): string {
+  const items = SLOTS[slot];
+  return (items.find((item) => item.id === id) ?? items[0]!).hex;
+}
+
+/** Keeps every known catalog id and fills the rest from `fallback`. Never throws. */
+export function parseEquipped(raw: unknown, fallback: OutfitConfig = DEFAULT_OUTFIT): OutfitConfig {
+  const source = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
+  const outfit = { ...fallback };
+  for (const slot of SLOT_NAMES) {
+    // Own properties only, so that a key such as __proto__ cannot supply values.
+    const value = Object.hasOwn(source, slot) ? source[slot] : undefined;
+    if (has(slot, value)) outfit[slot] = value;
+  }
+  return outfit;
+}
+
+/** The JSON to save. Keys this version does not know, such as `body`, are kept. */
+export function toEquipped(outfit: OutfitConfig, previous: Equipped = {}): Equipped {
+  const next: Record<string, Json> = { ...previous };
+  for (const slot of SLOT_NAMES) next[slot] = outfit[slot];
+  return next;
+}
+
+const engineOutfits = new WeakMap<OutfitConfig, EngineOutfit>();
+
+/** Memoized per outfit object, because the render loop asks on every frame. */
+export function toEngineOutfit(outfit: OutfitConfig): EngineOutfit {
+  const cached = engineOutfits.get(outfit);
+  if (cached) return cached;
+  const beret = outfit.accessory === 'beret';
+  const accent = hex('accessory', outfit.accessory);
+  const engine: EngineOutfit = {
+    body: BODY,
+    skin: outfit.skinTone,
+    hair: outfit.hairStyle,
+    top: outfit.top,
+    pants: outfit.bottom,
+    shoes: SHOES,
+    hat: beret ? 'beret' : null,
+    accessory: beret || outfit.accessory === 'none' ? null : outfit.accessory,
+    palette: {
+      skin: hex('skinTone', outfit.skinTone),
+      hair: hex('hairColor', outfit.hairColor),
+      top: hex('top', outfit.top),
+      pants: hex('bottom', outfit.bottom),
+      shoes: SHOE_COLOR,
+      hat: accent,
+      accessory: accent,
+    },
+  };
+  engineOutfits.set(outfit, engine);
+  return engine;
+}
+
+/** Inverse of toEngineOutfit. Slots that hold no catalog id use `fallback`. */
+export function fromEngineOutfit(
+  engine: EngineOutfit,
+  fallback: OutfitConfig = DEFAULT_OUTFIT,
+): OutfitConfig {
+  const hair = engine.palette?.hair?.toLowerCase();
+  return parseEquipped(
+    {
+      skinTone: engine.skin,
+      hairStyle: engine.hair,
+      hairColor: SLOTS.hairColor.find((item) => item.hex.toLowerCase() === hair)?.id,
+      top: engine.top,
+      bottom: engine.pants,
+      accessory: engine.hat ?? engine.accessory ?? 'none',
+    },
+    fallback,
+  );
+}

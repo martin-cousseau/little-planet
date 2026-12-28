@@ -48,6 +48,8 @@ export interface OutfitConfig {
   top: string;
   hair: string | null;
   hat?: string | null;
+  /** Procedural only: round-glasses, headset, scarf or coffee-cup. */
+  accessory?: string | null;
   palette?: Record<string, string>;
 }
 

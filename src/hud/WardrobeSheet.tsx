@@ -3,10 +3,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { OutfitConfig } from '@/lib/realtime/interpolation';
 import {
+  LOCAL_PLAYER_LABEL,
   useWorldStore,
   WARDROBE_CATALOG,
+  type AvatarTarget,
   type WardrobeSwatchItem,
 } from '@/store/worldStore';
+import { PartnerRenameForm, PencilIcon } from './PartnerRename';
 
 type WardrobeTab = 'body-hair' | 'tops' | 'bottoms' | 'accessories' | 'sets';
 
@@ -485,12 +488,23 @@ function PaperDollPreview({ outfit }: PaperDollPreviewProps) {
 
 export interface WardrobeSheetProps {
   onClose: () => void;
-  onOutfitChange?: (nextOutfit: OutfitConfig) => void;
+  onOutfitChange?: (nextOutfit: OutfitConfig, target: AvatarTarget) => void;
+  /** The new nickname is already in the store. */
+  onRenamePartner?: () => void;
 }
 
-export function WardrobeSheet({ onClose, onOutfitChange }: WardrobeSheetProps) {
-  const outfit = useWorldStore((state) => state.localPlayer.outfit);
-  const displayName = useWorldStore((state) => state.localPlayer.displayName);
+export function WardrobeSheet({ onClose, onOutfitChange, onRenamePartner }: WardrobeSheetProps) {
+  const [target, setTarget] = useState<AvatarTarget>('me');
+  const [renaming, setRenaming] = useState(false);
+  const outfit = useWorldStore((state) =>
+    target === 'me' ? state.localPlayer.outfit : state.partner.outfit,
+  );
+  const partnerNickname = useWorldStore((state) => state.partnerNickname);
+  // Signed in, but nobody has joined yet: there is no wardrobe to save to.
+  const partnerMissing = useWorldStore(
+    (state) => state.spaceId !== null && state.partnerUserId === null,
+  );
+  const displayName = target === 'me' ? LOCAL_PLAYER_LABEL : partnerNickname;
   const updateOutfitPart = useWorldStore((state) => state.updateOutfitPart);
   const applyOutfitPreset = useWorldStore((state) => state.applyOutfitPreset);
 
@@ -508,25 +522,25 @@ export function WardrobeSheet({ onClose, onOutfitChange }: WardrobeSheetProps) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
+  const notifyOutfitChange = useCallback(() => {
+    const { localPlayer, partner } = useWorldStore.getState();
+    onOutfitChange?.({ ...(target === 'me' ? localPlayer : partner).outfit }, target);
+  }, [onOutfitChange, target]);
+
   const handleSelectPart = useCallback(
     <K extends keyof OutfitConfig>(part: K, value: OutfitConfig[K]) => {
-      updateOutfitPart(part, value);
-      const nextOutfit: OutfitConfig = {
-        ...useWorldStore.getState().localPlayer.outfit,
-        [part]: value,
-      };
-      onOutfitChange?.(nextOutfit);
+      updateOutfitPart(part, value, target);
+      notifyOutfitChange();
     },
-    [onOutfitChange, updateOutfitPart],
+    [notifyOutfitChange, target, updateOutfitPart],
   );
 
   const handleSelectPreset = useCallback(
     (presetId: string) => {
-      applyOutfitPreset(presetId);
-      const nextOutfit = useWorldStore.getState().localPlayer.outfit;
-      onOutfitChange?.({ ...nextOutfit });
+      applyOutfitPreset(presetId, target);
+      notifyOutfitChange();
     },
-    [applyOutfitPreset, onOutfitChange],
+    [applyOutfitPreset, notifyOutfitChange, target],
   );
 
   const handleTouchStart = (event: React.TouchEvent<HTMLDivElement>) => {
@@ -612,6 +626,58 @@ export function WardrobeSheet({ onClose, onOutfitChange }: WardrobeSheetProps) {
           >
             Done
           </button>
+        </div>
+
+        {/* Whose outfit: Me | <partnerNickname> */}
+        <div className="px-5 pb-3">
+          <div className="lp-sheet-card flex items-stretch gap-1 rounded-2xl p-1">
+            {renaming ? (
+              <div className="flex min-w-0 flex-1 items-center px-1 py-0.5">
+                <PartnerRenameForm onRenamed={onRenamePartner} onClose={() => setRenaming(false)} />
+              </div>
+            ) : (
+              (['me', 'partner'] as const).map((option) => {
+                const isSelected = target === option;
+                const label = option === 'me' ? LOCAL_PLAYER_LABEL : partnerNickname;
+                return (
+                  <div
+                    key={option}
+                    className={`flex min-w-0 flex-1 items-center rounded-xl transition-colors ${
+                      isSelected
+                        ? 'bg-[var(--lp-accent-sage)] text-[#FAF5EE] shadow-xs'
+                        : 'text-[var(--lp-sheet-muted)] hover:text-[var(--lp-sheet-ink)]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={isSelected}
+                      aria-label={`Dress ${label}`}
+                      onClick={() => setTarget(option)}
+                      className="min-w-0 flex-1 truncate px-3 py-2 text-[13px] font-semibold"
+                    >
+                      {label}
+                    </button>
+                    {option === 'partner' && (
+                      <button
+                        type="button"
+                        onClick={() => setRenaming(true)}
+                        aria-label={`Rename ${partnerNickname}`}
+                        title="Rename"
+                        className="mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg opacity-80 hover:bg-black/10 hover:opacity-100"
+                      >
+                        <PencilIcon />
+                      </button>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+          {target === 'partner' && partnerMissing && (
+            <p className="mt-2 text-xs text-[var(--lp-sheet-muted)]">
+              Your partner hasn’t joined yet, so this look is only a preview and won’t be saved.
+            </p>
+          )}
         </div>
 
         {/* Live Paper-Doll Preview Card */}

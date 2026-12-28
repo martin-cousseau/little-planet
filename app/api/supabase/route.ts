@@ -274,7 +274,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     await endSession(request, response);
     return response;
   }
-  if (!configured()) return fail(503, 'Supabase is not configured.');
+  if (!configured()) return fail(503, 'Supabase is not configured.', 'SUPABASE_NOT_CONFIGURED');
 
   switch (input.action) {
     case 'send_otp':

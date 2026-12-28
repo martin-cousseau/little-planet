@@ -1,5 +1,6 @@
-import { PhaseZeroShell } from '@/hud/PhaseZeroShell';
+import { LittlePlanetWorld } from '@/components/LittlePlanetWorld';
+import { findAtriumArt } from '@/lib/pilotArt';
 
 export default function HomePage() {
-  return <PhaseZeroShell />;
+  return <LittlePlanetWorld art={findAtriumArt()} />;
 }

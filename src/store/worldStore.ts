@@ -3,6 +3,8 @@
  */
 
 import { create } from 'zustand';
+import { ATRIUM_SPAWNS } from '@/engine/atriumWorld';
+import { DEFAULT_PARTNER_NICKNAME, normalizePartnerNickname } from '@/lib/partnerNickname';
 import type {
   Direction,
   EmoteId,
@@ -16,8 +18,15 @@ import {
   EPHEMERAL_TTL_MS,
   type ConnectionStatus,
 } from '@/lib/realtime/presence';
+import type { WardrobeState, World } from '@/lib/supabase/client';
 
 export type ActiveSheet = 'none' | 'wardrobe' | 'chat' | 'hub-switcher';
+
+/** Whose avatar the wardrobe is dressing. */
+export type AvatarTarget = 'me' | 'partner';
+
+/** What the local player is called in their own HUD. */
+export const LOCAL_PLAYER_LABEL = 'Me';
 
 export const BUBBLE_TTL_MS = EPHEMERAL_TTL_MS;
 export const CHAT_HISTORY_LIMIT = 50;
@@ -277,7 +286,33 @@ export type PartnerPresenceUpdate =
   | (Partial<Omit<PartnerState, 'online'>> & { online: boolean })
   | null;
 
+/** Everything a signed-in player needs, loaded once per sign-in. */
+export interface CoupleSession {
+  spaceId: string;
+  worldId: string;
+  userId: string;
+  /** Null until the partner has joined the space. */
+  partnerUserId: string | null;
+  partnerNickname: string | null;
+  /** 0 for the space owner, 1 for the member. Both clients agree on it. */
+  spawnIndex: 0 | 1;
+  worlds: World[];
+  localOutfit: OutfitConfig;
+  partnerOutfit: OutfitConfig;
+  /** Stored `equipped` JSON by user id, so that saving keeps unknown keys. */
+  wardrobes: Record<string, WardrobeState['equipped']>;
+}
+
 export interface WorldStoreState {
+  /** The four ids are null in the local preview. */
+  spaceId: string | null;
+  worldId: string | null;
+  userId: string | null;
+  partnerUserId: string | null;
+  /** What this player calls their partner. Never blank, never sent to them. */
+  partnerNickname: string;
+  worlds: World[];
+  wardrobes: Record<string, WardrobeState['equipped']>;
   connectionStatus: ConnectionStatus;
   currentHubId: string;
   hubs: HubSummary[];
@@ -293,9 +328,19 @@ export interface WorldStoreActions {
   setLocalPosition: (
     pos: Partial<Pick<LocalPlayerState, 'x' | 'y' | 'z' | 'dir' | 'action'>>,
   ) => void;
+  hydrateSession: (session: CoupleSession) => void;
+  /** The partner joined after this player loaded the space. */
+  linkPartner: (partner: Pick<CoupleSession, 'partnerUserId' | 'partnerOutfit' | 'wardrobes'>) => void;
+  /** Blank resets to 'Partner'. */
+  setPartnerNickname: (name: string | null) => void;
   setLocalOutfit: (outfit: OutfitConfig) => void;
-  updateOutfitPart: <K extends keyof OutfitConfig>(part: K, value: OutfitConfig[K]) => void;
-  applyOutfitPreset: (presetId: string) => void;
+  setPartnerOutfit: (outfit: OutfitConfig) => void;
+  updateOutfitPart: <K extends keyof OutfitConfig>(
+    part: K,
+    value: OutfitConfig[K],
+    target?: AvatarTarget,
+  ) => void;
+  applyOutfitPreset: (presetId: string, target?: AvatarTarget) => void;
   setLocalActivity: (activity: PlayerActivity) => void;
   setPartnerPresence: (presence: PartnerPresenceUpdate) => void;
   setPartnerPose: (pose: InterpolatedPose) => void;
@@ -319,17 +364,33 @@ function nextBubbleId(prefix: string, timestamp: number): string {
   return `${prefix}-${timestamp}-${bubbleSeq}`;
 }
 
+/** The slice of state that holds the outfit of `target`. */
+function withOutfit(state: WorldStoreState, target: AvatarTarget, outfit: OutfitConfig) {
+  return target === 'me'
+    ? { localPlayer: { ...state.localPlayer, outfit: { ...outfit } } }
+    : { partner: { ...state.partner, outfit: { ...outfit } } };
+}
+
+function outfitOf(state: WorldStoreState, target: AvatarTarget): OutfitConfig {
+  return target === 'me' ? state.localPlayer.outfit : state.partner.outfit;
+}
+
 function createInitialState(): WorldStoreState {
   return {
+    spaceId: null,
+    worldId: null,
+    userId: null,
+    partnerUserId: null,
+    partnerNickname: DEFAULT_PARTNER_NICKNAME,
+    worlds: [],
+    wardrobes: {},
     connectionStatus: 'offline-demo',
     currentHubId: 'university-atrium',
     hubs: DEFAULT_HUBS.map((hub) => ({ ...hub })),
     localPlayer: {
       id: 'local-player',
       displayName: 'Player 1',
-      x: 5,
-      y: 5,
-      z: 0,
+      ...ATRIUM_SPAWNS[0],
       dir: 'se',
       action: 'idle',
       activity: 'idle',
@@ -340,9 +401,7 @@ function createInitialState(): WorldStoreState {
       id: 'partner',
       displayName: 'Partner',
       worldId: 'university-atrium',
-      x: 7,
-      y: 5,
-      z: 0,
+      ...ATRIUM_SPAWNS[1],
       dir: 'sw',
       action: 'idle',
       activity: 'idle',
@@ -367,34 +426,54 @@ export const useWorldStore = create<WorldStore>()((set, get) => ({
       },
     })),
 
-  setLocalOutfit: (outfit) =>
-    set((state) => ({
-      localPlayer: {
-        ...state.localPlayer,
-        outfit: { ...outfit },
-      },
-    })),
-
-  updateOutfitPart: (part, value) =>
-    set((state) => ({
-      localPlayer: {
-        ...state.localPlayer,
-        outfit: {
-          ...state.localPlayer.outfit,
-          [part]: value,
+  hydrateSession: ({ spawnIndex, localOutfit, partnerOutfit, ...session }) =>
+    set(() => {
+      // Start clean so that nothing of a previous player survives.
+      const initial = createInitialState();
+      return {
+        ...initial,
+        ...session,
+        partnerNickname: normalizePartnerNickname(session.partnerNickname),
+        localPlayer: {
+          ...initial.localPlayer,
+          ...ATRIUM_SPAWNS[spawnIndex],
+          id: session.userId,
+          outfit: { ...localOutfit },
         },
+        partner: {
+          ...initial.partner,
+          ...ATRIUM_SPAWNS[spawnIndex === 0 ? 1 : 0],
+          id: session.partnerUserId ?? initial.partner.id,
+          worldId: session.worldId,
+          outfit: { ...partnerOutfit },
+        },
+      };
+    }),
+
+  linkPartner: ({ partnerUserId, partnerOutfit, wardrobes }) =>
+    set((state) => ({
+      partnerUserId,
+      wardrobes,
+      partner: {
+        ...state.partner,
+        id: partnerUserId ?? state.partner.id,
+        outfit: { ...partnerOutfit },
       },
     })),
 
-  applyOutfitPreset: (presetId) => {
+  setPartnerNickname: (name) => set({ partnerNickname: normalizePartnerNickname(name) }),
+
+  setLocalOutfit: (outfit) => set((state) => withOutfit(state, 'me', outfit)),
+
+  setPartnerOutfit: (outfit) => set((state) => withOutfit(state, 'partner', outfit)),
+
+  updateOutfitPart: (part, value, target = 'me') =>
+    set((state) => withOutfit(state, target, { ...outfitOf(state, target), [part]: value })),
+
+  applyOutfitPreset: (presetId, target = 'me') => {
     const preset = WARDROBE_CATALOG.sets.find((item) => item.id === presetId);
     if (!preset) return;
-    set((state) => ({
-      localPlayer: {
-        ...state.localPlayer,
-        outfit: { ...preset.outfit },
-      },
-    }));
+    set((state) => withOutfit(state, target, preset.outfit));
   },
 
   setLocalActivity: (activity) =>
@@ -462,8 +541,8 @@ export const useWorldStore = create<WorldStore>()((set, get) => ({
     const resolvedName =
       input.displayName ??
       (input.playerId === current.localPlayer.id
-        ? current.localPlayer.displayName
-        : current.partner.displayName);
+        ? LOCAL_PLAYER_LABEL
+        : current.partnerNickname);
 
     const historyEntry: ChatHistoryEntry = {
       id,

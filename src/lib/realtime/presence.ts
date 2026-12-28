@@ -35,6 +35,17 @@ export interface PresenceStatePayload {
   worldId: string;
   activity: PlayerActivity;
   outfit: OutfitConfig;
+  /** Orders outfit changes, whichever partner made them. Higher is newer. */
+  outfitRev?: number;
+}
+
+export interface OutfitBroadcastPayload {
+  /** Who made the change. */
+  userId: string;
+  /** Whose avatar it dresses: the sender's own or their partner's. */
+  targetUserId: string;
+  outfit: OutfitConfig;
+  rev: number;
 }
 
 export interface MoveBroadcastInput {
@@ -72,6 +83,8 @@ export interface CoupleRealtimeCallbacks {
   onPartnerMove?: (sample: PositionSample) => void;
   onChat?: (payload: ChatBroadcastPayload) => void;
   onEmote?: (payload: EmoteBroadcastPayload) => void;
+  /** The partner dressed themselves, or dressed the local player. */
+  onOutfit?: (payload: OutfitBroadcastPayload) => void;
   onStatusChange?: (status: ConnectionStatus) => void;
   /** Optional observer for locally emitted move packets (useful for diagnostics & tests). */
   onLocalMoveBroadcast?: (payload: MoveBroadcastPayload) => void;
@@ -84,6 +97,8 @@ export interface CoupleRealtimeOptions extends CoupleRealtimeCallbacks {
   displayName: string;
   activity: PlayerActivity;
   outfit: OutfitConfig;
+  /** When the local outfit was last saved, in Unix ms. */
+  outfitRev?: number;
   supabaseUrl?: string;
   supabaseAnonKey?: string;
   /** Optional in-memory JWT passed directly to Realtime; never persisted to localStorage. */
@@ -123,8 +138,15 @@ function isPresencePayload(value: unknown): value is PresenceStatePayload {
     typeof candidate.displayName === 'string' &&
     typeof candidate.worldId === 'string' &&
     typeof candidate.activity === 'string' &&
-    typeof candidate.outfit === 'object' &&
-    candidate.outfit !== null
+    isOutfit(candidate.outfit)
+  );
+}
+
+function isOutfit(value: unknown): value is OutfitConfig {
+  if (typeof value !== 'object' || value === null) return false;
+  const candidate = value as Record<string, unknown>;
+  return ['skinTone', 'hairStyle', 'hairColor', 'top', 'bottom', 'accessory'].every(
+    (slot) => typeof candidate[slot] === 'string',
   );
 }
 
@@ -142,8 +164,8 @@ export class CoupleRealtimeManager {
   private worldId: string;
   private readonly userId: string;
   private localPresence: PresenceStatePayload;
-  private readonly supabaseUrl: string;
-  private readonly supabaseAnonKey: string;
+  private supabaseUrl: string;
+  private supabaseAnonKey: string;
   private accessToken: string | undefined;
   private readonly forceDemoMode: boolean;
   private readonly now: () => number;
@@ -161,6 +183,9 @@ export class CoupleRealtimeManager {
   private pendingMove: MoveBroadcastInput | null = null;
   private trailingFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
+  /** Newest outfit known for each player. Presence can lag behind a broadcast. */
+  private readonly outfits = new Map<string, { outfit: OutfitConfig; rev: number }>();
+
   // Ephemeral message id counter
   private messageCounter = 0;
 
@@ -177,7 +202,12 @@ export class CoupleRealtimeManager {
       worldId: options.worldId,
       activity: options.activity,
       outfit: { ...options.outfit },
+      outfitRev: options.outfitRev ?? 0,
     };
+    this.outfits.set(options.userId, {
+      outfit: this.localPresence.outfit,
+      rev: options.outfitRev ?? 0,
+    });
     this.supabaseUrl = options.supabaseUrl?.trim() ?? '';
     this.supabaseAnonKey = options.supabaseAnonKey?.trim() ?? '';
     this.accessToken = options.accessToken;
@@ -188,6 +218,7 @@ export class CoupleRealtimeManager {
       onPartnerMove: options.onPartnerMove,
       onChat: options.onChat,
       onEmote: options.onEmote,
+      onOutfit: options.onOutfit,
       onStatusChange: options.onStatusChange,
       onLocalMoveBroadcast: options.onLocalMoveBroadcast,
     };
@@ -227,8 +258,18 @@ export class CoupleRealtimeManager {
 
   /**
    * Connect to the Supabase Realtime channel, or enter offline-demo fallback when unconfigured.
+   * Credentials can be given here when they were not known yet at construction.
    */
-  connect(): void {
+  connect(
+    credentials?: Required<
+      Pick<CoupleRealtimeOptions, 'supabaseUrl' | 'supabaseAnonKey' | 'accessToken'>
+    >,
+  ): void {
+    if (credentials) {
+      this.supabaseUrl = credentials.supabaseUrl.trim();
+      this.supabaseAnonKey = credentials.supabaseAnonKey.trim();
+      this.accessToken = credentials.accessToken;
+    }
     this.cleanupChannel();
 
     if (this.shouldUseDemoFallback()) {
@@ -243,11 +284,10 @@ export class CoupleRealtimeManager {
 
     if (!this.client) {
       this.client = createClient(this.supabaseUrl, this.supabaseAnonKey, {
-        auth: {
-          persistSession: false,
-          autoRefreshToken: false,
-          detectSessionInUrl: false,
-        },
+        // Realtime asks for the token again on every join and heartbeat. Without
+        // this callback it would replace the player's JWT with the anon key. It
+        // also turns off the Supabase Auth client, so nothing reaches storage.
+        accessToken: async () => this.accessToken ?? null,
         realtime: {
           params: {
             eventsPerSecond: 20,
@@ -272,8 +312,10 @@ export class CoupleRealtimeManager {
       this.emitPartnerPresenceFromChannel(channel);
     });
 
-    channel.on('presence', { event: 'join' }, () => {
+    channel.on('presence', { event: 'join' }, ({ key }) => {
       this.emitPartnerPresenceFromChannel(channel);
+      // Nobody broadcasts while standing still, so tell the newcomer where we are.
+      if (key !== this.userId) this.resendMove();
     });
 
     channel.on('presence', { event: 'leave' }, () => {
@@ -326,6 +368,22 @@ export class CoupleRealtimeManager {
       }
     });
 
+    channel.on('broadcast', { event: 'outfit' }, ({ payload }) => {
+      const change = payload as Partial<OutfitBroadcastPayload> | undefined;
+      if (!change || change.userId === this.userId) return;
+      if (
+        typeof change.userId === 'string' &&
+        typeof change.targetUserId === 'string' &&
+        typeof change.rev === 'number' &&
+        Number.isFinite(change.rev) &&
+        isOutfit(change.outfit)
+      ) {
+        const { userId, targetUserId, outfit, rev } = change;
+        if (!this.recordOutfit(targetUserId, outfit, rev)) return;
+        this.callbacks.onOutfit?.({ userId, targetUserId, outfit, rev });
+      }
+    });
+
     channel.on('broadcast', { event: 'emote' }, ({ payload }) => {
       const emote = payload as Partial<EmoteBroadcastPayload> | undefined;
       if (!emote || emote.userId === this.userId) return;
@@ -373,11 +431,58 @@ export class CoupleRealtimeManager {
       if (presenceKey === this.userId) continue;
       const latest = entries[entries.length - 1];
       if (isPresencePayload(latest) && latest.userId !== this.userId) {
-        this.callbacks.onPartnerPresence?.(latest);
+        // Not inline: an absent callback would skip its argument too.
+        const presence = this.reconcileOutfit(latest);
+        this.callbacks.onPartnerPresence?.(presence);
         return;
       }
     }
     this.callbacks.onPartnerPresence?.(null);
+  }
+
+  /**
+   * Remember an outfit if it is newer than the known one. A change to the local
+   * player also goes into Presence, so that later joins see it.
+   */
+  private recordOutfit(targetUserId: string, outfit: OutfitConfig, rev: number): boolean {
+    const known = this.outfits.get(targetUserId);
+    if (known && rev <= known.rev) return false;
+    this.outfits.set(targetUserId, { outfit: { ...outfit }, rev });
+    if (targetUserId === this.userId) this.updatePresence({ outfit, outfitRev: rev });
+    return true;
+  }
+
+  /**
+   * Presence shows the outfit a partner last tracked. If we know a newer one,
+   * they missed it while disconnected: keep ours and send it to them again.
+   */
+  private reconcileOutfit(presence: PresenceStatePayload): PresenceStatePayload {
+    const rev = Number.isFinite(presence.outfitRev) ? presence.outfitRev! : 0;
+    const known = this.outfits.get(presence.userId);
+    if (!known || rev >= known.rev) {
+      this.outfits.set(presence.userId, { outfit: presence.outfit, rev });
+      return presence;
+    }
+    this.broadcastOutfit(presence.userId);
+    return { ...presence, outfit: known.outfit, outfitRev: known.rev };
+  }
+
+  private broadcastOutfit(targetUserId: string): void {
+    const known = this.outfits.get(targetUserId);
+    if (!known || !this.channel || this.status !== 'connected') return;
+    const payload: OutfitBroadcastPayload = { userId: this.userId, targetUserId, ...known };
+    void this.channel.send({ type: 'broadcast', event: 'outfit', payload });
+  }
+
+  /**
+   * Share an outfit change for either player. While disconnected it is kept and
+   * delivered through Presence once both are back.
+   */
+  sendOutfit(targetUserId: string, outfit: OutfitConfig): void {
+    // At least one above the known revision, so a slow clock cannot lose a change.
+    const rev = Math.max(this.now(), (this.outfits.get(targetUserId)?.rev ?? 0) + 1);
+    this.recordOutfit(targetUserId, outfit, rev);
+    this.broadcastOutfit(targetUserId);
   }
 
   /**
@@ -398,7 +503,7 @@ export class CoupleRealtimeManager {
    * Update local Presence metadata (outfit, activity, displayName) and track immediately.
    */
   updatePresence(
-    partial: Partial<Pick<PresenceStatePayload, 'displayName' | 'worldId' | 'activity' | 'outfit'>>,
+    partial: Partial<Omit<PresenceStatePayload, 'userId'>>,
   ): void {
     this.localPresence = {
       ...this.localPresence,
@@ -442,6 +547,15 @@ export class CoupleRealtimeManager {
     }
 
     return false;
+  }
+
+  /** Send the current pose again even though it has not changed. */
+  private resendMove(): void {
+    const move = this.pendingMove ?? this.lastSentMove;
+    if (!move) return;
+    this.clearTrailingFlushTimer();
+    this.pendingMove = null;
+    this.emitMoveNow(move, this.now());
   }
 
   private flushPendingMove(): void {

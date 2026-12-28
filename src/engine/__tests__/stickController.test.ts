@@ -78,4 +78,14 @@ describe('unified input', () => {
     expect(control.hasPath).toBe(false);
     expect(cancel).toHaveBeenCalledTimes(2);
   });
+
+  it('releases held keys for a text field without dropping the route', () => {
+    const controller = new UnifiedMovementController();
+    controller.onKeyDown('KeyW');
+    controller.releaseKeys();
+    expect(controller.input.source).toBe('none');
+    controller.setPath([{ x: 1, y: 1, z: 0 }]);
+    controller.releaseKeys();
+    expect(controller.hasPath).toBe(true);
+  });
 });

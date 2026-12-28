@@ -1,4 +1,5 @@
 import { sortRenderables } from './depthSort';
+import { drawProceduralFurniture } from './furnitureArt';
 import {
   clampIntegerZoom, ELEVATION_STEP_PX, footprintToAABB, pickTileAtScreen,
   projectAABBToScreenBounds, screenToWorld, TILE_HEIGHT, TILE_WIDTH, worldToScreen,
@@ -9,11 +10,10 @@ import {
   sheetCell, type ImageLoader, type PixelContext, type SpriteImage,
 } from './paperDoll';
 import { sampleLivingMotion } from './pathfinding';
+import { block, logical, projected } from './pixelBlock';
 import type {
-  AABB3D, FurniturePlacement, PetEntity, PlayerEntity, RenderableItem, SpeechAnchor, WorldSceneState,
+  FurniturePlacement, PetEntity, PlayerEntity, RenderableItem, SpeechAnchor, WorldSceneState,
 } from './types';
-
-const logical: CameraState = { originX: 0, originY: 0, zoom: 1 };
 
 interface RendererOptions {
   camera?: CameraState;
@@ -28,44 +28,6 @@ type Drawable = RenderableItem & (
   | { kind: 'player'; entity: PlayerEntity }
   | { kind: 'pet'; entity: PetEntity }
 );
-
-function projected(x: number, y: number, z: number) {
-  const p = worldToScreen({ x, y, z }, logical);
-  return { x: Math.round(p.x), y: Math.round(p.y) };
-}
-
-/** Rasterize 2:1 edges as two-pixel runs. Canvas path strokes would blend edge pixels. */
-function block(ctx: PixelContext, box: AABB3D, color: string, grid = false) {
-  const { x, y } = projected(box.xMin, box.yMin, box.zMax);
-  const w = Math.max(1, Math.round((box.xMax - box.xMin) * TILE_HEIGHT / 2));
-  const d = Math.max(1, Math.round((box.yMax - box.yMin) * TILE_HEIGHT / 2));
-  const h = Math.round((box.zMax - box.zMin) * ELEVATION_STEP_PX);
-  if (h > 0) {
-    for (let side = 0; side < 2; side++) {
-      const length = side ? d : w;
-      const start = side ? w : d;
-      const sign = side ? -1 : 1;
-      for (let i = 0; i < length; i++) {
-        const left = x + sign * (i - start) * 2 - side * 2;
-        ctx.fillStyle = color;
-        ctx.fillRect(left, y + start + i, 2, h);
-        ctx.fillStyle = side ? '#42243b66' : '#6636483a';
-        ctx.fillRect(left, y + start + i, 2, h);
-        ctx.fillStyle = '#402837';
-        ctx.fillRect(left, y + start + i + h - 1, 2, 1);
-      }
-    }
-  }
-  for (let i = 0; i < w + d; i++) {
-    const left = x + (Math.max(0, i - d) - Math.min(i + 1, d)) * 2;
-    const right = x + (Math.min(i + 1, w) - Math.max(0, i - w)) * 2;
-    ctx.fillStyle = color;
-    ctx.fillRect(left, y + i, right - left, 1);
-    ctx.fillStyle = grid ? '#87544527' : '#fff1cc99';
-    if (i < d) ctx.fillRect(left, y + i, 2, 1);
-    if (i < w) ctx.fillRect(right - 2, y + i, 2, 1);
-  }
-}
 
 function furnitureItem(entity: FurniturePlacement, sprite?: SpriteImage | null): Drawable {
   const aabb = footprintToAABB(entity.x, entity.y, entity.z, entity, entity.rotation);
@@ -83,8 +45,10 @@ function furnitureItem(entity: FurniturePlacement, sprite?: SpriteImage | null):
 function actorItem(entity: PlayerEntity | PetEntity): Drawable {
   const { x, y, z } = entity.position;
   const p = projected(x, y, z);
-  const aabb = footprintToAABB(x - 0.25, y - 0.25, z,
-    { width: 0.5, depth: 0.5, height: 'species' in entity ? 1 : 1.8 });
+  // Same footprint as slideMove. A wider box would overlap furniture the actor
+  // is leaning on, which leaves the depth sort without an answer.
+  const aabb = footprintToAABB(x - 0.2, y - 0.2, z,
+    { width: 0.4, depth: 0.4, height: 'species' in entity ? 1 : 1.8 });
   const screenBounds = { left: p.x - 32, right: p.x + 32, top: p.y - 64, bottom: p.y };
   return 'species' in entity
     ? { kind: 'pet', id: 'pet/' + entity.id, entity, aabb, screenBounds }
@@ -96,7 +60,7 @@ function drawFloor(ctx: PixelContext, scene: WorldSceneState) {
   for (let y = 0; y < scene.gridHeight; y++) {
     for (let x = 0; x < scene.gridWidth; x++) {
       const slope = slopes.get(y * scene.gridWidth + x);
-      const color = (x + y) % 2 ? '#f0d7b4' : '#ecd1ad';
+      const color = slope ? '#d6a679' : (x + y) % 2 ? '#f0d7b4' : '#ecd1ad';
       const count = slope ? 8 : 1;
       for (let i = 0; i < count; i++) {
         const z = slope ? slope.zStart + (slope.zEnd - slope.zStart) * (i + 0.5) / count
@@ -117,6 +81,8 @@ export class IsoRenderer {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly cache: PaperDollCache;
   private readonly images = new Map<string, SpriteImage | null>();
+  /** Procedural furniture, rasterized once. Replace a placement object to edit it. */
+  private props = new WeakMap<FurniturePlacement, { canvas: HTMLCanvasElement; x: number; y: number }>();
   private readonly gestures: HTMLElement;
   private readonly view: CameraState;
   private anchors: SpeechAnchor[] = [];
@@ -315,7 +281,27 @@ export class IsoRenderer {
     const bounds = item.screenBounds!;
     if (sprite) {
       this.ctx.drawImage(sprite, bounds.left, bounds.top);
-    } else block(this.ctx, item.aabb, item.entity.color ?? '#cc9268');
+      return;
+    }
+    let prop = this.props.get(item.entity);
+    if (!prop) {
+      const canvas = this.canvas.ownerDocument?.createElement('canvas');
+      const ctx = canvas?.getContext('2d');
+      if (!canvas || !ctx) {
+        drawProceduralFurniture(this.ctx, item.entity, item.aabb);
+        return;
+      }
+      // The margin holds the one-pixel minimum thickness of very thin props.
+      const x = Math.floor(bounds.left) - 4;
+      const y = Math.floor(bounds.top) - 4;
+      canvas.width = Math.ceil(bounds.right) + 4 - x;
+      canvas.height = Math.ceil(bounds.bottom) + 4 - y;
+      ctx.translate(-x, -y);
+      drawProceduralFurniture(ctx, item.entity, item.aabb);
+      prop = { canvas, x, y };
+      this.props.set(item.entity, prop);
+    }
+    this.ctx.drawImage(prop.canvas, prop.x, prop.y);
   }
 
   private drawItem(item: Drawable, timeSec: number, now: number) {
@@ -431,6 +417,7 @@ export class IsoRenderer {
       this.gestures.removeEventListener(type, this.touch);
     }
     this.images.clear();
+    this.props = new WeakMap();
     this.cache.clear();
     this.floor = undefined;
     this.anchors = [];
