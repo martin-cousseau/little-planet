@@ -9,6 +9,7 @@
  *   WebKit's non-standard `'interrupted'` state.
  * - Mixer: ambience / sfx / ui → duck → master → soft limiter → destination.
  */
+import { AmbienceController, type AmbienceControllerOptions } from './ambience';
 import {
   AUDIO_PREFS_STORAGE_KEY, applyPrefsPatch, clamp01, DEFAULT_AUDIO_PREFS, loadPrefs, prefsEqual, savePrefs,
 } from './prefs';
@@ -16,13 +17,16 @@ import { ReaperAudioController } from './reaper';
 import { computeSpatialGainPan, type SpatialResult } from './spatial';
 import { renderSound, SOUND_DEFINITIONS, type Voice } from './synthSfx';
 import type {
-  AudioEngineMode, AudioPrefs, AudioPrefsPatch, ExtendedAudioContextState, PlayingSound, SoundId, SoundOptions,
-  SourceBus, WorldPosition,
+  AmbiencePreset, AudioEngineMode, AudioPrefs, AudioPrefsPatch, ExtendedAudioContextState, PlayingSound,
+  SoundId, SoundOptions, SourceBus, WeatherLayer, WorldPosition,
 } from './types';
 
 export const MAX_CONCURRENT_VOICES = 16;
 export const UNLOCK_EVENTS = ['pointerdown', 'touchstart', 'keydown'] as const;
 export const LIMITER_SETTINGS = Object.freeze({ threshold: -3, knee: 6, ratio: 6, attack: 0.003, release: 0.12 });
+export const GYM_FANFARE_AMBIENCE_DUCK_TOKEN = 'gym-fanfare';
+export const GYM_FANFARE_AMBIENCE_DUCK_LEVEL = 0.35;
+export const GYM_FANFARE_DUCK_HOLD_MS = 2500;
 
 /** Default de-click ramp (setTargetAtTime time constant = seconds / 3). */
 const GAIN_RAMP_SECONDS = 0.045;
@@ -89,6 +93,7 @@ interface MixerGraph {
   ambience: GainNode;
   sfx: GainNode;
   ui: GainNode;
+  ambienceDuck: GainNode;
   limiter: DynamicsCompressorNode | null;
 }
 
@@ -100,6 +105,7 @@ interface ActiveVoice {
 
 export interface AudioEngineOptions {
   random?: () => number;
+  ambience?: Omit<AmbienceControllerOptions, 'random'>;
 }
 
 export class AudioEngine {
@@ -117,18 +123,23 @@ export class AudioEngine {
   private suspendedByVisibility = false;
   private needsRecovery = false;
   private suspendTimer: ReturnType<typeof setTimeout> | null = null;
+  private gymFanfareDuckTimer: ReturnType<typeof setTimeout> | null = null;
   private voices: ActiveVoice[] = [];
   private voiceSeq = 0;
   private readonly duckLevels = new Map<string, number>();
+  private readonly ambienceDuckLevels = new Map<string, number>();
   private listenerState: { position: WorldPosition; zoom: number } | null = null;
   private readonly random: () => number;
 
   /** Per-pet 3-stage death audio. Feed it `onDeathStagesChange` snapshots via `sync()`. */
   readonly reaper: ReaperAudioController;
+  /** Opt-in procedural Sunlit Conservatory ambience bed routed through `ambienceDuck -> ambience`. */
+  readonly ambience: AmbienceController;
 
   constructor(options: AudioEngineOptions = {}) {
     this.random = options.random ?? Math.random;
     this.reaper = new ReaperAudioController(this);
+    this.ambience = new AmbienceController({ ...options.ambience, random: this.random });
   }
 
   // --- State -----------------------------------------------------------------------
@@ -181,6 +192,7 @@ export class AudioEngine {
     this.prefs = next;
     savePrefs(next);
     this.applyGains();
+    this.syncAmbience();
     this.emitPrefs();
     return next;
   }
@@ -202,6 +214,7 @@ export class AudioEngine {
     if (prefsEqual(current, next)) return;
     this.prefs = next;
     this.applyGains();
+    this.syncAmbience();
     this.emitPrefs();
   };
 
@@ -272,6 +285,7 @@ export class AudioEngine {
 
   private onHidden(immediate: boolean): void {
     this.clearSuspendTimer();
+    this.ambience.pause();
     const ctx = this.ctx;
     if (!ctx || stateOf(ctx) === 'closed') return;
     this.suspendedByVisibility = true;
@@ -320,8 +334,10 @@ export class AudioEngine {
       this.onRunning();
     } else if (state === 'interrupted') {
       this.needsRecovery = true;
+      this.ambience.pause();
       this.armGesture();
     } else if (state === 'suspended' && !this.suspendedByVisibility) {
+      this.ambience.pause();
       this.armGesture();
     }
   };
@@ -374,6 +390,7 @@ export class AudioEngine {
     const restoring = this.suspendedByVisibility;
     this.suspendedByVisibility = false;
     this.applyGains(restoring ? RESTORE_FADE_SECONDS : GAIN_RAMP_SECONDS);
+    this.syncAmbience();
   }
 
   private kickSilentBuffer(ctx: AudioContext): void {
@@ -454,6 +471,8 @@ export class AudioEngine {
     const ambience = gain(targets.ambience);
     const sfx = gain(targets.sfx);
     const ui = gain(targets.ui);
+    const ambienceDuck = gain(this.ambienceDuckTarget());
+    ambienceDuck.connect(ambience);
     ambience.connect(duck);
     sfx.connect(duck);
     ui.connect(duck);
@@ -471,7 +490,7 @@ export class AudioEngine {
     } else {
       master.connect(ctx.destination);
     }
-    return { master, duck, ambience, sfx, ui, limiter };
+    return { master, duck, ambience, sfx, ui, ambienceDuck, limiter };
   }
 
   // --- Mixer ---------------------------------------------------------------------------
@@ -505,6 +524,69 @@ export class AudioEngine {
   releaseDuck(token: string): void {
     if (!this.duckLevels.delete(token)) return;
     if (this.ctx && this.graph) rampParam(this.graph.duck.gain, this.duckTarget(), this.ctx.currentTime, 1.2);
+  }
+
+  private ambienceDuckTarget(): number {
+    let level = 1;
+    for (const value of this.ambienceDuckLevels.values()) level = Math.min(level, value);
+    return level;
+  }
+
+  getAmbienceDuckLevel(): number {
+    return this.ambienceDuckTarget();
+  }
+
+  /** Ducks ONLY the ambience bed to `level` (0..1) while `token` is held. */
+  duckAmbience(token: string, level: number): void {
+    this.ambienceDuckLevels.set(token, clamp01(level));
+    if (this.ctx && this.graph) {
+      rampParam(this.graph.ambienceDuck.gain, this.ambienceDuckTarget(), this.ctx.currentTime, 0.25);
+    }
+  }
+
+  releaseAmbienceDuck(token: string): void {
+    if (!this.ambienceDuckLevels.delete(token)) return;
+    if (this.ctx && this.graph) {
+      rampParam(this.graph.ambienceDuck.gain, this.ambienceDuckTarget(), this.ctx.currentTime, 1.2);
+    }
+  }
+
+  /** Future hook for hub ambience presets. Safe no-op when ambience is off. */
+  setAmbiencePreset(preset: AmbiencePreset): void {
+    this.ambience.setPreset(preset);
+  }
+
+  /** Future hook for weather ambience layers. Safe no-op when ambience is off. */
+  setWeatherLayer(layer: WeatherLayer, intensity?: number): void {
+    this.ambience.setWeatherLayer(layer, intensity);
+  }
+
+  private syncAmbience(): void {
+    const prefs = this.getPrefs();
+    if (!prefs.ambienceEnabled || prefs.muted) {
+      this.ambience.stop();
+      return;
+    }
+    const ctx = this.ctx;
+    const graph = this.graph;
+    const canRun =
+      this.mode === 'ready' &&
+      ctx !== null &&
+      graph !== null &&
+      stateOf(ctx) === 'running' &&
+      !this.isHidden() &&
+      !this.suspendedByVisibility &&
+      !this.needsRecovery;
+    if (canRun) {
+      this.ambience.start(ctx, graph.ambienceDuck);
+    } else {
+      this.ambience.pause();
+    }
+  }
+
+  private clearGymFanfareDuckTimer(): void {
+    if (this.gymFanfareDuckTimer !== null) clearTimeout(this.gymFanfareDuckTimer);
+    this.gymFanfareDuckTimer = null;
   }
 
   // --- Playback --------------------------------------------------------------------------
@@ -585,6 +667,14 @@ export class AudioEngine {
     }
 
     const delay = Math.min(MAX_DELAY_SECONDS, Math.max(0, Number.isFinite(options.delay) ? options.delay! : 0));
+    if (id === 'gym.workoutFanfare') {
+      this.duckAmbience(GYM_FANFARE_AMBIENCE_DUCK_TOKEN, GYM_FANFARE_AMBIENCE_DUCK_LEVEL);
+      this.clearGymFanfareDuckTimer();
+      this.gymFanfareDuckTimer = setTimeout(() => {
+        this.gymFanfareDuckTimer = null;
+        this.releaseAmbienceDuck(GYM_FANFARE_AMBIENCE_DUCK_TOKEN);
+      }, GYM_FANFARE_DUCK_HOLD_MS);
+    }
     const voice = renderSound(ctx, destination, id, ctx.currentTime + START_LOOKAHEAD + delay, options, this.random);
     for (const node of chain) voice.adopt(node);
     if (voice.ended) {
@@ -630,6 +720,8 @@ export class AudioEngine {
   /** Stops everything and forgets the context. Mainly for tests and hot reloads. */
   dispose(): void {
     this.reaper.stopAll(0.01);
+    this.clearGymFanfareDuckTimer();
+    this.ambience.dispose();
     for (const item of this.voices) item.voice.dispose();
     this.voices = [];
     this.disarmGesture();
@@ -655,6 +747,7 @@ export class AudioEngine {
     this.suspendedByVisibility = false;
     this.needsRecovery = false;
     this.duckLevels.clear();
+    this.ambienceDuckLevels.clear();
     this.listenerState = null;
     this.mode = 'idle';
     if (ctx) {

@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode, type RefObject } from 'react';
 import { worldToScreen, type ScreenPoint } from '@/engine/isoMath';
 import { getElevationAt, type WalkGrid } from '@/engine/pathfinding';
+import { audioEngine } from '@/lib/audio';
 import type { WorldPlacement } from '@/lib/supabase/client';
 import { MoveIcon, RotateIcon, TrashIcon } from '../shared/icons';
 import { ICON_BUTTON } from '../shared/ui';
@@ -275,7 +276,10 @@ function ActiveBuildOverlay({ view, grid, children }: BuildModeOverlayProps) {
               zIndex={depth.of(placement.id)}
               ring={isSelected ? '#fff6e8' : undefined}
               label={`Select ${item.label}`}
-              onSelect={selectable ? () => selectPlacement(placement.id) : undefined}
+              onSelect={selectable ? () => {
+                audioEngine.play('ui.inspectorTap');
+                selectPlacement(placement.id);
+              } : undefined}
             />
           );
         })}

@@ -11,6 +11,18 @@ export type SourceBus = Exclude<AudioBus, 'master'>;
 
 export type AudioEngineMode = 'idle' | 'ready' | 'unsupported';
 
+export type FootstepSurface = 'wood' | 'mezzanine_wood' | 'stairs' | 'stone' | 'rug';
+export type FootSide = 'left' | 'right';
+export type StairDirection = 'up' | 'down' | 'flat';
+export type BuildFoleyCategory = 'seating' | 'tables' | 'plants' | 'lighting' | 'decor';
+export type PetSoundSpecies = 'cat' | 'dog' | 'bunny' | 'fox' | 'shiba' | 'owl';
+export type PetExcitement = 'ambient' | 'attention' | 'loved';
+export type AmbiencePreset = 'sunlit_conservatory' | 'cozy_loft' | 'evening_garden';
+export type WeatherLayer = 'none' | 'rain' | 'breeze' | 'evening';
+
+export type FootstepSoundId = `step.${FootstepSurface}`;
+export type PetSpeciesSoundId = `pet.${PetSoundSpecies}`;
+
 export type SoundId =
   | 'ui.inspectorTap'
   | 'ui.drawerOpen'
@@ -24,7 +36,14 @@ export type SoundId =
   | 'gym.workoutFanfare'
   | 'reaper.stage1_lightning'
   | 'reaper.stage2_bell_drone'
-  | 'reaper.stage3_portal_whoosh';
+  | 'reaper.stage3_portal_whoosh'
+  | FootstepSoundId
+  | 'build.place'
+  | 'build.rotate'
+  | 'build.remove'
+  | 'build.refuse'
+  | PetSpeciesSoundId
+  | 'pet.adopt';
 
 export interface SoundOptions {
   /** Coin count for `reward.coinCascade` (more coins, more clinks). */
@@ -37,6 +56,18 @@ export interface SoundOptions {
   gain?: number;
   /** Routes the sound to a different bus than its default (e.g. settings previews). */
   bus?: SourceBus;
+  /** Alternating left/right footstep pitch cue (±5%). */
+  foot?: FootSide;
+  /** Stair ascent (+4%) or descent (-4%) pitch cue for `step.stairs`. */
+  stairDirection?: StairDirection;
+  /** Optional pitch multiplier override (clamped to 0.5..2.0). */
+  pitch?: number;
+  /** Furniture category accent for `build.place`. */
+  category?: BuildFoleyCategory;
+  /** Species micro-sound chained onto `pet.adopt`. */
+  species?: PetSoundSpecies;
+  /** Subtle tonal variation for pet micro-sounds. */
+  excitement?: PetExcitement;
 }
 
 export interface AudioPrefs {

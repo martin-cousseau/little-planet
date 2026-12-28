@@ -9,8 +9,13 @@ export const REAPER_STAGE_SOUNDS: Partial<Record<ReaperStage, SoundId>> = {
   portal_descent: 'reaper.stage3_portal_whoosh',
 };
 
+export const REAPER_AMBIENCE_DUCK_TOKEN = 'reaper';
+export const REAPER_AMBIENCE_DUCK_LEVEL = 0.25;
+
 export interface ReaperSoundPlayer {
   play(id: SoundId, options?: SoundOptions): PlayingSound | null;
+  duckAmbience?(token: string, level: number): void;
+  releaseAmbienceDuck?(token: string): void;
 }
 
 /** Crossfade when a stage hands over to the next one. */
@@ -59,9 +64,13 @@ export class ReaperAudioController {
       this.stop(petId);
       return;
     }
+    const wasEmpty = this.active.size === 0;
     current?.sound?.stop(STAGE_HANDOVER_FADE);
     this.stages[petId] = stage;
     this.active.set(petId, { stage, sound: this.player.play(soundId) });
+    if (wasEmpty) {
+      this.player.duckAmbience?.(REAPER_AMBIENCE_DUCK_TOKEN, REAPER_AMBIENCE_DUCK_LEVEL);
+    }
   }
 
   stop(petId: string, fadeSeconds = STOP_FADE): void {
@@ -70,6 +79,9 @@ export class ReaperAudioController {
     if (!current) return;
     this.active.delete(petId);
     current.sound?.stop(fadeSeconds);
+    if (this.active.size === 0) {
+      this.player.releaseAmbienceDuck?.(REAPER_AMBIENCE_DUCK_TOKEN);
+    }
   }
 
   stopAll(fadeSeconds = STOP_FADE): void {
