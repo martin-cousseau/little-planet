@@ -2,7 +2,9 @@ import { readFileSync } from 'node:fs';
 // @vitest-environment happy-dom
 import { act, createElement, createRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { scaleWorldPx, screenToWorld, type CameraState } from '@/engine/isoMath';
 import { buildWalkGrid } from '@/engine/pathfinding';
+import { getMoodBadgeScreenMetrics, MOOD_BADGE_DIAMETER } from '@/features/mood/moodBadgeMetrics';
 import { audioEngine, SOUND_IDS } from '@/lib/audio';
 import { renderSound, SOUND_DEFINITIONS } from '@/lib/audio/synthSfx';
 import { MockAudioContext } from '@/lib/audio/__tests__/mockAudioContext';
@@ -26,20 +28,45 @@ import { mockProxy } from '@/features/shared/__tests__/server';
 import type { WorldView } from '@/features/shared/worldView';
 import {
   buildPinsChannelName,
+  clampPinComposerPosition,
   createInitialExpansionSnapshot,
   createPinStore,
   type PinStoreApi,
   formatPinRemainingTime,
+  getPinBubbleDomScale,
+  getPinBubbleScreenBounds,
+  getPinBubbleScreenScale,
+  getPinMarkerScreenBounds,
+  getPinScaledMetrics,
   isPinActive,
   LOCAL_PIN_AUTHOR_ID,
   MapPinsOverlay,
   MapPinsRealtimeChannel,
+  PIN_ACTION_BUTTON_WORLD,
+  PIN_ACTION_ICON_WORLD,
+  PIN_BUBBLE_HEADER_ICON_BOX_WORLD,
+  PIN_BUBBLE_LOW_ZOOM_FLOOR,
+  PIN_BUBBLE_LOW_ZOOM_SLOPE,
+  PIN_BUBBLE_MAX_WIDTH_WORLD,
+  PIN_BUBBLE_META_SIZE_WORLD,
+  PIN_BUBBLE_PADDING_X_WORLD,
+  PIN_BUBBLE_TEXT_SIZE_WORLD,
+  PIN_COLLAPSED_DIAMETER_WORLD,
+  PIN_COLLAPSED_ICON_WORLD,
   PIN_COLLAPSE_RADIUS,
+  PIN_COMPOSER_EDGE_MARGIN_PX,
+  PIN_COMPOSER_EST_HEIGHT_CSS,
+  PIN_COMPOSER_TOP_CLEARANCE_PX,
+  PIN_EDIT_CARD_WIDTH_CSS,
   PIN_EXPAND_RADIUS,
+  PIN_PREVIEW_DIAMETER_WORLD,
+  PIN_PREVIEW_ICON_WORLD,
   PIN_TTL_MS,
+  PIN_VIEWPORT_EDGE_MARGIN_PX,
   PinPlacementUi,
   type PinsRealtimeClient,
   pruneExpiredPins,
+  scalePinBubblePx,
   stepPinExpansionState,
   usePinStore,
 } from '../index';
@@ -774,8 +801,8 @@ describe('pin icons use the app SVG icon family', () => {
       const preview = document.querySelector('[data-testid="map-pin-preview"]')!;
       const cases = [
         { element: hud, expected: pinSvg, size: 20 },
-        { element: collapsed, expected: mailSvg, size: 16 },
-        { element: preview, expected: mailSvg, size: 18 },
+        { element: collapsed, expected: mailSvg, size: PIN_COLLAPSED_ICON_WORLD },
+        { element: preview, expected: mailSvg, size: PIN_PREVIEW_ICON_WORLD },
       ];
       for (const { element, expected, size } of cases) {
         expect(element).not.toBeNull();
@@ -996,6 +1023,423 @@ describe('pinned notes are visible to all space members and sync live', () => {
       expect(storeB.getState().pins.map((pin) => pin.id)).toEqual(['pin-missed-a']);
     } finally {
       storeB.getState().reset();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 7. Mood-proportioned zoom scaling, low-zoom bubble readability & clamping (LIT-137)
+// ---------------------------------------------------------------------------
+
+describe('zoom-scaled pin sizing relative to mood emojis (LIT-137)', () => {
+  it('keeps collapsed markers & previews linearly world-scaled like mood emojis and applies the continuous readable scale to unwrapped bubbles', () => {
+    const expectedCollapsedRatio = PIN_COLLAPSED_DIAMETER_WORLD / MOOD_BADGE_DIAMETER;
+
+    expect(PIN_COLLAPSED_DIAMETER_WORLD).toBe(24);
+    expect(PIN_PREVIEW_DIAMETER_WORLD).toBe(MOOD_BADGE_DIAMETER);
+    expect(PIN_BUBBLE_TEXT_SIZE_WORLD).toBe(12);
+    expect(PIN_BUBBLE_TEXT_SIZE_WORLD).toBeLessThan(13);
+    expect(PIN_ACTION_BUTTON_WORLD).toBe(24);
+    expect(PIN_ACTION_ICON_WORLD).toBe(13);
+    expect(PIN_BUBBLE_MAX_WIDTH_WORLD).toBe(156);
+    expect(PIN_BUBBLE_LOW_ZOOM_FLOOR).toBe(0.85);
+    expect(PIN_BUBBLE_LOW_ZOOM_SLOPE).toBe(0.15);
+
+    // Continuity at zoom = 1 and strict monotonicity across the full zoom range.
+    const sortedZooms = [0.05, 0.127, 0.25, 0.455, 0.55, 0.999, 1, 1.001, 1.5, 2, 3];
+    let prevBubbleScale = 0;
+    for (const zoom of sortedZooms) {
+      const bubbleScale = getPinBubbleScreenScale(zoom);
+      const domScale = getPinBubbleDomScale(zoom);
+      const expectedScale = zoom >= 1 ? zoom : 0.85 + 0.15 * zoom;
+
+      expect(bubbleScale).toBeCloseTo(expectedScale, 8);
+      expect(bubbleScale).toBeGreaterThan(prevBubbleScale);
+      expect(zoom * domScale).toBeCloseTo(bubbleScale, 8);
+      if (zoom >= 1) {
+        expect(domScale).toBe(1);
+      } else {
+        expect(domScale).toBeCloseTo((0.85 + 0.15 * zoom) / zoom, 8);
+      }
+      prevBubbleScale = bubbleScale;
+    }
+    // Continuous transition across zoom = 1.
+    expect(getPinBubbleScreenScale(1)).toBe(1);
+    expect(Math.abs(getPinBubbleScreenScale(0.9999) - getPinBubbleScreenScale(1))).toBeLessThan(1e-4);
+    expect(Math.abs(getPinBubbleScreenScale(1.0001) - getPinBubbleScreenScale(1))).toBeLessThan(2e-4);
+
+    for (const zoom of [0.127, 0.455, 0.55, 1, 1.5, 3]) {
+      const mood = getMoodBadgeScreenMetrics(zoom);
+      const pin = getPinScaledMetrics(zoom);
+      const expectedBubbleScale = getPinBubbleScreenScale(zoom);
+
+      // Collapsed markers & previews remain exact world scale (24 * zoom and 28 * zoom).
+      expect(pin.moodBadgeDiameterPx).toBeCloseTo(mood.diameterPx, 6);
+      expect(pin.collapsedDiameterPx).toBeCloseTo(scaleWorldPx(24, zoom), 6);
+      expect(pin.collapsedIconPx).toBeCloseTo(scaleWorldPx(PIN_COLLAPSED_ICON_WORLD, zoom), 6);
+      expect(pin.previewDiameterPx).toBeCloseTo(scaleWorldPx(28, zoom), 6);
+      expect(pin.previewDiameterPx).toBeCloseTo(mood.diameterPx, 6);
+      expect(pin.collapsedDiameterPx / pin.moodBadgeDiameterPx).toBeCloseTo(
+        expectedCollapsedRatio,
+        6,
+      );
+
+      // Unwrapped reading bubbles & action buttons scale continuously with getPinBubbleScreenScale(zoom).
+      expect(pin.bubbleScreenScale).toBeCloseTo(expectedBubbleScale, 8);
+      expect(pin.bubbleDomScale).toBeCloseTo(getPinBubbleDomScale(zoom), 8);
+      expect(pin.bubbleMaxWidthPx).toBeCloseTo(scalePinBubblePx(156, zoom), 6);
+      expect(pin.bubbleTextSizePx).toBeCloseTo(scalePinBubblePx(12, zoom), 6);
+      expect(pin.bubbleMetaSizePx).toBeCloseTo(scalePinBubblePx(PIN_BUBBLE_META_SIZE_WORLD, zoom), 6);
+      expect(pin.actionButtonPx).toBeCloseTo(scalePinBubblePx(24, zoom), 6);
+      expect(pin.actionIconPx).toBeCloseTo(scalePinBubblePx(13, zoom), 6);
+
+      // For zoom >= 1, bubbles scale identically to mood emojis.
+      if (zoom >= 1) {
+        expect(pin.bubbleMaxWidthPx).toBeCloseTo(scaleWorldPx(156, zoom), 6);
+        expect(pin.bubbleTextSizePx).toBeCloseTo(scaleWorldPx(12, zoom), 6);
+        expect(pin.actionButtonPx).toBeCloseTo(scaleWorldPx(24, zoom), 6);
+        expect(pin.actionIconPx).toBeCloseTo(scaleWorldPx(13, zoom), 6);
+      }
+    }
+
+    // Actual opening camera zooms remain comfortably readable and tappable.
+    const iphoneOpening = getPinScaledMetrics(0.127, 390);
+    expect(iphoneOpening.bubbleScreenScale).toBeCloseTo(0.86905, 5);
+    expect(iphoneOpening.bubbleTextSizePx).toBeGreaterThanOrEqual(10);
+    expect(iphoneOpening.bubbleTextSizePx).toBeCloseTo(12 * 0.86905, 4);
+    expect(iphoneOpening.actionButtonPx).toBeCloseTo(24 * 0.86905, 4);
+    expect(iphoneOpening.actionIconPx).toBeCloseTo(13 * 0.86905, 4);
+    expect(iphoneOpening.bubbleMaxWidthPx).toBeCloseTo(156 * 0.86905, 4);
+
+    const desktopOpening = getPinScaledMetrics(0.455, 1440);
+    expect(desktopOpening.bubbleScreenScale).toBeCloseTo(0.91825, 5);
+    expect(desktopOpening.bubbleTextSizePx).toBeCloseTo(12 * 0.91825, 4);
+    expect(desktopOpening.actionButtonPx).toBeCloseTo(24 * 0.91825, 4);
+    expect(desktopOpening.actionIconPx).toBeCloseTo(13 * 0.91825, 4);
+
+    // Header chrome fits comfortably inside 156 base px without overflowing or crowding the time label.
+    const innerWidthBase = PIN_BUBBLE_MAX_WIDTH_WORLD - PIN_BUBBLE_PADDING_X_WORLD * 2 - 2;
+    const headerFixedChrome =
+      PIN_BUBBLE_HEADER_ICON_BOX_WORLD + 3 + 4 + PIN_ACTION_BUTTON_WORLD * 2 + 2;
+    const availableMetaWidthBase = innerWidthBase - headerFixedChrome;
+    expect(availableMetaWidthBase).toBeGreaterThanOrEqual(60);
+
+    // At high zoom on a narrow mobile screen, bubble max width clamps safely inside viewport margins.
+    const narrowHighZoom = getPinScaledMetrics(3, 390);
+    expect(narrowHighZoom.bubbleMaxWidthPx).toBe(390 - PIN_VIEWPORT_EDGE_MARGIN_PX * 2);
+
+    // Invalid or non-positive zoom values return zero safely.
+    expect(getPinBubbleScreenScale(0)).toBe(0);
+    expect(getPinBubbleScreenScale(-1)).toBe(0);
+    expect(getPinBubbleScreenScale(Number.NaN)).toBe(0);
+    expect(getPinBubbleDomScale(0)).toBe(1);
+    expect(getPinScaledMetrics(0).collapsedDiameterPx).toBe(0);
+    expect(getPinScaledMetrics(-1).bubbleMaxWidthPx).toBe(0);
+    expect(getPinScaledMetrics(Number.NaN).actionButtonPx).toBe(0);
+  });
+
+  it('computes accurate zoom-scaled marker & bubble screen bounds and clamps bubbles horizontally near both viewport edges', () => {
+    const anchor = { x: 200, y: 300 };
+
+    const collapsedAtHalf = getPinMarkerScreenBounds(anchor, 0.5, 'collapsed');
+    const collapsedAtDouble = getPinMarkerScreenBounds(anchor, 2, 'collapsed');
+    expect(collapsedAtHalf.width).toBeCloseTo(PIN_COLLAPSED_DIAMETER_WORLD * 0.5, 6);
+    expect(collapsedAtDouble.width).toBeCloseTo(PIN_COLLAPSED_DIAMETER_WORLD * 2, 6);
+    expect((collapsedAtHalf.left + collapsedAtHalf.right) / 2).toBeCloseTo(anchor.x, 6);
+    expect(collapsedAtDouble.bottom).toBeLessThan(collapsedAtHalf.bottom);
+
+    const previewAtOne = getPinMarkerScreenBounds(anchor, 1, 'preview');
+    expect(previewAtOne.width).toBe(PIN_PREVIEW_DIAMETER_WORLD);
+    expect(previewAtOne.height).toBe(PIN_PREVIEW_DIAMETER_WORLD);
+
+    // Mid-screen unwrapped bubble stays centered on the pin anchor at both low and 1x zoom.
+    const centeredAtOne = getPinBubbleScreenBounds({
+      anchor: { x: 500, y: 400 },
+      zoom: 1,
+      heightWorldPx: 54,
+      viewportWidth: 1000,
+    });
+    expect(centeredAtOne.width).toBe(PIN_BUBBLE_MAX_WIDTH_WORLD);
+    expect(centeredAtOne.tailOffsetPx).toBeCloseTo(centeredAtOne.width / 2, 6);
+    expect(centeredAtOne.left + centeredAtOne.tailOffsetPx).toBeCloseTo(500, 6);
+
+    const centeredAtIphoneZoom = getPinBubbleScreenBounds({
+      anchor: { x: 195, y: 400 },
+      zoom: 0.127,
+      heightWorldPx: 54,
+      viewportWidth: 390,
+    });
+    expect(centeredAtIphoneZoom.width).toBeCloseTo(scalePinBubblePx(156, 0.127), 6);
+    expect(centeredAtIphoneZoom.tailOffsetPx).toBeCloseTo(centeredAtIphoneZoom.width / 2, 6);
+    expect(centeredAtIphoneZoom.left + centeredAtIphoneZoom.tailOffsetPx).toBeCloseTo(195, 6);
+
+    // Near BOTH edges across opening low zooms (iPhone 0.127, desktop 0.455) and high zooms (1.5, 3).
+    const edgeCases = [
+      { viewportWidth: 390, zoom: 0.127, leftAnchorX: 30, rightAnchorX: 360 },
+      { viewportWidth: 1440, zoom: 0.455, leftAnchorX: 30, rightAnchorX: 1410 },
+      { viewportWidth: 390, zoom: 1.5, leftAnchorX: 40, rightAnchorX: 350 },
+      { viewportWidth: 390, zoom: 3, leftAnchorX: 60, rightAnchorX: 330 },
+    ];
+    for (const { viewportWidth, zoom, leftAnchorX, rightAnchorX } of edgeCases) {
+      const nearLeft = getPinBubbleScreenBounds({
+        anchor: { x: leftAnchorX, y: 400 },
+        zoom,
+        heightWorldPx: 54,
+        viewportWidth,
+      });
+      expect(nearLeft.left).toBeGreaterThanOrEqual(PIN_VIEWPORT_EDGE_MARGIN_PX - 1e-6);
+      expect(nearLeft.right).toBeLessThanOrEqual(viewportWidth - PIN_VIEWPORT_EDGE_MARGIN_PX + 1e-6);
+      expect(nearLeft.left + nearLeft.tailOffsetPx).toBeCloseTo(leftAnchorX, 6);
+
+      const nearRight = getPinBubbleScreenBounds({
+        anchor: { x: rightAnchorX, y: 400 },
+        zoom,
+        heightWorldPx: 54,
+        viewportWidth,
+      });
+      expect(nearRight.left).toBeGreaterThanOrEqual(PIN_VIEWPORT_EDGE_MARGIN_PX - 1e-6);
+      expect(nearRight.right).toBeLessThanOrEqual(viewportWidth - PIN_VIEWPORT_EDGE_MARGIN_PX + 1e-6);
+      expect(nearRight.left + nearRight.tailOffsetPx).toBeCloseTo(rightAnchorX, 6);
+    }
+
+    // Far off-screen pin stays anchored to its world point instead of detaching onto the viewport edge.
+    const offscreen = getPinBubbleScreenBounds({
+      anchor: { x: -200, y: 400 },
+      zoom: 0.127,
+      heightWorldPx: 54,
+      viewportWidth: 390,
+    });
+    expect(offscreen.left + offscreen.tailOffsetPx).toBeCloseTo(-200, 6);
+    expect(offscreen.right).toBeLessThan(0);
+
+    // Unzoomed inline edit card keeps its 1:1 CSS width at any zoom and clamps inside both mobile edges.
+    const editNearRight = getPinBubbleScreenBounds({
+      anchor: { x: 360, y: 400 },
+      zoom: 0.127,
+      widthWorldPx: PIN_EDIT_CARD_WIDTH_CSS,
+      heightWorldPx: 140,
+      viewportWidth: 390,
+      unzoomed: true,
+    });
+    expect(editNearRight.width).toBe(PIN_EDIT_CARD_WIDTH_CSS);
+    expect(editNearRight.right).toBeLessThanOrEqual(390 - PIN_VIEWPORT_EDGE_MARGIN_PX + 1e-6);
+    expect(editNearRight.left + editNearRight.tailOffsetPx).toBeCloseTo(360, 6);
+
+    const editNearLeft = getPinBubbleScreenBounds({
+      anchor: { x: 30, y: 400 },
+      zoom: 0.127,
+      widthWorldPx: PIN_EDIT_CARD_WIDTH_CSS,
+      heightWorldPx: 140,
+      viewportWidth: 390,
+      unzoomed: true,
+    });
+    expect(editNearLeft.width).toBe(PIN_EDIT_CARD_WIDTH_CSS);
+    expect(editNearLeft.left).toBeGreaterThanOrEqual(PIN_VIEWPORT_EDGE_MARGIN_PX - 1e-6);
+    expect(editNearLeft.left + editNearLeft.tailOffsetPx).toBeCloseTo(30, 6);
+  });
+
+  it('positions PinPlacementUi composer clear of the zoom-scaled preview marker and flips below near the top HUD', () => {
+    const lowZoom = clampPinComposerPosition({
+      anchorScreen: { x: 400, y: 420 },
+      zoom: 0.5,
+      viewportWidth: 1000,
+      viewportHeight: 800,
+    });
+    const highZoom = clampPinComposerPosition({
+      anchorScreen: { x: 400, y: 420 },
+      zoom: 2.5,
+      viewportWidth: 1000,
+      viewportHeight: 800,
+    });
+    const lowPreview = getPinMarkerScreenBounds({ x: 400, y: 420 }, 0.5, 'preview');
+    const highPreview = getPinMarkerScreenBounds({ x: 400, y: 420 }, 2.5, 'preview');
+
+    expect(lowZoom.placement).toBe('above');
+    expect(highZoom.placement).toBe('above');
+    expect(lowZoom.top + PIN_COMPOSER_EST_HEIGHT_CSS).toBeLessThan(lowPreview.top);
+    expect(highZoom.top + PIN_COMPOSER_EST_HEIGHT_CSS).toBeLessThan(highPreview.top);
+    // Higher zoom produces a taller preview marker, pushing the composer higher to stay clear.
+    expect(highZoom.top).toBeLessThan(lowZoom.top);
+
+    // Near top HUD -> flips below the pin anchor cleanly.
+    const nearTop = clampPinComposerPosition({
+      anchorScreen: { x: 20, y: 110 },
+      zoom: 1.5,
+      viewportWidth: 390,
+      viewportHeight: 844,
+      keyboardInset: 260,
+    });
+    expect(nearTop.placement).toBe('below');
+    expect(nearTop.top).toBeGreaterThan(110);
+    expect(nearTop.top).toBeGreaterThanOrEqual(PIN_COMPOSER_TOP_CLEARANCE_PX);
+    expect(nearTop.left).toBe(PIN_COMPOSER_EDGE_MARGIN_PX);
+  });
+
+  it('applies the continuous bubble scale transform to the DOM anchored at the pin origin, preserves iOS-safe inline editing, and scopes transform-origin to pins', async () => {
+    vi.useFakeTimers();
+    let activeCamera: CameraState = { originX: 195, originY: 420, zoom: 0.127 };
+    const viewRef = createRef<WorldView | null>();
+    viewRef.current = {
+      screenToWorld: (screen, z = 0) => screenToWorld(screen, activeCamera, z),
+      pickTile: () => ({ x: 10, y: 10, z: 0 }),
+      pickPet: () => null,
+    };
+    const grid = makeStubGrid();
+    const expires_at = new Date(Date.now() + PIN_TTL_MS).toISOString();
+
+    useWorldStore.setState({ userId: 'user-me' });
+    useWorldStore.getState().setLocalPosition({ x: 10, y: 10, z: 0 });
+    usePinStore.setState({
+      mode: 'local',
+      userId: 'user-me',
+      pins: [
+        makePin({ id: 'near-own', user_id: 'user-me', world_x: 10, world_y: 10, expires_at }),
+        makePin({ id: 'far-own', user_id: 'user-me', world_x: 20, world_y: 20, expires_at }),
+      ],
+      hydratedEpoch: 1,
+      pendingPoint: { x: 12, y: 12 },
+    });
+
+    const mounted = await mount(
+      createElement(
+        'div',
+        null,
+        createElement(PinHudButton),
+        createElement(MapPinsOverlay, { view: viewRef, grid }),
+      ),
+    );
+    try {
+      // Advance setTimeout + RAF so useCameraTransform syncs DOM transform & bubble scale vars.
+      await act(async () => {
+        vi.advanceTimersByTime(50);
+      });
+
+      const world = document.querySelector<HTMLElement>('[data-testid="map-pins-world"]')!;
+      const collapsed = document.querySelector<HTMLElement>(
+        '[data-testid="map-pin-collapsed"][data-pin-id="far-own"]',
+      )!;
+      const preview = document.querySelector<HTMLElement>('[data-testid="map-pin-preview"]')!;
+      const expanded = document.querySelector<HTMLElement>(
+        '[data-testid="map-pin-expanded"][data-pin-id="near-own"]',
+      )!;
+      const bubbleScaleWrapper = expanded.closest<HTMLElement>('[data-testid="map-pin-bubble-scale"]')!;
+      const editBtn = expanded.querySelector<HTMLElement>('[data-testid="map-pin-edit-button"]')!;
+      const deleteBtn = expanded.querySelector<HTMLElement>('[data-testid="map-pin-delete-button"]')!;
+      const textEl = expanded.querySelector<HTMLElement>('[data-testid="map-pin-text"]')!;
+      const hudBtn = document.querySelector<HTMLElement>('[data-testid="pin-note-button"]')!;
+
+      // Camera transform & continuous bubble scale CSS variables synced from the shared helper at zoom = 0.127.
+      expect(world.dataset.cameraReady).toBe('true');
+      expect(Number(world.style.getPropertyValue('--lp-zoom'))).toBeCloseTo(0.127, 5);
+      expect(Number(world.style.getPropertyValue('--lp-pin-bubble-scale'))).toBeCloseTo(
+        getPinBubbleScreenScale(0.127),
+        5,
+      );
+      expect(Number(world.style.getPropertyValue('--lp-pin-bubble-dom-scale'))).toBeCloseTo(
+        getPinBubbleDomScale(0.127),
+        4,
+      );
+
+      // Zooming to desktop opening zoom (0.455) and high zoom (1.5) updates the DOM vars via the shared helper.
+      activeCamera = { originX: 720, originY: 450, zoom: 0.455 };
+      await act(async () => {
+        vi.advanceTimersByTime(50);
+      });
+      expect(Number(world.style.getPropertyValue('--lp-pin-bubble-scale'))).toBeCloseTo(
+        getPinBubbleScreenScale(0.455),
+        5,
+      );
+      expect(Number(world.style.getPropertyValue('--lp-pin-bubble-dom-scale'))).toBeCloseTo(
+        getPinBubbleDomScale(0.455),
+        4,
+      );
+
+      activeCamera = { originX: 720, originY: 450, zoom: 1.5 };
+      await act(async () => {
+        vi.advanceTimersByTime(50);
+      });
+      expect(Number(world.style.getPropertyValue('--lp-pin-bubble-scale'))).toBeCloseTo(1.5, 5);
+      expect(Number(world.style.getPropertyValue('--lp-pin-bubble-dom-scale'))).toBeCloseTo(1, 5);
+
+      // Collapsed marker & placement preview stay pure world-scaled (no lp-unzoom, no lp-pin-bubble-scale).
+      expect(collapsed.closest('.lp-unzoom')).toBeNull();
+      expect(collapsed.closest('.lp-pin-bubble-scale')).toBeNull();
+      expect(collapsed.dataset.pinScaleMode).toBe('world');
+      expect(preview.closest('.lp-unzoom')).toBeNull();
+      expect(preview.querySelector('.lp-unzoom')).toBeNull();
+      expect(preview.querySelector('.lp-pin-bubble-scale')).toBeNull();
+      expect(preview.dataset.pinScaleMode).toBe('world');
+
+      // Unwrapped reading bubble uses `.lp-pin-bubble-scale` (not `.lp-unzoom`) with readable base sizing.
+      expect(bubbleScaleWrapper).not.toBeNull();
+      expect(bubbleScaleWrapper.className).toContain('lp-pin-bubble-scale');
+      expect(expanded.closest('.lp-unzoom')).toBeNull();
+      expect(expanded.dataset.pinScaleMode).toBe('bubble-scaled');
+      expect(collapsed.className).toContain('h-6');
+      expect(collapsed.className).toContain('w-6');
+      expect(expanded.className).toContain('lp-pin-card-scaled');
+      expect(textEl.className).toContain('text-[12px]');
+      expect(editBtn.className).toContain('h-6');
+      expect(editBtn.className).toContain('w-6');
+      expect(deleteBtn.className).toContain('h-6');
+      expect(deleteBtn.className).toContain('w-6');
+      expect(editBtn.querySelector('svg')?.getAttribute('width')).toBe('13');
+      expect(deleteBtn.querySelector('svg')?.getAttribute('width')).toBe('13');
+
+      // Entering inline edit preserves the <article> node and unzooms ONLY the active edit card with pin-scoped origin.
+      const articleBeforeEdit = expanded;
+      await click(editBtn);
+      const articleDuringEdit = document.querySelector<HTMLElement>(
+        '[data-testid="map-pin-expanded"][data-pin-id="near-own"]',
+      )!;
+      expect(articleDuringEdit).toBe(articleBeforeEdit);
+      expect(articleDuringEdit.dataset.pinScaleMode).toBe('editing-unzoomed');
+      const editWrapper = articleDuringEdit.closest<HTMLElement>('.lp-unzoom');
+      expect(editWrapper).not.toBeNull();
+      expect(editWrapper!.className).toContain('lp-pin-origin');
+      expect(articleDuringEdit.closest('.lp-pin-bubble-scale')).toBeNull();
+      const textarea = articleDuringEdit.querySelector<HTMLTextAreaElement>('textarea')!;
+      expect(textarea).not.toBeNull();
+      expect(textarea.className).toContain('text-[16px]');
+      // Collapsed marker and preview remain in pure world scale while another pin is being edited.
+      expect(collapsed.closest('.lp-unzoom')).toBeNull();
+      expect(preview.querySelector('.lp-unzoom')).toBeNull();
+
+      // Cancelling edit restores the readable bubble scale wrapper immediately.
+      const cancelBtn = [...articleDuringEdit.querySelectorAll<HTMLButtonElement>('button')].find(
+        (btn) => btn.textContent?.trim() === 'Cancel',
+      )!;
+      await click(cancelBtn);
+      expect(articleDuringEdit.dataset.pinScaleMode).toBe('bubble-scaled');
+      expect(articleDuringEdit.closest('.lp-unzoom')).toBeNull();
+      expect(articleDuringEdit.closest('.lp-pin-bubble-scale')).not.toBeNull();
+
+      // HUD pin button remains completely unchanged (48x48 glass pill with 20px PinIcon).
+      expect(hudBtn.className).toContain('h-12');
+      expect(hudBtn.className).toContain('w-12');
+      expect(hudBtn.querySelector('svg')?.getAttribute('width')).toBe('20');
+
+      // Verify phase23.css keeps global .lp-unzoom unchanged (no transform-origin),
+      // scopes transform-origin: 0 0 to pins, and uses --lp-pin-bubble-scale for clamping.
+      const css = readFileSync('src/features/phase23.css', 'utf8');
+      const unzoomBlock = css.match(/\.lp-unzoom\s*\{[^}]*\}/)?.[0] ?? '';
+      expect(unzoomBlock).toContain('scale(calc(1 / var(--lp-zoom, 1)))');
+      expect(unzoomBlock).not.toContain('transform-origin');
+
+      const bubbleScaleBlock = css.match(/\.lp-pin-bubble-scale\s*\{[^}]*\}/)?.[0] ?? '';
+      expect(bubbleScaleBlock).toContain('scale(var(--lp-pin-bubble-dom-scale, 1))');
+      expect(bubbleScaleBlock).toContain('transform-origin: 0 0');
+
+      const pinOriginBlock = css.match(/\.lp-pin-origin\s*\{[^}]*\}/)?.[0] ?? '';
+      expect(pinOriginBlock).toContain('transform-origin: 0 0');
+
+      const cardScaledClampBlock =
+        css.match(/\.lp-world\[data-camera-ready='true'\]\s+\.lp-pin-card-scaled\s*\{[^}]*\}/)?.[0] ??
+        '';
+      expect(cardScaledClampBlock).toContain('--lp-pin-bubble-scale');
+      expect(cardScaledClampBlock).toContain('--pin-sx');
+    } finally {
+      await mounted.unmount();
     }
   });
 });

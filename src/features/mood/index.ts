@@ -53,4 +53,14 @@ export {
   type MoodScope,
 } from './moodStore';
 
+export {
+  MOOD_BADGE_DIAMETER,
+  MOOD_BADGE_EMOJI_SIZE,
+  MOOD_BADGE_MIN_TOUCH_PX,
+  MOOD_BADGE_RADIUS,
+  MOOD_BADGE_TUCK_SCALE,
+  getMoodBadgeScreenMetrics,
+  type MoodBadgeScreenMetrics,
+} from './moodBadgeMetrics';
+
 export { EphemeralMoodPicker, type EphemeralMoodPickerProps } from './EphemeralMoodPicker';

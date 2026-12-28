@@ -4,12 +4,13 @@ import {
   useEffect,
   useRef,
   useState,
+  type CSSProperties,
   type FormEvent,
   type KeyboardEvent,
   type RefObject,
   type SyntheticEvent,
 } from 'react';
-import { worldToScreen } from '@/engine/isoMath';
+import { worldToScreen, type CameraState } from '@/engine/isoMath';
 import { getElevationAt, type WalkGrid } from '@/engine/pathfinding';
 import { MailIcon, PencilIcon, PinIcon } from '@/hud/icons';
 import { useNowTick } from '@/hud/useNowTick';
@@ -23,9 +24,15 @@ import { useCameraTransform, type WorldView } from '../shared/worldView';
 import {
   createInitialExpansionSnapshot,
   formatPinRemainingTime,
+  getPinBubbleDomScale,
+  getPinBubbleScreenScale,
   isPinAuthor,
   LOCAL_PIN_AUTHOR_ID,
+  PIN_ACTION_ICON_WORLD,
+  PIN_BUBBLE_HEADER_ICON_WORLD,
+  PIN_COLLAPSED_ICON_WORLD,
   PIN_MAX_LENGTH,
+  PIN_PREVIEW_ICON_WORLD,
   sanitizePinText,
   stepPinExpansionState,
   type PinExpansionSnapshot,
@@ -40,6 +47,13 @@ const COUNTER_FROM = PIN_MAX_LENGTH - 40;
 
 function stopWorldEvent(event: SyntheticEvent) {
   event.stopPropagation();
+}
+
+function syncPinBubbleScaleVars(camera: CameraState, element: HTMLElement): void {
+  const screenScale = getPinBubbleScreenScale(camera.zoom);
+  const domScale = getPinBubbleDomScale(camera.zoom);
+  element.style.setProperty('--lp-pin-bubble-scale', screenScale.toFixed(5));
+  element.style.setProperty('--lp-pin-bubble-dom-scale', domScale.toFixed(5));
 }
 
 interface PinCardProps {
@@ -126,37 +140,72 @@ function MapPinItem({
   return (
     <div
       className="absolute"
-      style={{ left: origin.x, top: origin.y, zIndex }}
+      style={
+        {
+          left: origin.x,
+          top: origin.y,
+          zIndex,
+          '--pin-wx': `${origin.x}px`,
+        } as CSSProperties
+      }
       data-pin-id={pin.id}
     >
-      <div className="lp-unzoom">
+      {/* Keep a single wrapper so toggling inline edit preserves the <article> node:
+          collapsed markers stay in pure world scale (24 x zoom), unwrapped reading bubbles
+          apply the continuous readable scale anchored at the pin origin (0, 0), and active
+          editing unzooms to 1:1 CSS px so iOS 16px textareas never auto-zoom. */}
+      <div
+        data-testid={expanded && !isEditing ? 'map-pin-bubble-scale' : undefined}
+        className={
+          expanded
+            ? isEditing
+              ? 'lp-unzoom lp-pin-origin'
+              : 'lp-pin-bubble-scale'
+            : undefined
+        }
+      >
         {expanded ? (
           <article
             data-testid="map-pin-expanded"
             data-pin-id={pin.id}
+            data-pin-scale-mode={isEditing ? 'editing-unzoomed' : 'bubble-scaled'}
             onPointerDown={stopWorldEvent}
             onPointerUp={stopWorldEvent}
             onTouchStart={stopWorldEvent}
             onTouchEnd={stopWorldEvent}
             onClick={stopWorldEvent}
             onWheel={stopWorldEvent}
-            className={`lp-pin-card lp-pin-unwrap absolute bottom-3 left-0 w-[232px] max-w-[calc(100vw-32px)] -translate-x-1/2 select-text rounded-[18px] p-2.5 text-left ${
-              interactive ? 'pointer-events-auto' : 'pointer-events-none opacity-65'
-            }`}
+            className={
+              isEditing
+                ? `lp-pin-card lp-pin-card-editing absolute bottom-3 left-0 w-[216px] max-w-[calc(100vw-24px)] select-text rounded-[14px] p-2 text-left ${
+                    interactive ? 'pointer-events-auto' : 'pointer-events-none opacity-65'
+                  }`
+                : `lp-pin-card lp-pin-card-scaled lp-pin-unwrap absolute bottom-[8px] left-0 w-max select-text rounded-[12px] px-[7px] py-[6px] text-left ${
+                    interactive ? 'pointer-events-auto' : 'pointer-events-none opacity-65'
+                  }`
+            }
           >
-            <div className="flex items-center justify-between gap-1.5">
-              <div className="flex min-w-0 items-center gap-1.5">
+            <div
+              className={`flex min-w-0 items-center justify-between ${
+                isEditing ? 'gap-1.5' : 'gap-1'
+              }`}
+            >
+              <div className={`flex min-w-0 items-center ${isEditing ? 'gap-1.5' : 'gap-[3px]'}`}>
                 <span
                   aria-hidden="true"
                   data-testid="map-pin-card-icon"
-                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#8a5a32]"
+                  className={`flex shrink-0 items-center justify-center rounded-full text-[#8a5a32] ${
+                    isEditing ? 'h-5 w-5' : 'h-4 w-4'
+                  }`}
                 >
-                  <PinIcon size={14} />
+                  <PinIcon size={isEditing ? 12 : PIN_BUBBLE_HEADER_ICON_WORLD} />
                 </span>
                 {remaining && (
                   <span
                     data-testid="map-pin-remaining"
-                    className="lp-tabular truncate text-[11px] font-medium text-[#7c6556]"
+                    className={`lp-tabular truncate font-medium text-[#7c6556] ${
+                      isEditing ? 'text-[11px]' : 'text-[10px] leading-none'
+                    }`}
                   >
                     {remaining}
                   </span>
@@ -164,16 +213,16 @@ function MapPinItem({
               </div>
 
               {isOwn && !isEditing && (
-                <div className="flex shrink-0 items-center gap-0.5">
+                <div className="flex shrink-0 items-center gap-[2px]">
                   <button
                     type="button"
                     data-testid="map-pin-edit-button"
                     onClick={() => onStartEdit(pin.id)}
                     aria-label="Edit pinned note"
                     title="Edit note"
-                    className="flex h-7 w-7 items-center justify-center rounded-full text-[#5d4639] transition-colors hover:bg-[#2a1d18]/10 active:scale-95"
+                    className="lp-pin-action-btn flex h-6 w-6 items-center justify-center rounded-full text-[#5d4639] transition-colors hover:bg-[#2a1d18]/10 active:scale-95"
                   >
-                    <PencilIcon size={14} />
+                    <PencilIcon size={PIN_ACTION_ICON_WORLD} />
                   </button>
                   <button
                     type="button"
@@ -181,9 +230,9 @@ function MapPinItem({
                     onClick={() => void onDelete(pin.id)}
                     aria-label="Delete pinned note"
                     title="Delete note"
-                    className="flex h-7 w-7 items-center justify-center rounded-full text-[#8d3c32] transition-colors hover:bg-[#c84f40]/15 active:scale-95"
+                    className="lp-pin-action-btn flex h-6 w-6 items-center justify-center rounded-full text-[#8d3c32] transition-colors hover:bg-[#c84f40]/15 active:scale-95"
                   >
-                    <TrashIcon size={14} />
+                    <TrashIcon size={PIN_ACTION_ICON_WORLD} />
                   </button>
                 </div>
               )}
@@ -229,7 +278,7 @@ function MapPinItem({
             ) : (
               <p
                 data-testid="map-pin-text"
-                className="mt-1 break-words whitespace-pre-wrap px-0.5 text-[13px] leading-[1.4] font-medium text-[#2a1d18]"
+                className="mt-[3px] break-words whitespace-pre-wrap px-[1px] text-[12px] leading-[1.32] font-medium text-[#2a1d18]"
               >
                 {pin.text}
               </p>
@@ -237,7 +286,9 @@ function MapPinItem({
 
             <span
               aria-hidden="true"
-              className="lp-pin-card-tail pointer-events-none absolute -bottom-1.5 left-1/2 h-3 w-3 -translate-x-1/2 rotate-45"
+              className={`lp-pin-card-tail pointer-events-none absolute -translate-x-1/2 rotate-45 ${
+                isEditing ? '-bottom-[5px] h-2.5 w-2.5' : '-bottom-[4px] h-2 w-2'
+              }`}
             />
           </article>
         ) : (
@@ -247,19 +298,20 @@ function MapPinItem({
             role="img"
             data-testid="map-pin-collapsed"
             data-pin-id={pin.id}
+            data-pin-scale-mode="world"
             aria-label="Pinned note. Walk closer to read it"
-            className={`lp-pin-badge pointer-events-none absolute bottom-1 left-0 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full text-[#8a5a32] ${
+            className={`lp-pin-badge pointer-events-none absolute bottom-[3px] left-0 flex h-6 w-6 -translate-x-1/2 items-center justify-center rounded-full text-[#8a5a32] ${
               interactive ? '' : 'opacity-65'
             }`}
           >
-            <MailIcon size={16} />
+            <MailIcon size={PIN_COLLAPSED_ICON_WORLD} />
           </div>
         )}
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute left-0 top-0 h-1.5 w-5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#1a110d]/35 blur-[1.5px]"
-        />
       </div>
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute left-0 top-0 h-[4px] w-[14px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#1a110d]/35 blur-[1px]"
+      />
     </div>
   );
 }
@@ -275,7 +327,7 @@ export interface MapPinsOverlayProps {
  */
 export function MapPinsOverlay({ view, grid }: MapPinsOverlayProps) {
   const worldRef = useRef<HTMLDivElement>(null);
-  useCameraTransform(worldRef, view);
+  useCameraTransform(worldRef, view, syncPinBubbleScaleVars);
 
   const pins = usePinStore((state) => state.pins);
   const pendingPoint = usePinStore((state) => state.pendingPoint);
@@ -368,18 +420,17 @@ export function MapPinsOverlay({ view, grid }: MapPinsOverlayProps) {
       {pendingScreen && (
         <div
           data-testid="map-pin-preview"
+          data-pin-scale-mode="world"
           className="pointer-events-none absolute"
           style={{ left: pendingScreen.x, top: pendingScreen.y, zIndex: PIN_PREVIEW_Z }}
         >
-          <div className="lp-unzoom">
-            <div className="lp-pin-badge lp-placing absolute bottom-1 left-0 flex h-9 w-9 -translate-x-1/2 items-center justify-center rounded-full text-[#8a5a32] ring-2 ring-[var(--lp-accent-honey)]">
-              <MailIcon size={18} />
-            </div>
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute left-0 top-0 h-1.5 w-5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#1a110d]/35 blur-[1.5px]"
-            />
+          <div className="lp-pin-badge lp-placing absolute bottom-[3px] left-0 flex h-7 w-7 -translate-x-1/2 items-center justify-center rounded-full text-[#8a5a32] ring-[1.5px] ring-[var(--lp-accent-honey)]">
+            <MailIcon size={PIN_PREVIEW_ICON_WORLD} />
           </div>
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute left-0 top-0 h-[4px] w-[14px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#1a110d]/35 blur-[1px]"
+          />
         </div>
       )}
     </div>

@@ -1,7 +1,61 @@
+import { scaleWorldPx, type ScreenPoint } from '@/engine/isoMath';
+import { getMoodBadgeScreenMetrics, MOOD_BADGE_DIAMETER } from '@/features/mood/moodBadgeMetrics';
 import type { MapPinnedNote } from '@/lib/supabase/client';
 
 /** 24-hour lifetime for pinned map notes. */
 export const PIN_TTL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * World-pixel geometry for map pins, proportioned relative to the floating mood badge
+ * (`MOOD_BADGE_DIAMETER = 28` world px) so both scale identically with `camera.zoom`.
+ */
+export const PIN_COLLAPSED_DIAMETER_WORLD = 24;
+export const PIN_COLLAPSED_ICON_WORLD = 12;
+export const PIN_PREVIEW_DIAMETER_WORLD = MOOD_BADGE_DIAMETER;
+export const PIN_PREVIEW_ICON_WORLD = 14;
+export const PIN_MARKER_ANCHOR_OFFSET_WORLD = 3;
+export const PIN_SHADOW_WIDTH_WORLD = 14;
+export const PIN_SHADOW_HEIGHT_WORLD = 4;
+
+/**
+ * Continuous low-zoom readability curve for unwrapped reading bubbles:
+ * - `zoom >= 1`: `zoom` (identical to floating mood badges)
+ * - `0 < zoom < 1`: `0.85 + 0.15 * zoom` (monotonic and readable at low opening zooms)
+ */
+export const PIN_BUBBLE_LOW_ZOOM_FLOOR = 0.85;
+export const PIN_BUBBLE_LOW_ZOOM_SLOPE = 0.15;
+
+/** Compact base-pixel geometry for unwrapped pinned note bubbles (1:1 at `zoom = 1`, scaled by `getPinBubbleScreenScale`). */
+export const PIN_BUBBLE_MIN_WIDTH_WORLD = 84;
+export const PIN_BUBBLE_MAX_WIDTH_WORLD = 156;
+export const PIN_BUBBLE_PADDING_X_WORLD = 7;
+export const PIN_BUBBLE_PADDING_Y_WORLD = 6;
+export const PIN_BUBBLE_RADIUS_WORLD = 12;
+export const PIN_BUBBLE_TEXT_SIZE_WORLD = 12;
+export const PIN_BUBBLE_META_SIZE_WORLD = 10;
+export const PIN_BUBBLE_HEADER_ICON_BOX_WORLD = 16;
+export const PIN_BUBBLE_HEADER_ICON_WORLD = 10;
+export const PIN_BUBBLE_ANCHOR_OFFSET_WORLD = 8;
+export const PIN_BUBBLE_TAIL_SIZE_WORLD = 8;
+export const PIN_BUBBLE_TAIL_INSET_WORLD = 14;
+
+/** Action button geometry inside an unwrapped note card (base px, scaled by `getPinBubbleScreenScale`). */
+export const PIN_ACTION_BUTTON_WORLD = 24;
+export const PIN_ACTION_ICON_WORLD = 13;
+
+/** Viewport margin (CSS px) used when clamping unwrapped note bubbles and edit cards. */
+export const PIN_VIEWPORT_EDGE_MARGIN_PX = 12;
+
+/** Unzoomed 1:1 CSS dimensions used only while actively editing so iOS 16px textareas stay zoom-free. */
+export const PIN_EDIT_CARD_WIDTH_CSS = 216;
+export const PIN_EDIT_CARD_ANCHOR_OFFSET_CSS = 12;
+export const PIN_EDIT_CARD_TAIL_INSET_CSS = 16;
+
+/** Keyboard-safe placement composer dimensions & margins (CSS px). */
+export const PIN_COMPOSER_WIDTH_CSS = 296;
+export const PIN_COMPOSER_EST_HEIGHT_CSS = 176;
+export const PIN_COMPOSER_EDGE_MARGIN_PX = 14;
+export const PIN_COMPOSER_TOP_CLEARANCE_PX = 68;
 
 /** Maximum trimmed character length matching DB check constraint. */
 export const PIN_MAX_LENGTH = 240;
@@ -141,4 +195,290 @@ export function stepPinExpansionState(
     },
     newlyExpandedIds,
   };
+}
+
+/**
+ * Computes the continuous screen scale for unwrapped reading bubbles:
+ * - For `zoom >= 1`: `zoom` (identical to floating mood emojis).
+ * - For `0 < zoom < 1`: `0.85 + 0.15 * zoom` (monotonic, preserves readability at low zoom).
+ * Returns `0` for invalid or non-positive zoom values.
+ */
+export function getPinBubbleScreenScale(zoom: number): number {
+  if (!Number.isFinite(zoom) || zoom <= 0) return 0;
+  return zoom >= 1
+    ? zoom
+    : PIN_BUBBLE_LOW_ZOOM_FLOOR + PIN_BUBBLE_LOW_ZOOM_SLOPE * zoom;
+}
+
+/**
+ * Computes the local DOM `transform: scale(...)` factor applied to an unwrapped reading
+ * bubble wrapper inside `.lp-world` (which already scales by `zoom`), anchored at the pin's
+ * world position `(0, 0)`, so the net screen scale equals `getPinBubbleScreenScale(zoom)`.
+ * - For `zoom >= 1`: `1`.
+ * - For `0 < zoom < 1`: `(0.85 + 0.15 * zoom) / zoom`.
+ */
+export function getPinBubbleDomScale(zoom: number): number {
+  if (!Number.isFinite(zoom) || zoom <= 0) return 1;
+  if (zoom >= 1) return 1;
+  return getPinBubbleScreenScale(zoom) / zoom;
+}
+
+/** Scales a base unwrapped-bubble dimension (px at `zoom = 1`) to CSS screen pixels. */
+export function scalePinBubblePx(basePx: number, zoom: number): number {
+  if (!Number.isFinite(basePx)) return 0;
+  return scaleWorldPx(basePx, getPinBubbleScreenScale(zoom));
+}
+
+export interface PinScaledMetrics {
+  zoom: number;
+  bubbleScreenScale: number;
+  bubbleDomScale: number;
+  moodBadgeDiameterPx: number;
+  collapsedDiameterPx: number;
+  collapsedIconPx: number;
+  previewDiameterPx: number;
+  previewIconPx: number;
+  markerAnchorOffsetPx: number;
+  bubbleMinWidthPx: number;
+  bubbleMaxWidthPx: number;
+  bubblePaddingXPx: number;
+  bubblePaddingYPx: number;
+  bubbleRadiusPx: number;
+  bubbleTextSizePx: number;
+  bubbleMetaSizePx: number;
+  bubbleHeaderIconBoxPx: number;
+  bubbleHeaderIconPx: number;
+  bubbleAnchorOffsetPx: number;
+  bubbleTailSizePx: number;
+  actionButtonPx: number;
+  actionIconPx: number;
+}
+
+/**
+ * Computes CSS-pixel dimensions of map pins at `zoom`:
+ * - Collapsed markers and placement previews scale linearly with `scaleWorldPx(px, zoom)`,
+ *   matching floating mood badges (`24 * zoom` and `28 * zoom`).
+ * - Unwrapped reading bubbles and action buttons scale continuously with
+ *   `getPinBubbleScreenScale(zoom)`, clamping bubble widths to `viewportWidth` when set.
+ */
+export function getPinScaledMetrics(zoom: number, viewportWidth?: number): PinScaledMetrics {
+  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 0;
+  const bubbleScreenScale = getPinBubbleScreenScale(safeZoom);
+  const bubbleDomScale = getPinBubbleDomScale(safeZoom);
+  const mood = getMoodBadgeScreenMetrics(safeZoom);
+  const maxViewportWidth =
+    viewportWidth !== undefined && Number.isFinite(viewportWidth) && viewportWidth > 0
+      ? Math.max(0, viewportWidth - PIN_VIEWPORT_EDGE_MARGIN_PX * 2)
+      : Infinity;
+
+  return {
+    zoom: safeZoom,
+    bubbleScreenScale,
+    bubbleDomScale,
+    moodBadgeDiameterPx: mood.diameterPx,
+    collapsedDiameterPx: scaleWorldPx(PIN_COLLAPSED_DIAMETER_WORLD, safeZoom),
+    collapsedIconPx: scaleWorldPx(PIN_COLLAPSED_ICON_WORLD, safeZoom),
+    previewDiameterPx: scaleWorldPx(PIN_PREVIEW_DIAMETER_WORLD, safeZoom),
+    previewIconPx: scaleWorldPx(PIN_PREVIEW_ICON_WORLD, safeZoom),
+    markerAnchorOffsetPx: scaleWorldPx(PIN_MARKER_ANCHOR_OFFSET_WORLD, safeZoom),
+    bubbleMinWidthPx: Math.min(scalePinBubblePx(PIN_BUBBLE_MIN_WIDTH_WORLD, safeZoom), maxViewportWidth),
+    bubbleMaxWidthPx: Math.min(scalePinBubblePx(PIN_BUBBLE_MAX_WIDTH_WORLD, safeZoom), maxViewportWidth),
+    bubblePaddingXPx: scalePinBubblePx(PIN_BUBBLE_PADDING_X_WORLD, safeZoom),
+    bubblePaddingYPx: scalePinBubblePx(PIN_BUBBLE_PADDING_Y_WORLD, safeZoom),
+    bubbleRadiusPx: scalePinBubblePx(PIN_BUBBLE_RADIUS_WORLD, safeZoom),
+    bubbleTextSizePx: scalePinBubblePx(PIN_BUBBLE_TEXT_SIZE_WORLD, safeZoom),
+    bubbleMetaSizePx: scalePinBubblePx(PIN_BUBBLE_META_SIZE_WORLD, safeZoom),
+    bubbleHeaderIconBoxPx: scalePinBubblePx(PIN_BUBBLE_HEADER_ICON_BOX_WORLD, safeZoom),
+    bubbleHeaderIconPx: scalePinBubblePx(PIN_BUBBLE_HEADER_ICON_WORLD, safeZoom),
+    bubbleAnchorOffsetPx: scalePinBubblePx(PIN_BUBBLE_ANCHOR_OFFSET_WORLD, safeZoom),
+    bubbleTailSizePx: scalePinBubblePx(PIN_BUBBLE_TAIL_SIZE_WORLD, safeZoom),
+    actionButtonPx: scalePinBubblePx(PIN_ACTION_BUTTON_WORLD, safeZoom),
+    actionIconPx: scalePinBubblePx(PIN_ACTION_ICON_WORLD, safeZoom),
+  };
+}
+
+export interface PinScreenBounds {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Screen-pixel bounding box of a collapsed or placement-preview mail marker anchored
+ * at `anchor` (in CSS viewport coordinates) at `zoom`.
+ */
+export function getPinMarkerScreenBounds(
+  anchor: ScreenPoint,
+  zoom: number,
+  variant: 'collapsed' | 'preview' = 'collapsed',
+): PinScreenBounds {
+  const diameterWorld =
+    variant === 'preview' ? PIN_PREVIEW_DIAMETER_WORLD : PIN_COLLAPSED_DIAMETER_WORLD;
+  const diameter = scaleWorldPx(diameterWorld, zoom);
+  const offset = scaleWorldPx(PIN_MARKER_ANCHOR_OFFSET_WORLD, zoom);
+  const half = diameter / 2;
+  const bottom = anchor.y - offset;
+  return {
+    left: anchor.x - half,
+    right: anchor.x + half,
+    top: bottom - diameter,
+    bottom,
+    width: diameter,
+    height: diameter,
+  };
+}
+
+export interface PinBubbleBoundsInput {
+  anchor: ScreenPoint;
+  zoom: number;
+  /** Bubble width in world pixels (or CSS pixels when `unzoomed` is true). Defaults to `PIN_BUBBLE_MAX_WIDTH_WORLD`. */
+  widthWorldPx?: number;
+  /** Bubble height in world pixels (or CSS pixels when `unzoomed` is true). */
+  heightWorldPx: number;
+  /** When set, clamps horizontal bounds inside `[edgeMarginPx, viewportWidth - edgeMarginPx]` while keeping the tail attached. */
+  viewportWidth?: number;
+  edgeMarginPx?: number;
+  /** Set true for the unzoomed inline edit card (`scale = 1`). */
+  unzoomed?: boolean;
+}
+
+export interface PinBubbleScreenBounds extends PinScreenBounds {
+  /** Horizontal distance in CSS pixels from `left` to the tail tip (points at `anchor.x`). */
+  tailOffsetPx: number;
+}
+
+/**
+ * Computes the scaled CSS-pixel bounds of an unwrapped pinned note bubble anchored above
+ * `anchor`, mirroring the CSS viewport clamping and anchor-attached tail geometry.
+ * Reading bubbles scale with `getPinBubbleScreenScale(zoom)`; inline edit cards (`unzoomed`)
+ * stay at 1:1 CSS pixels.
+ */
+export function getPinBubbleScreenBounds(input: PinBubbleBoundsInput): PinBubbleScreenBounds {
+  const {
+    anchor,
+    zoom,
+    widthWorldPx = PIN_BUBBLE_MAX_WIDTH_WORLD,
+    heightWorldPx,
+    viewportWidth,
+    edgeMarginPx = PIN_VIEWPORT_EDGE_MARGIN_PX,
+    unzoomed = false,
+  } = input;
+
+  const effectiveScale = unzoomed ? 1 : getPinBubbleScreenScale(zoom);
+  const maxAvailableWidth =
+    viewportWidth !== undefined && Number.isFinite(viewportWidth) && viewportWidth > 0
+      ? Math.max(0, viewportWidth - edgeMarginPx * 2)
+      : Infinity;
+  const width = Math.min(scaleWorldPx(widthWorldPx, effectiveScale), maxAvailableWidth);
+  const height = scaleWorldPx(heightWorldPx, effectiveScale);
+  const anchorOffsetBase = unzoomed
+    ? PIN_EDIT_CARD_ANCHOR_OFFSET_CSS
+    : PIN_BUBBLE_ANCHOR_OFFSET_WORLD;
+  const tailInsetBase = unzoomed ? PIN_EDIT_CARD_TAIL_INSET_CSS : PIN_BUBBLE_TAIL_INSET_WORLD;
+  const anchorOffset = scaleWorldPx(anchorOffsetBase, effectiveScale);
+  const tailInset = Math.min(width / 2, scaleWorldPx(tailInsetBase, effectiveScale));
+
+  let shift = -width / 2;
+  if (viewportWidth !== undefined && Number.isFinite(viewportWidth) && viewportWidth > 0) {
+    const minShift = edgeMarginPx - anchor.x;
+    const maxShift = viewportWidth - edgeMarginPx - anchor.x - width;
+    const clampedToViewport = Math.max(minShift, Math.min(shift, maxShift));
+    shift = Math.max(-width + tailInset, Math.min(clampedToViewport, -tailInset));
+  }
+
+  const left = anchor.x + shift;
+  const bottom = anchor.y - anchorOffset;
+  return {
+    left,
+    right: left + width,
+    top: bottom - height,
+    bottom,
+    width,
+    height,
+    tailOffsetPx: -shift,
+  };
+}
+
+export interface PinComposerPositionInput {
+  anchorScreen: ScreenPoint | null;
+  zoom: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  keyboardInset?: number;
+  composerWidth?: number;
+  composerHeight?: number;
+}
+
+export interface ClampedPinComposerPosition {
+  left: number;
+  top: number;
+  placement: 'above' | 'below';
+}
+
+/**
+ * Anchors and clamps the keyboard-safe note composer above (or below near the top HUD)
+ * the zoom-scaled placement preview marker so it never covers the marker or overflows the viewport.
+ */
+export function clampPinComposerPosition(
+  input: PinComposerPositionInput,
+): ClampedPinComposerPosition {
+  const {
+    anchorScreen,
+    zoom,
+    viewportWidth,
+    viewportHeight,
+    keyboardInset = 0,
+    composerWidth = PIN_COMPOSER_WIDTH_CSS,
+    composerHeight = PIN_COMPOSER_EST_HEIGHT_CSS,
+  } = input;
+
+  const cardWidth = Math.min(
+    composerWidth,
+    Math.max(220, viewportWidth - PIN_COMPOSER_EDGE_MARGIN_PX * 2),
+  );
+  const availableBottom = Math.max(
+    PIN_COMPOSER_TOP_CLEARANCE_PX + composerHeight,
+    viewportHeight - keyboardInset - 12,
+  );
+
+  let targetX = viewportWidth / 2;
+  let targetY = availableBottom - composerHeight / 2;
+  let placement: 'above' | 'below' = 'above';
+
+  if (
+    anchorScreen &&
+    Number.isFinite(anchorScreen.x) &&
+    Number.isFinite(anchorScreen.y) &&
+    Number.isFinite(zoom) &&
+    zoom > 0
+  ) {
+    targetX = anchorScreen.x;
+    const previewBounds = getPinMarkerScreenBounds(anchorScreen, zoom, 'preview');
+    const shadowHalfHeight = scaleWorldPx(PIN_SHADOW_HEIGHT_WORLD / 2, zoom);
+    const aboveTop = previewBounds.top - composerHeight - 10;
+    if (aboveTop >= PIN_COMPOSER_TOP_CLEARANCE_PX) {
+      targetY = aboveTop;
+      placement = 'above';
+    } else {
+      targetY = anchorScreen.y + shadowHalfHeight + 10;
+      placement = 'below';
+    }
+  }
+
+  const left = Math.round(
+    Math.max(
+      PIN_COMPOSER_EDGE_MARGIN_PX,
+      Math.min(targetX - cardWidth / 2, viewportWidth - cardWidth - PIN_COMPOSER_EDGE_MARGIN_PX),
+    ),
+  );
+  const top = Math.round(
+    Math.max(
+      PIN_COMPOSER_TOP_CLEARANCE_PX,
+      Math.min(targetY, availableBottom - composerHeight),
+    ),
+  );
+  return { left, top, placement };
 }

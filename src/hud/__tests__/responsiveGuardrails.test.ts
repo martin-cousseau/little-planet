@@ -227,12 +227,6 @@ const KNOWN_VIOLATIONS: Record<string, readonly AllowlistEntry[]> = {
     },
     {
       rule: 'small-button-without-hit-area',
-      file: 'src/features/pins/MapPinsOverlay.tsx',
-      count: 2,
-      note: '28px pin edit and delete buttons',
-    },
-    {
-      rule: 'small-button-without-hit-area',
       file: 'src/features/pins/PinPlacementUi.tsx',
       count: 1,
       note: '28px pin composer close button',

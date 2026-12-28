@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 import type { CameraState, ScreenPoint, WorldPoint } from '@/engine/isoMath';
 import { TILE_HEIGHT, TILE_WIDTH } from '@/engine/isoMath';
 
@@ -29,20 +29,31 @@ export function deriveCamera(view: Pick<WorldView, 'screenToWorld'>): CameraStat
 export function useCameraTransform(
   element: RefObject<HTMLElement | null>,
   view: RefObject<WorldView | null>,
+  onCameraUpdate?: (camera: CameraState, element: HTMLElement) => void,
 ): void {
+  const onCameraUpdateRef = useRef(onCameraUpdate);
+  useEffect(() => {
+    onCameraUpdateRef.current = onCameraUpdate;
+  }, [onCameraUpdate]);
+
   useEffect(() => {
     let raf = 0;
     let last = '';
     function follow() {
       raf = requestAnimationFrame(follow);
       if (!view.current || !element.current) return;
-      const { originX, originY, zoom } = deriveCamera(view.current);
+      const camera = deriveCamera(view.current);
+      const { originX, originY, zoom } = camera;
       if (!Number.isFinite(zoom) || zoom <= 0) return;
       const transform = `translate(${originX.toFixed(2)}px, ${originY.toFixed(2)}px) scale(${zoom.toFixed(5)})`;
       if (transform === last) return;
       last = transform;
       element.current.style.transform = transform;
       element.current.style.setProperty('--lp-zoom', zoom.toFixed(5));
+      element.current.style.setProperty('--lp-origin-x', `${originX.toFixed(2)}px`);
+      element.current.style.setProperty('--lp-origin-y', `${originY.toFixed(2)}px`);
+      onCameraUpdateRef.current?.(camera, element.current);
+      element.current.dataset.cameraReady = 'true';
     }
     // Frame callbacks run in the order in which they were asked for. The stage
     // mounts after its children, so waiting a moment puts this after the camera

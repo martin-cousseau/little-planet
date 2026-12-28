@@ -178,33 +178,93 @@
     -webkit-user-select: text;
   }
 
-  /* 24h Pinned Map Notes (LIT-118) */
+  /* 24h Pinned Map Notes (LIT-118 / LIT-137: world-space mood-proportioned scale) */
   .lp-pin-badge {
     background: linear-gradient(180deg, #fffaf0 0%, #f4e4c8 100%);
-    border: 1.5px solid rgba(164, 108, 62, 0.55);
+    border: 1.25px solid rgba(164, 108, 62, 0.55);
     box-shadow:
-      0 3px 10px rgba(20, 12, 8, 0.34),
+      0 2px 6px rgba(20, 12, 8, 0.3),
       inset 0 1px 0 rgba(255, 255, 255, 0.85);
   }
 
   .lp-pin-card {
+    --pin-shift: -50%;
+    translate: var(--pin-shift) 0;
     background: linear-gradient(180deg, #fffbf2 0%, #f8ebd4 100%);
     border: 1px solid rgba(182, 128, 78, 0.48);
     box-shadow:
-      0 10px 26px rgba(20, 12, 8, 0.34),
-      0 2px 6px rgba(20, 12, 8, 0.2),
+      0 5px 14px rgba(20, 12, 8, 0.28),
+      0 1px 4px rgba(20, 12, 8, 0.16),
       inset 0 1px 0 rgba(255, 255, 255, 0.9);
-    transform-origin: bottom center;
+    transform-origin: calc(-1 * var(--pin-shift, -50%)) 100%;
+  }
+
+  /* Pin-scoped transform origin anchored at the pin's exact world position (0, 0). */
+  .lp-pin-origin {
+    transform-origin: 0 0;
+  }
+
+  /* Unwrapped reading bubbles scale continuously with camera zoom:
+     zoom for zoom >= 1, and (0.85 + 0.15 * zoom) for zoom < 1, applied inside `.lp-world`
+     via --lp-pin-bubble-dom-scale anchored at the pin's world origin (0, 0). */
+  .lp-pin-bubble-scale {
+    transform: scale(var(--lp-pin-bubble-dom-scale, 1));
+    transform-origin: 0 0;
+  }
+
+  /* Unwrapped reading bubble stays content-sized up to 156 base px and clamps to the
+     viewport using the continuous --lp-pin-bubble-scale factor. */
+  .lp-pin-card-scaled {
+    min-width: min(84px, calc((100vw - 24px) / var(--lp-pin-bubble-scale, 1)));
+    max-width: min(156px, calc((100vw - 24px) / var(--lp-pin-bubble-scale, 1)));
+  }
+
+  .lp-world[data-camera-ready='true'] .lp-pin-card-scaled {
+    --pin-sx: calc(var(--lp-origin-x, 0px) + var(--pin-wx, 0px) * var(--lp-zoom, 1));
+    --pin-min-shift: calc((12px - var(--pin-sx)) / var(--lp-pin-bubble-scale, 1));
+    --pin-max-shift: calc(
+      (100vw - 12px - var(--pin-sx)) / var(--lp-pin-bubble-scale, 1) - 100%
+    );
+    --pin-shift: clamp(
+      calc(-100% + 14px),
+      clamp(var(--pin-min-shift), -50%, var(--pin-max-shift)),
+      -14px
+    );
+  }
+
+  /* Inline edit card stays 1:1 CSS scale (inside `.lp-unzoom`) so iOS 16px textareas never auto-zoom. */
+  .lp-world[data-camera-ready='true'] .lp-pin-card-editing {
+    --pin-sx: calc(var(--lp-origin-x, 0px) + var(--pin-wx, 0px) * var(--lp-zoom, 1));
+    --pin-min-shift: calc(12px - var(--pin-sx));
+    --pin-max-shift: calc(100vw - 12px - var(--pin-sx) - 100%);
+    --pin-shift: clamp(
+      calc(-100% + 16px),
+      clamp(var(--pin-min-shift), -50%, var(--pin-max-shift)),
+      -16px
+    );
   }
 
   .lp-pin-card-tail {
+    left: calc(-1 * var(--pin-shift, -50%));
     background: #f8ebd4;
     border-right: 1px solid rgba(182, 128, 78, 0.48);
     border-bottom: 1px solid rgba(182, 128, 78, 0.48);
   }
 
+  /* Slight vertical hit-area forgiveness for compact edit/delete buttons without bloating layout. */
+  .lp-pin-action-btn {
+    position: relative;
+  }
+
+  .lp-pin-action-btn::after {
+    content: '';
+    position: absolute;
+    inset: -4px -1px;
+    border-radius: 9999px;
+  }
+
   .lp-pin-unwrap {
-    animation: lp-pin-unwrap 260ms var(--lp-ease-spring);
+    animation: lp-pin-unwrap 240ms var(--lp-ease-spring);
   }
 }
 
@@ -217,7 +277,7 @@
 @keyframes lp-pin-unwrap {
   0% {
     opacity: 0;
-    transform: translateY(8px) scale(0.84, 0.58);
+    transform: translateY(5px) scale(0.84, 0.62);
   }
   65% {
     opacity: 1;

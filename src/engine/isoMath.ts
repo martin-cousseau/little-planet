@@ -45,6 +45,16 @@ export function fitZoom({ left, right, top, bottom }: ScreenBounds, width: numbe
 }
 
 /**
+ * Scales a logical world-pixel length into CSS screen pixels at the active camera zoom.
+ * Shared by canvas-drawn world badges (e.g. floating mood emojis) and world-space DOM
+ * overlays (e.g. pinned map notes) so both scale identically with camera zoom.
+ */
+export function scaleWorldPx(worldPx: number, zoom: number): number {
+  if (!Number.isFinite(worldPx) || !Number.isFinite(zoom) || zoom <= 0) return 0;
+  return worldPx * zoom;
+}
+
+/**
  * Project a 3D world tile coordinate (x, y, z) to screen pixels.
  * +x goes south-east (right & down), +y goes south-west (left & down), +z goes up.
  */

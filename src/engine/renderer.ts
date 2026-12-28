@@ -6,11 +6,17 @@ import {
 import {
   drawKissBlush, drawKissGlowBehind, drawKissParticles, sampleKissAnimation,
 } from '@/features/interactions/kissCanvasFx';
+import {
+  MOOD_BADGE_EMOJI_SIZE,
+  MOOD_BADGE_MIN_TOUCH_PX,
+  MOOD_BADGE_RADIUS,
+  MOOD_BADGE_TUCK_SCALE,
+} from '@/features/mood/moodBadgeMetrics';
 import { sortRenderables } from './depthSort';
 import { EMOJI_FONT_STACK, EmojiGlyphCache } from './emojiGlyphCache';
 import {
   clampZoom, ELEVATION_STEP_PX, fitZoom, footprintToAABB, MIN_ZOOM, pickTileAtScreen,
-  projectAABBToScreenBounds, screenToWorld, TILE_HEIGHT, TILE_WIDTH, worldToScreen,
+  projectAABBToScreenBounds, scaleWorldPx, screenToWorld, TILE_HEIGHT, TILE_WIDTH, worldToScreen,
   type CameraState, type ScreenPoint, type WorldPoint,
 } from './isoMath';
 import { Nb3OutfitSheetCache, resolveNb3BaseSheetUrl } from './nb3OutfitRecolor';
@@ -114,14 +120,11 @@ const PET_HEART_BURST_DURATION_SEC = 1.3;
 const PET_PORTAL_FADE_MS = 750;
 /** Fraction of visible opaque pixels below which a pet is treated as fully occluded by architecture. */
 const PET_OCCLUDED_VISIBILITY_THRESHOLD = 0.15;
-/** Floating ephemeral mood badge geometry in logical world pixels. */
-const MOOD_BADGE_RADIUS = 14;
-const MOOD_BADGE_EMOJI_SIZE = 18;
+/** Floating ephemeral mood badge animation parameters (world-pixel geometry in moodBadgeMetrics). */
 const MOOD_BADGE_BOB_AMP = 2.6;
 const MOOD_BADGE_BOB_SPEED = 2.1;
 const MOOD_BADGE_POP_MS = 260;
 const MOOD_BADGE_TUCK_MS = 180;
-const MOOD_BADGE_MIN_TOUCH_PX = 44;
 
 interface MoodBadgeTransitionState {
   emoji: string;
@@ -1590,7 +1593,7 @@ export class IsoRenderer {
 
     const cx = defaultX + (tuckX - defaultX) * tuckT;
     const cy = defaultY + (tuckY - defaultY) * tuckT + bobY * (1 - 0.5 * tuckT);
-    const scale = (1 + (0.76 - 1) * tuckT) * popScale;
+    const scale = (1 + (MOOD_BADGE_TUCK_SCALE - 1) * tuckT) * popScale;
 
     let alpha = fullyOccluded ? OCCLUDED_SILHOUETTE_ALPHA : 1;
     if (player.action === 'sleep') alpha *= 0.82;
@@ -1697,7 +1700,7 @@ export class IsoRenderer {
       const { originX, originY, zoom } = this.view;
       const screenCx = originX + cx * zoom;
       const screenCy = originY + cy * zoom;
-      const hitHalf = Math.max(r * scale * zoom + 4, MOOD_BADGE_MIN_TOUCH_PX / 2);
+      const hitHalf = Math.max(scaleWorldPx(r * scale, zoom) + 4, MOOD_BADGE_MIN_TOUCH_PX / 2);
       this.ownMoodBadgeBounds = {
         left: screenCx - hitHalf,
         right: screenCx + hitHalf,

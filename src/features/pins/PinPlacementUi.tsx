@@ -15,13 +15,9 @@ import { getElevationAt, type WalkGrid } from '@/engine/pathfinding';
 import { CloseIcon, PinIcon } from '@/hud/icons';
 import { useVisualViewportInset } from '@/hud/useVisualViewportInset';
 import { deriveCamera, type WorldView } from '../shared/worldView';
-import { PIN_MAX_LENGTH, sanitizePinText } from './pinHelpers';
+import { clampPinComposerPosition, PIN_MAX_LENGTH, sanitizePinText } from './pinHelpers';
 import { usePinStore } from './pinStore';
 
-const COMPOSER_WIDTH = 296;
-const COMPOSER_EST_HEIGHT = 176;
-const EDGE_MARGIN = 14;
-const TOP_CLEARANCE = 68;
 const COUNTER_FROM = PIN_MAX_LENGTH - 40;
 
 function stopWorldEvent(event: SyntheticEvent) {
@@ -89,39 +85,31 @@ export function PinPlacementUi({ view, grid }: PinPlacementUiProps) {
     }
 
     const computePosition = () => {
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      const cardWidth = Math.min(COMPOSER_WIDTH, Math.max(220, vw - EDGE_MARGIN * 2));
-      const availableBottom = Math.max(TOP_CLEARANCE + COMPOSER_EST_HEIGHT, vh - keyboardInset - 12);
-
-      let targetX = vw / 2;
-      let targetY = availableBottom - COMPOSER_EST_HEIGHT / 2;
+      let anchorScreen: { x: number; y: number } | null = null;
+      let zoom = 1;
 
       if (view.current) {
         const camera = deriveCamera(view.current);
         if (Number.isFinite(camera.zoom) && camera.zoom > 0) {
+          zoom = camera.zoom;
           const elevation = getElevationAt(grid, pendingPoint.x, pendingPoint.y);
           const screen = worldToScreen(
             { x: pendingPoint.x, y: pendingPoint.y, z: elevation },
             camera,
           );
           if (Number.isFinite(screen.x) && Number.isFinite(screen.y)) {
-            targetX = screen.x;
-            // Prefer floating slightly above the pin tip; flip below if near top header.
-            targetY = screen.y - COMPOSER_EST_HEIGHT - 18;
-            if (targetY < TOP_CLEARANCE) {
-              targetY = screen.y + 24;
-            }
+            anchorScreen = screen;
           }
         }
       }
 
-      const left = Math.round(
-        Math.max(EDGE_MARGIN, Math.min(targetX - cardWidth / 2, vw - cardWidth - EDGE_MARGIN)),
-      );
-      const top = Math.round(
-        Math.max(TOP_CLEARANCE, Math.min(targetY, availableBottom - COMPOSER_EST_HEIGHT)),
-      );
+      const { left, top } = clampPinComposerPosition({
+        anchorScreen,
+        zoom,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        keyboardInset,
+      });
       setAnchorPos({ left, top });
     };
 
