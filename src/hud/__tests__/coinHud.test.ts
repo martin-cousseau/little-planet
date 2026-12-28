@@ -257,17 +257,20 @@ describe('top-left Sunlit Coin HUD', () => {
     }
   });
 
-  it('keeps rename and partner presence intact beside the coin pill', async () => {
+  it('keeps partner presence intact beside the coin pill and limits renaming to the wardrobe', async () => {
     const onRenamePartner = vi.fn();
     const view = await mount(createElement(EspressoHud, { onRenamePartner }));
     try {
       expect(coinPill()).not.toBeNull();
-      await click(byLabel('Rename Partner'));
-      // Coin pill stays mounted while inline rename form replaces only the middle identity cell.
+      expect(byLabel('Partner: Local demo')).not.toBeNull();
+      expect(byLabel('Rename Partner')).toBeNull();
+
+      await click(byLabel('Open wardrobe'));
       expect(coinPill()).not.toBeNull();
+      await click(byLabel('Rename Partner'));
       expect(byLabel('Partner nickname')).not.toBeNull();
       await click(byLabel('Cancel'));
-      expect(byLabel('Partner: Local demo')).not.toBeNull();
+      expect(byLabel('Rename Partner')).not.toBeNull();
     } finally {
       await view.unmount();
     }

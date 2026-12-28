@@ -13,10 +13,27 @@ afterEach(() => {
 
 // Server rendering reads the store's initial state, which is the local preview.
 describe('couple controls', () => {
-  it('names the partner and offers a rename in the HUD pill', () => {
+  it('names the partner in the top-bar HUD pill without exposing a rename control', () => {
     const html = renderToStaticMarkup(createElement(EspressoHud));
     expect(html).toContain('aria-label="Partner: Local demo"');
-    expect(html).toContain('aria-label="Rename Partner"');
+    expect(html).toContain('Partner');
+    expect(html).not.toContain('aria-label="Rename');
+    expect(html).not.toContain('aria-label="Partner nickname"');
+    expect(html).not.toContain('<input');
+  });
+
+  it('keeps top-bar hub switcher, coin pill, partner presence, and wardrobe button while limiting rename to the wardrobe', () => {
+    const topBarHtml = renderToStaticMarkup(createElement(EspressoHud));
+    expect(topBarHtml).toContain('data-testid="coin-hud-pill"');
+    expect(topBarHtml).toContain('aria-label="Switch world hub:');
+    expect(topBarHtml).toContain('aria-label="Partner: Local demo"');
+    expect(topBarHtml).toContain('aria-label="Open wardrobe"');
+    expect(topBarHtml).not.toContain('aria-label="Rename');
+    expect(topBarHtml).not.toContain('aria-label="Partner nickname"');
+    expect(topBarHtml).not.toContain('<input');
+
+    const wardrobeHtml = renderToStaticMarkup(createElement(WardrobeSheet, { onClose: () => {} }));
+    expect(wardrobeHtml).toContain('aria-label="Rename Partner"');
   });
 
   it('opens the wardrobe on Me, with the partner one tap away, and renders a crisp NB3 character preview', () => {

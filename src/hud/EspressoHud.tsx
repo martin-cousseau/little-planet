@@ -26,12 +26,10 @@ import {
   GearIcon,
   LockIcon,
   MessageIcon,
-  PencilIcon,
   SendIcon,
   ShirtIcon,
   SmileIcon,
 } from './icons';
-import { PartnerRenameForm } from './PartnerRename';
 import { SettingsSheet } from './SettingsSheet';
 import { useVisualViewportInset } from './useVisualViewportInset';
 import { WardrobeSheet } from './WardrobeSheet';
@@ -148,7 +146,6 @@ export function EspressoHud({
   const pushEmoteBubble = useWorldStore((state) => state.pushEmoteBubble);
 
   const [chatDraft, setChatDraft] = useState('');
-  const [renaming, setRenaming] = useState(false);
   const [switcherLeft, setSwitcherLeft] = useState<number | null>(null);
   const hudRef = useRef<HTMLDivElement | null>(null);
   const coinTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -335,72 +332,54 @@ export function EspressoHud({
             />
 
             {/* Where you are, and who is there with you */}
-            <div className={renaming ? 'lp-hud-identity w-full max-w-[280px]' : 'lp-hud-identity'}>
-              {renaming ? (
-                <div className="lp-glass-pill pointer-events-auto flex h-10 w-full min-w-0 items-center rounded-full pr-1 focus-within:border-[var(--lp-glass-border-focus)] focus-within:bg-[var(--lp-glass-bg-dense)]">
-                  <PartnerRenameForm
-                    onRenamed={onRenamePartner}
-                    onClose={() => setRenaming(false)}
-                  />
-                </div>
-              ) : (
-                <div className="lp-glass-pill pointer-events-auto flex h-10 max-w-full min-w-0 items-center rounded-full pr-1 text-[13px] tracking-[-0.01em]">
+            <div className="lp-hud-identity">
+              <div className="lp-glass-pill pointer-events-auto flex h-10 max-w-full min-w-0 items-center rounded-full pr-1 text-[13px] tracking-[-0.01em]">
+                <button
+                  ref={hubTriggerRef}
+                  type="button"
+                  onClick={() => toggleSheet('hub-switcher')}
+                  aria-expanded={isHubSwitcherOpen}
+                  aria-haspopup="dialog"
+                  aria-label={`Switch world hub: ${hubName}`}
+                  title={hubName}
+                  className="relative flex h-full min-w-0 items-center gap-1.5 rounded-full pl-3 pr-2 font-semibold sm:pl-4 sm:pr-2.5 after:absolute after:-inset-y-[3px] after:inset-x-0"
+                >
+                  <span className="lp-hud-hub-full truncate">{hubName}</span>
+                  <span aria-hidden="true" className="lp-hud-hub-short truncate">
+                    {shortHubName}
+                  </span>
+                  <span aria-hidden="true" className="lp-hud-hub-icon items-center opacity-80">
+                    <ChevronDownIcon size={14} />
+                  </span>
+                  <span className="hidden opacity-50 sm:block">
+                    <ChevronDownIcon size={13} />
+                  </span>
+                </button>
+
+                {/* A long nickname is cut first, down to a few letters, and then the place. */}
+                <div className="lp-hud-partner-slot flex h-[30px] shrink-[9999] items-center rounded-full bg-[#fff6e8]/6">
                   <button
-                    ref={hubTriggerRef}
                     type="button"
-                    onClick={() => toggleSheet('hub-switcher')}
-                    aria-expanded={isHubSwitcherOpen}
-                    aria-haspopup="dialog"
-                    aria-label={`Switch world hub: ${hubName}`}
-                    title={hubName}
-                    className="relative flex h-full min-w-0 items-center gap-1.5 rounded-full pl-3 pr-2 font-semibold sm:pl-4 sm:pr-2.5 after:absolute after:-inset-y-[3px] after:inset-x-0"
+                    onClick={() => {
+                      if (partnerOnline) onFocusPartner?.();
+                    }}
+                    aria-label={
+                      partnerOnline
+                        ? `${partnerNickname} is online (${partnerCue}). Walk over.`
+                        : `${partnerNickname}: ${partnerCue}`
+                    }
+                    className={`relative flex h-full min-w-0 flex-1 items-center gap-2 rounded-full px-3 font-medium after:absolute after:-inset-y-2 after:inset-x-0 ${
+                      partnerOnline ? '' : 'cursor-default'
+                    }`}
                   >
-                    <span className="lp-hud-hub-full truncate">{hubName}</span>
-                    <span aria-hidden="true" className="lp-hud-hub-short truncate">
-                      {shortHubName}
-                    </span>
-                    <span aria-hidden="true" className="lp-hud-hub-icon items-center opacity-80">
-                      <ChevronDownIcon size={14} />
-                    </span>
-                    <span className="hidden opacity-50 sm:block">
-                      <ChevronDownIcon size={13} />
+                    <PresenceDot state={presence} />
+                    <span className="max-w-[160px] truncate">{partnerNickname}</span>
+                    <span className="hidden shrink-0 font-normal text-[var(--lp-glass-muted)] sm:block">
+                      {partnerCue}
                     </span>
                   </button>
-
-                  {/* A long nickname is cut first, down to a few letters, and then the place. */}
-                  <div className="lp-hud-partner-slot flex h-[30px] shrink-[9999] items-center rounded-full bg-[#fff6e8]/6">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (partnerOnline) onFocusPartner?.();
-                      }}
-                      aria-label={
-                        partnerOnline
-                          ? `${partnerNickname} is online (${partnerCue}). Walk over.`
-                          : `${partnerNickname}: ${partnerCue}`
-                      }
-                      className={`relative flex h-full min-w-0 flex-1 items-center gap-2 rounded-full pl-3 font-medium after:absolute after:-inset-y-2 after:inset-x-0 ${
-                        partnerOnline ? '' : 'cursor-default'
-                      }`}
-                    >
-                      <PresenceDot state={presence} />
-                      <span className="max-w-[160px] truncate">{partnerNickname}</span>
-                      <span className="hidden shrink-0 font-normal text-[var(--lp-glass-muted)] sm:block">
-                        {partnerCue}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setRenaming(true)}
-                      aria-label={`Rename ${partnerNickname}`}
-                      title="Rename"
-                      className="relative flex h-full w-[30px] shrink-0 items-center justify-center rounded-full opacity-50 transition-opacity after:absolute after:-inset-y-2 after:-right-1 after:left-0 hover:opacity-100"
-                    >
-                      <PencilIcon size={13} />
-                    </button>
-                  </div>
                 </div>
-              )}
+              </div>
             </div>
 
             <div
