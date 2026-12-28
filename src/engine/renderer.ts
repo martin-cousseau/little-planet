@@ -229,14 +229,20 @@ export class IsoRenderer {
   /** The loaded plate and the version of it that melts into the backdrop. */
   private plate?: { source: SpriteImage; art: SpriteImage };
   private depthMap?: DecodedDepthMap;
-  private depthScratch?: {
+  /**
+   * Dedicated depth-compositing canvases per actor.
+   * Reusing one shared canvas across actors within a single frame breaks on
+   * Safari / iOS WebKit, where ctx.drawImage(offscreenCanvas) is queued
+   * asynchronously and samples the last actor written before GPU flush.
+   */
+  private readonly depthScratches = new Map<string, {
     actor: HTMLCanvasElement | OffscreenCanvas;
     actorCtx: PixelContext;
     visible: HTMLCanvasElement | OffscreenCanvas;
     visibleCtx: PixelContext;
     occluded: HTMLCanvasElement | OffscreenCanvas;
     occludedCtx: PixelContext;
-  };
+  }>();
   private backdrop = FALLBACK_BACKDROP;
   private shadow?: CanvasGradient;
   private floor?: { scene: WorldSceneState; canvas: SpriteImage; x: number; y: number };
@@ -489,8 +495,16 @@ export class IsoRenderer {
     return Math.round(value * scale) / scale;
   }
 
-  private ensureDepthScratch() {
-    if (this.depthScratch) return this.depthScratch;
+  private actorScratchKey(item: Extract<Drawable, { kind: 'player' | 'pet' }>): string {
+    if (item.kind === 'player') {
+      return `player:${item.entity.isLocal ? 'local' : 'partner'}:${item.entity.id}`;
+    }
+    return `pet:${item.entity.id}`;
+  }
+
+  private ensureDepthScratch(key: string) {
+    const existing = this.depthScratches.get(key);
+    if (existing) return existing;
     const factory = this.options.canvasFactory ?? createCanvas;
     const actor = factory(SCRATCH_SIZE, SCRATCH_SIZE);
     const visible = factory(SCRATCH_SIZE, SCRATCH_SIZE);
@@ -505,8 +519,9 @@ export class IsoRenderer {
     ) {
       return null;
     }
-    this.depthScratch = { actor, actorCtx, visible, visibleCtx, occluded, occludedCtx };
-    return this.depthScratch;
+    const created = { actor, actorCtx, visible, visibleCtx, occluded, occludedCtx };
+    this.depthScratches.set(key, created);
+    return created;
   }
 
   private drawShadow(x: number, y: number, strideLiftPx = 0, occluded = false) {
@@ -564,7 +579,7 @@ export class IsoRenderer {
     const { depthMap } = this;
     const { plate } = this.scene;
     if (!depthMap || !plate) return false;
-    const scratch = this.ensureDepthScratch();
+    const scratch = this.ensureDepthScratch(this.actorScratchKey(item));
     if (!scratch) return false;
 
     const { actorCtx, visible, visibleCtx, occluded, occludedCtx } = scratch;
@@ -653,6 +668,35 @@ export class IsoRenderer {
     return isDepthOccluded(depthMap.depth[idx]!, depthMap.overhead[idx] === 1, avatarFootRow, actorZ);
   }
 
+  /** Subtle animated floating Zzz above a sleeping/resting player. */
+  private drawSleepZzz(x: number, y: number, timeSec: number, phaseOffset: number) {
+    const { ctx } = this;
+    if (typeof ctx.fillText !== 'function' || typeof ctx.strokeText !== 'function') return;
+    const letters = ['z', 'z', 'Z'] as const;
+    const sizes = [11, 14, 18] as const;
+    const cycleSec = 2.7;
+    const baseY = y - CELL_SIZE * AVATAR_SCALE + 6;
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    for (let i = 0; i < letters.length; i++) {
+      const t = (((timeSec + phaseOffset + i * (cycleSec / letters.length)) % cycleSec) + cycleSec) % cycleSec / cycleSec;
+      const alpha = (t < 0.2 ? t / 0.2 : t > 0.65 ? (1 - t) / 0.35 : 1) * 0.85;
+      if (alpha <= 0.02) continue;
+      const dx = 10 + i * 7 + Math.sin(t * Math.PI * 2 + i) * 5;
+      const dy = -t * 36;
+      ctx.globalAlpha = alpha;
+      ctx.font = `700 ${sizes[i]}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      ctx.lineWidth = 3.2;
+      ctx.strokeStyle = '#2E1F33';
+      ctx.strokeText(letters[i]!, x + dx, baseY + dy);
+      ctx.fillStyle = '#FFF6E5';
+      ctx.fillText(letters[i]!, x + dx, baseY + dy);
+    }
+    ctx.restore();
+  }
+
   private drawItem(item: Drawable, timeSec: number, now: number) {
     const { ctx } = this;
     if (item.kind === 'furniture') {
@@ -676,6 +720,9 @@ export class IsoRenderer {
 
     if (item.kind === 'pet') return;
     const player = item.entity;
+    if (player.action === 'sleep') {
+      this.drawSleepZzz(x, y, timeSec, player.animPhaseOffset);
+    }
     const { originX, originY, zoom } = this.view;
     this.anchors.push({
       entityId: player.id, displayName: player.displayName, isLocal: player.isLocal,
@@ -753,6 +800,17 @@ export class IsoRenderer {
     // 3. Occlusion and the part of the world above it.
     if (overlay) this.drawPlate(overlay);
     for (const item of [...above, ...foreground]) this.drawItem(item, timeSec, now);
+
+    if (this.depthScratches.size > scene.players.length + scene.pets.length) {
+      const activeKeys = new Set<string>();
+      for (const player of scene.players) {
+        activeKeys.add(`player:${player.isLocal ? 'local' : 'partner'}:${player.id}`);
+      }
+      for (const pet of scene.pets) activeKeys.add(`pet:${pet.id}`);
+      for (const key of this.depthScratches.keys()) {
+        if (!activeKeys.has(key)) this.depthScratches.delete(key);
+      }
+    }
   }
 
   private tick = (now: number) => {
@@ -781,7 +839,7 @@ export class IsoRenderer {
     this.cache.clear();
     this.floor = undefined;
     this.depthMap = undefined;
-    this.depthScratch = undefined;
+    this.depthScratches.clear();
     this.anchors = [];
   }
 }

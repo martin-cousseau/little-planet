@@ -35,7 +35,8 @@ async function loadMembers(spaceId: string, userId: string) {
  * placeholder; nothing about a player is decided in code.
  */
 function outfitOf(member: SpaceMember | undefined, wardrobes: WardrobeState[]) {
-  const row = wardrobes.find((item) => item.user_id === member?.user_id);
+  if (!member) return { ...DEFAULT_OUTFIT };
+  const row = wardrobes.find((item) => item.user_id === member.user_id);
   return parseEquipped(row?.equipped, DEFAULT_OUTFIT);
 }
 

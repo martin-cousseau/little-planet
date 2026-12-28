@@ -6,6 +6,7 @@ import { createStore, type StoreApi } from 'zustand/vanilla';
 import { createAtriumWorld, type AtriumArt } from '@/engine/atriumWorld';
 import { UnifiedMovementController } from '@/engine/input/stickController';
 import type { ScreenPoint, WorldPoint } from '@/engine/isoMath';
+import { OfflinePartnerAi } from '@/engine/offlinePartnerAi';
 import { findPath } from '@/engine/pathfinding';
 import { IsoRenderer } from '@/engine/renderer';
 import type { Direction8, PlayerEntity, SpeechAnchor } from '@/engine/types';
@@ -66,6 +67,7 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<IsoRenderer | null>(null);
   const localRef = useRef<LocalMotion | null>(null);
+  const partnerPosRef = useRef<WorldPoint | null>(null);
   const [world] = useState(() => createAtriumWorld(art));
   const [controller] = useState(() => new UnifiedMovementController());
   const [anchors] = useState(() => createStore<Anchors>(() => ({})));
@@ -113,6 +115,13 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
     };
     localRef.current = local;
 
+    const initialPartner = store().partner;
+    const offlinePartner = new OfflinePartnerAi({
+      position: { x: initialPartner.x, y: initialPartner.y, z: initialPartner.z },
+      facing: toEngineFacing(initialPartner.dir),
+    });
+    partnerPosRef.current = { x: initialPartner.x, y: initialPartner.y, z: initialPartner.z };
+
     const entity = (
       id: string,
       isLocal: boolean,
@@ -127,16 +136,32 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       animPhaseOffset: isLocal ? 0 : 1.7,
     });
 
-    function partnerEntity(now: number): PlayerEntity | null {
+    function partnerEntity(now: number, dt: number): PlayerEntity | null {
       const { partner, spaceId, partnerUserId } = store();
       // Nobody has joined this space yet.
-      if (spaceId && !partnerUserId) return null;
-      const pose = (partner.online && motion.current.sample(now)) || partner;
+      if (spaceId && !partnerUserId) {
+        partnerPosRef.current = null;
+        return null;
+      }
+      if (partner.online) {
+        const pose = motion.current.sample(now) ?? partner;
+        const position = { x: pose.x, y: pose.y, z: pose.z };
+        const facing = toEngineFacing(pose.dir);
+        offlinePartner.syncFromOnline({ position, facing });
+        partnerPosRef.current = position;
+        return entity(partner.id, false, {
+          position,
+          facing,
+          action: toEngineAction(pose.action),
+        });
+      }
+      // Offline partner wanders and naps independently of local player input.
+      const ai = offlinePartner.step(dt, world.grid);
+      partnerPosRef.current = ai.position;
       return entity(partner.id, false, {
-        position: { x: pose.x, y: pose.y, z: pose.z },
-        facing: toEngineFacing(pose.dir),
-        // A partner who is away naps where they were last seen.
-        action: partner.online ? toEngineAction(pose.action) : spaceId ? 'sleep' : 'idle',
+        position: ai.position,
+        facing: ai.facing,
+        action: ai.action,
       });
     }
 
@@ -206,7 +231,7 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       if (local.emote && (moving || now >= local.emote.until)) local.emote = null;
       const action = moving ? 'walk' : (local.emote?.action ?? 'idle');
 
-      const partner = partnerEntity(Date.now());
+      const partner = partnerEntity(Date.now(), dt);
       const players = [localEntity(action)];
       if (partner) players.push(partner);
       renderer.setScene({ ...world.scene, players });
@@ -232,6 +257,7 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       renderer.destroy();
       rendererRef.current = null;
       localRef.current = null;
+      partnerPosRef.current = null;
     };
   }, [anchors, controller, manager, motion, world]);
 
@@ -251,9 +277,11 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
   const handleFocusPartner = useCallback(() => {
     const local = localRef.current;
     if (!local) return;
-    const { x, y } = useWorldStore.getState().partner;
+    const target = partnerPosRef.current ?? useWorldStore.getState().partner;
     // Stop two tiles short. Any closer, one avatar would cover the other.
-    controller.setPath(findPath(world.grid, local.position, { x, y }).slice(0, -2));
+    controller.setPath(
+      findPath(world.grid, local.position, { x: target.x, y: target.y }, { allowNearestReachable: true }).slice(0, -2),
+    );
   }, [controller, world]);
 
   const handleEmote = useCallback(

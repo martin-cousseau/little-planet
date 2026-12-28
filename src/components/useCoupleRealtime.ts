@@ -46,7 +46,7 @@ export function useCoupleRealtime(outfitRev: number, onSessionExpired?: () => vo
     }
 
     async function onPartnerPresence(presence: PresenceStatePayload | null) {
-      if (!presence) {
+      if (!presence || presence.userId === userId) {
         partnerMotion.reset();
         store().setPartnerPresence(null);
         return;
