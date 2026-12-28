@@ -165,4 +165,139 @@ describe('analytics client pagination and validation', () => {
     expect(firstBody.entryIds).toHaveLength(50);
     expect(secondBody.entryIds).toHaveLength(15);
   });
+
+  it('paginates tasks, goals, roomTasks, and roomGoals feeds, normalizes fields, and strips extra columns like title', async () => {
+    const scope = { userId: crypto.randomUUID(), spaceId: crypto.randomUUID() };
+    const [t1, t2, g1, rt1, rg1] = sortedUuids(5);
+
+    const fetchMock = vi
+      .fn()
+      // tasks page 1 & 2
+      .mockResolvedValueOnce(
+        Response.json({
+          viewerId: scope.userId,
+          spaceId: scope.spaceId,
+          rows: [
+            {
+              id: t1,
+              userId: scope.userId,
+              spaceId: scope.spaceId,
+              goalId: g1,
+              scheduledDate: '2026-12-27',
+              isCompleted: true,
+              completedAt: '2026-12-27T12:00:00Z',
+              completedBy: scope.userId,
+              sharedWithPartner: true,
+              createdAt: '2026-12-27T08:00:00Z',
+              title: 'SHOULD_BE_STRIPPED',
+            },
+          ],
+          nextAfterId: t1,
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          viewerId: scope.userId,
+          spaceId: scope.spaceId,
+          rows: [
+            {
+              id: t2,
+              userId: scope.userId,
+              spaceId: scope.spaceId,
+              goalId: null,
+              scheduledDate: null,
+              isCompleted: false,
+              completedAt: null,
+              completedBy: null,
+              sharedWithPartner: false,
+              createdAt: '2026-12-28T08:00:00Z',
+            },
+          ],
+          nextAfterId: null,
+        }),
+      )
+      // goals
+      .mockResolvedValueOnce(
+        Response.json({
+          viewerId: scope.userId,
+          spaceId: scope.spaceId,
+          rows: [
+            {
+              id: g1,
+              userId: scope.userId,
+              spaceId: scope.spaceId,
+              status: 'active',
+              progressPct: '65',
+              sharedWithPartner: true,
+              completedAt: null,
+              createdAt: '2026-12-01T08:00:00Z',
+              title: 'STRIP_GOAL_TITLE',
+            },
+          ],
+          nextAfterId: null,
+        }),
+      )
+      // roomTasks
+      .mockResolvedValueOnce(
+        Response.json({
+          viewerId: scope.userId,
+          spaceId: scope.spaceId,
+          rows: [
+            {
+              id: rt1,
+              goalId: rg1,
+              scheduledDate: '2026-12-28',
+              isCompleted: true,
+              completedAt: '2026-12-28T11:00:00Z',
+              sharedWithPartner: true,
+              createdAt: '2026-12-28T08:00:00Z',
+              userId: scope.userId,
+              title: 'STRIP_ROOM_TASK_TITLE',
+            },
+          ],
+          nextAfterId: null,
+        }),
+      )
+      // roomGoals
+      .mockResolvedValueOnce(
+        Response.json({
+          viewerId: scope.userId,
+          spaceId: scope.spaceId,
+          rows: [
+            {
+              id: rg1,
+              status: 'done',
+              progressPct: '100',
+              sharedWithPartner: true,
+              completedAt: '2026-12-28T12:00:00Z',
+              createdAt: '2026-12-01T08:00:00Z',
+              title: 'STRIP_ROOM_GOAL_TITLE',
+            },
+          ],
+          nextAfterId: null,
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const tasks = await loadAnalyticsFeed(scope, 'tasks', new AbortController().signal);
+    expect(tasks).toHaveLength(2);
+    expect('title' in tasks[0]!).toBe(false);
+    expect(tasks[0]!.goalId).toBe(g1);
+    expect(tasks[1]!.scheduledDate).toBeNull();
+
+    const goals = await loadAnalyticsFeed(scope, 'goals', new AbortController().signal);
+    expect(goals).toHaveLength(1);
+    expect(goals[0]!.progressPct).toBe(65);
+    expect('title' in goals[0]!).toBe(false);
+
+    const roomTasks = await loadAnalyticsFeed(scope, 'roomTasks', new AbortController().signal);
+    expect(roomTasks).toHaveLength(1);
+    expect('title' in roomTasks[0]!).toBe(false);
+    expect('userId' in roomTasks[0]!).toBe(false);
+
+    const roomGoals = await loadAnalyticsFeed(scope, 'roomGoals', new AbortController().signal);
+    expect(roomGoals).toHaveLength(1);
+    expect(roomGoals[0]!.progressPct).toBe(100);
+    expect('title' in roomGoals[0]!).toBe(false);
+  });
 });

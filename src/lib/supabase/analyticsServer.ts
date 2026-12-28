@@ -7,13 +7,17 @@ import type {
   AnalyticsFeedRows,
   AnalyticsPage,
   CheckinMetric,
+  GoalMetric,
   JournalMetric,
   JournalWordCount,
   JournalWordsResponse,
   SetMetric,
   SharedCreditMetric,
   SharedGiftMetric,
+  SharedGoalMetric,
   SharedSessionMetric,
+  SharedTaskMetric,
+  TaskMetric,
   WorkoutMetric,
 } from '@/features/analytics/contracts';
 import { ApiError, supabase } from './server';
@@ -23,6 +27,7 @@ export const PAGE_SIZE = 500;
 const rest = (path: string) => `/rest/v1/${path}`;
 
 const dayKeySchema = z.string().refine(isValidDayKey, { message: 'Invalid calendar day.' });
+const goalStatusSchema = z.enum(['active', 'paused', 'done']);
 
 const finiteNumberSchema = z.preprocess(
   (value) => (typeof value === 'string' && value.trim() !== '' ? Number(value) : value),
@@ -244,6 +249,84 @@ export async function fetchAnalyticsFeedPage<K extends AnalyticsFeed>(
       return buildPage(userId, spaceId, rows as AnalyticsFeedRows[K][], afterId);
     }
 
+    case 'tasks': {
+      const raw = await supabase(
+        rest(
+          `daily_tasks?select=id,user_id,space_id,goal_id,scheduled_date,is_completed,completed_at,completed_by,shared_with_partner,created_at` +
+            `&space_id=eq.${spaceId}&order=id.asc&limit=${PAGE_SIZE}${cursor}`,
+        ),
+        { token },
+      );
+      const schema = z.array(
+        z
+          .object({
+            id: z.uuid(),
+            user_id: z.uuid(),
+            space_id: z.literal(spaceId),
+            goal_id: z.uuid().nullable(),
+            scheduled_date: dayKeySchema.nullable(),
+            is_completed: z.boolean(),
+            completed_at: z.string().min(1).nullable(),
+            completed_by: z.uuid().nullable(),
+            shared_with_partner: z.boolean(),
+            created_at: z.string().min(1),
+          })
+          .refine((row) => row.user_id === userId || row.shared_with_partner === true, {
+            message: 'Unexpected private partner task row.',
+          }),
+      );
+      const rows: TaskMetric[] = parseOrBadGateway(schema, raw).map((row) => ({
+        id: row.id,
+        userId: row.user_id,
+        spaceId: row.space_id,
+        goalId: row.goal_id,
+        scheduledDate: row.scheduled_date,
+        isCompleted: row.is_completed,
+        completedAt: row.completed_at,
+        completedBy: row.completed_by,
+        sharedWithPartner: row.shared_with_partner,
+        createdAt: row.created_at,
+      }));
+      return buildPage(userId, spaceId, rows as AnalyticsFeedRows[K][], afterId);
+    }
+
+    case 'goals': {
+      const raw = await supabase(
+        rest(
+          `project_goals?select=id,user_id,space_id,status,progress_pct,shared_with_partner,completed_at,created_at` +
+            `&space_id=eq.${spaceId}&order=id.asc&limit=${PAGE_SIZE}${cursor}`,
+        ),
+        { token },
+      );
+      const schema = z.array(
+        z
+          .object({
+            id: z.uuid(),
+            user_id: z.uuid(),
+            space_id: z.literal(spaceId),
+            status: goalStatusSchema,
+            progress_pct: finiteNumberSchema.pipe(z.number().min(0).max(100)),
+            shared_with_partner: z.boolean(),
+            completed_at: z.string().min(1).nullable(),
+            created_at: z.string().min(1),
+          })
+          .refine((row) => row.user_id === userId || row.shared_with_partner === true, {
+            message: 'Unexpected private partner goal row.',
+          }),
+      );
+      const rows: GoalMetric[] = parseOrBadGateway(schema, raw).map((row) => ({
+        id: row.id,
+        userId: row.user_id,
+        spaceId: row.space_id,
+        status: row.status,
+        progressPct: row.progress_pct,
+        sharedWithPartner: row.shared_with_partner,
+        completedAt: row.completed_at,
+        createdAt: row.created_at,
+      }));
+      return buildPage(userId, spaceId, rows as AnalyticsFeedRows[K][], afterId);
+    }
+
     case 'roomSessions': {
       const raw = await supabase(
         rest(
@@ -312,6 +395,68 @@ export async function fetchAnalyticsFeedPage<K extends AnalyticsFeed>(
         id: row.id,
         giftKey: row.gift_key,
         unlockedAt: row.unlocked_at,
+      }));
+      return buildPage(userId, spaceId, rows as AnalyticsFeedRows[K][], afterId);
+    }
+
+    case 'roomTasks': {
+      const raw = await supabase(
+        rest(
+          `daily_tasks?select=id,space_id,goal_id,scheduled_date,is_completed,completed_at,shared_with_partner,created_at` +
+            `&space_id=eq.${spaceId}&shared_with_partner=eq.true&order=id.asc&limit=${PAGE_SIZE}${cursor}`,
+        ),
+        { token },
+      );
+      const schema = z.array(
+        z.object({
+          id: z.uuid(),
+          space_id: z.literal(spaceId),
+          goal_id: z.uuid().nullable(),
+          scheduled_date: dayKeySchema.nullable(),
+          is_completed: z.boolean(),
+          completed_at: z.string().min(1).nullable(),
+          shared_with_partner: z.literal(true),
+          created_at: z.string().min(1),
+        }),
+      );
+      const rows: SharedTaskMetric[] = parseOrBadGateway(schema, raw).map((row) => ({
+        id: row.id,
+        goalId: row.goal_id,
+        scheduledDate: row.scheduled_date,
+        isCompleted: row.is_completed,
+        completedAt: row.completed_at,
+        sharedWithPartner: row.shared_with_partner,
+        createdAt: row.created_at,
+      }));
+      return buildPage(userId, spaceId, rows as AnalyticsFeedRows[K][], afterId);
+    }
+
+    case 'roomGoals': {
+      const raw = await supabase(
+        rest(
+          `project_goals?select=id,space_id,status,progress_pct,shared_with_partner,completed_at,created_at` +
+            `&space_id=eq.${spaceId}&shared_with_partner=eq.true&order=id.asc&limit=${PAGE_SIZE}${cursor}`,
+        ),
+        { token },
+      );
+      const schema = z.array(
+        z.object({
+          id: z.uuid(),
+          space_id: z.literal(spaceId),
+          status: goalStatusSchema,
+          progress_pct: finiteNumberSchema.pipe(z.number().min(0).max(100)),
+          shared_with_partner: z.literal(true),
+          completed_at: z.string().min(1).nullable(),
+          created_at: z.string().min(1),
+        }),
+      );
+      const rows: SharedGoalMetric[] = parseOrBadGateway(schema, raw).map((row) => ({
+        id: row.id,
+        status: row.status,
+        progressPct: row.progress_pct,
+        sharedWithPartner: row.shared_with_partner,
+        completedAt: row.completed_at,
+        createdAt: row.created_at,
       }));
       return buildPage(userId, spaceId, rows as AnalyticsFeedRows[K][], afterId);
     }

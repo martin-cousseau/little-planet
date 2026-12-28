@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { flushSync } from 'react-dom';
 import { EphemeralMoodPicker } from '@/features/mood/EphemeralMoodPicker';
 import { PinHudButton } from '@/features/pins/PinHudButton';
+import { usePinStore } from '@/features/pins/pinStore';
 import { LOCAL_PREVIEW_USER_ID, useMoodStore } from '@/features/mood/moodStore';
 import { CoinHudPill } from '@/features/rewards/CoinHudPill';
 import { RewardsPopover } from '@/features/rewards/RewardsPopover';
@@ -295,6 +296,7 @@ export function EspressoHud({
   const handleBeforeOpenQuickTasks = useCallback(() => {
     if (useWorldStore.getState().activeSheet !== 'none') setActiveSheet('none');
     if (useFeatureUi.getState().panel !== 'none') useFeatureUi.getState().close();
+    if (usePinStore.getState().placementMode) usePinStore.getState().exitPlacementMode();
   }, [setActiveSheet]);
 
   const handleToggleRewards = () => {
@@ -513,7 +515,7 @@ export function EspressoHud({
         <DailyTasksHudButton
           ref={tasksTriggerRef}
           controlsId={quickTasksPanelId}
-          shortcutBlocked={isModalOpen || isChatOpen}
+          shortcutBlocked={isModalOpen || isChatOpen || featurePanel !== 'none'}
           onBeforeOpen={handleBeforeOpenQuickTasks}
         />
       </div>

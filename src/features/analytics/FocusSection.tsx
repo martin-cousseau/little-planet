@@ -15,7 +15,10 @@ import type {
   CalendarWindow,
   DataSource,
   FocusSlice,
+  GoalMetric,
   Horizon,
+  TaskMetric,
+  TimeBucket,
   Top3Metric,
 } from './contracts';
 import {
@@ -23,6 +26,7 @@ import {
   formatBucketRangeLabel,
   formatDecimal,
   formatHours,
+  formatInteger,
   formatPercent,
 } from './format';
 import {
@@ -33,11 +37,23 @@ import {
   getFocusSource,
   getTop3Source,
   OTHER_GOAL_ID,
+  type TasksGoalsSummary,
 } from './productivity';
+import type { PersonalFeedKey } from './useAnalyticsData';
 
 export interface FocusSectionProps {
   window: CalendarWindow;
   horizon: Horizon;
+  /** Horizon-aligned buckets for the real Tasks & Goals chart. */
+  buckets?: readonly TimeBucket[];
+  /** Computed multi-horizon Tasks & Goals summary for the viewer. */
+  tasksGoals?: TasksGoalsSummary;
+  /** Remote loading state for daily_tasks (personal + shared via RLS). */
+  tasksSource?: DataSource<readonly TaskMetric[]>;
+  /** Remote loading state for project_goals (personal + shared via RLS). */
+  goalsSource?: DataSource<readonly GoalMetric[]>;
+  isPreview?: boolean;
+  onRetryFeed?: (feed: PersonalFeedKey) => void;
   /** Optional adapter overrides for tests and future schema integration. */
   focusSource?: DataSource<readonly FocusSlice[]>;
   top3Source?: DataSource<readonly Top3Metric[]>;
@@ -55,12 +71,103 @@ const GOAL_PALETTE = [
 export function FocusSection({
   window,
   horizon,
+  buckets: horizonBuckets,
+  tasksGoals,
+  tasksSource,
+  goalsSource,
+  isPreview = false,
+  onRetryFeed,
   focusSource = getFocusSource(),
   top3Source = getTop3Source(),
 }: FocusSectionProps) {
   const showYear = window.start.slice(0, 4) !== window.endExclusive.slice(0, 4);
   const bucketUnit = horizon === '1Y' || horizon === 'ALL' ? 'month' : 'week';
   const buckets = buildBuckets(window, bucketUnit);
+
+  const showTasksGoalsBlock = tasksGoals !== undefined || tasksSource !== undefined;
+  const tasksReady = !isPreview && tasksSource?.status === 'ready' && tasksGoals !== undefined;
+  const goalsReady = !isPreview && goalsSource?.status === 'ready' && tasksGoals !== undefined;
+  const taskBuckets = horizonBuckets ?? buckets;
+
+  const tasksChartData: StackedBarDatum[] =
+    tasksReady && tasksGoals
+      ? tasksGoals.buckets.map((entry, index) => {
+          const bucket = taskBuckets[index];
+          const baseRange = bucket ? formatBucketRangeLabel(bucket) : entry.key;
+          return {
+            key: entry.key,
+            label: bucket ? formatBucketLabel(bucket, showYear) : entry.key,
+            tableLabel:
+              entry.goalLinkedCount > 0
+                ? `${baseRange} (${formatInteger(entry.goalLinkedCount)} goal-linked)`
+                : baseRange,
+            total: entry.totalCount,
+            displayTotal: formatInteger(entry.totalCount),
+            partial: bucket?.partial,
+            startDay: bucket?.start,
+            endExclusiveDay: bucket?.endExclusive,
+            segments: [
+              {
+                id: 'solo',
+                label: 'Solo',
+                value: entry.soloCount,
+                displayValue: formatInteger(entry.soloCount),
+                color: 'var(--lp-accent-sage)',
+              },
+              {
+                id: 'shared',
+                label: 'Shared together',
+                value: entry.sharedCount,
+                displayValue: formatInteger(entry.sharedCount),
+                color: 'var(--lp-accent-honey)',
+              },
+            ],
+          };
+        })
+      : [];
+
+  const renderTasksGuard = () => {
+    if (isPreview) {
+      return (
+        <MetricState
+          status="idle"
+          title="Tasks & goals"
+          description="Sign in to a configured account to view your personal tasks and goals history."
+        />
+      );
+    }
+    if (!tasksSource || tasksSource.status === 'loading' || tasksSource.status === 'idle') {
+      return (
+        <MetricState
+          status="loading"
+          title="Loading tasks & goals…"
+          description="Fetching your verified tasks and goals."
+        />
+      );
+    }
+    if (tasksSource.status === 'revoked') {
+      return (
+        <MetricState
+          status="revoked"
+          title="Tasks & goals"
+          description="Your session or space access is no longer active."
+        />
+      );
+    }
+    if (tasksSource.status === 'error') {
+      return (
+        <MetricState
+          status="error"
+          title="Tasks & goals"
+          description={tasksSource.message ?? 'Could not load your tasks right now.'}
+          onRetry={
+            tasksSource.retryable && onRetryFeed ? () => onRetryFeed('tasks') : undefined
+          }
+        />
+      );
+    }
+    return null;
+  };
 
   const focusBuckets =
     focusSource.status === 'ready' ? aggregateFocus(focusSource.data, buckets) : null;
@@ -151,6 +258,108 @@ export function FocusSection({
 
   return (
     <div className="space-y-4">
+      {showTasksGoalsBlock && (
+        <>
+          <KpiStrip label="Tasks and goals summary">
+            <KpiCard
+              label="Completed tasks"
+              value={tasksReady && tasksGoals ? formatInteger(tasksGoals.totalCompleted) : '—'}
+              detail={
+                tasksReady && tasksGoals
+                  ? tasksGoals.totalCompleted > 0
+                    ? `${formatInteger(tasksGoals.sharedTeamworkCount)} together · ${
+                        tasksGoals.goalFocusRatio !== null
+                          ? `${formatPercent(tasksGoals.goalFocusRatio)} goal-linked`
+                          : '0% goal-linked'
+                      }`
+                    : 'No tasks completed in range'
+                  : undefined
+              }
+              tone="sage"
+            />
+            <KpiCard
+              label="All-clear days"
+              value={tasksReady && tasksGoals ? formatInteger(tasksGoals.allClearDays) : '—'}
+              detail={
+                tasksReady && tasksGoals
+                  ? tasksGoals.completionRate !== null
+                    ? `${formatPercent(tasksGoals.completionRate)} completion rate`
+                    : '3+ done, 0 remaining'
+                  : undefined
+              }
+            />
+            <KpiCard
+              label="Goals achieved"
+              value={
+                goalsReady && tasksGoals
+                  ? formatInteger(tasksGoals.goalsAchievedInWindow)
+                  : '—'
+              }
+              detail={
+                goalsReady && tasksGoals
+                  ? tasksGoals.meanActiveGoalProgress !== null
+                    ? `${formatInteger(tasksGoals.activeGoalsCount)} active · avg ${formatPercent(tasksGoals.meanActiveGoalProgress)}`
+                    : 'No active goals'
+                  : undefined
+              }
+              tone="amber"
+            />
+            <KpiCard
+              label="Momentum streak"
+              value={
+                tasksReady && tasksGoals
+                  ? `${formatInteger(tasksGoals.activeMomentumStreakDays)}d`
+                  : '—'
+              }
+              detail={
+                tasksReady && tasksGoals
+                  ? tasksGoals.longestStreakInWindow > 0
+                    ? `Best ${formatInteger(tasksGoals.longestStreakInWindow)}d in range`
+                    : 'Complete a task to start'
+                  : undefined
+              }
+            />
+          </KpiStrip>
+
+          <MetricCard
+            title="Tasks & goals"
+            subtitle="Completed tasks per period, split solo vs. shared with your partner."
+            badge={<OnlyYouBadge />}
+          >
+            {renderTasksGuard() ??
+              (tasksGoals && tasksGoals.totalCompleted === 0 ? (
+                <p className="py-6 text-center text-sm text-[var(--lp-sheet-muted)]">
+                  Complete a daily task to start your momentum chart.
+                </p>
+              ) : (
+                <StackedBarChart
+                  title="Tasks & goals"
+                  description="Completed tasks per period split between solo and shared teamwork."
+                  data={tasksChartData}
+                  series={[
+                    { id: 'solo', label: 'Solo', color: 'var(--lp-accent-sage)' },
+                    { id: 'shared', label: 'Shared together', color: 'var(--lp-accent-honey)' },
+                  ]}
+                  totalColumnLabel="Tasks"
+                />
+              ))}
+
+            {!isPreview && goalsSource?.status === 'error' && (
+              <div className="mt-3">
+                <MetricState
+                  status="error"
+                  title="Goals summary unavailable"
+                  description={goalsSource.message ?? 'Could not load project goals right now.'}
+                  onRetry={
+                    goalsSource.retryable && onRetryFeed ? () => onRetryFeed('goals') : undefined
+                  }
+                />
+              </div>
+            )}
+          </MetricCard>
+        </>
+      )}
+
       <KpiStrip label="Focus and Top-3 summary">
         <KpiCard
           label="Focus hours"

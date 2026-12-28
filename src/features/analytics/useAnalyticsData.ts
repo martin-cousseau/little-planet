@@ -13,23 +13,35 @@ import type {
   AnalyticsSection,
   CheckinMetric,
   DataSource,
+  GoalMetric,
   Horizon,
   JournalMetric,
   JournalWordCount,
   SetMetric,
+  TaskMetric,
   WorkoutMetric,
 } from './contracts';
 import { buildLiftSeries, joinWorkoutSets, type LiftSeries, type TrainingSession } from './gym';
+import { findEarliestProductivityDay } from './productivity';
 import { findEarliestPersonalDay } from './selectors';
 
-export type PersonalFeedKey = 'checkins' | 'journal' | 'workouts' | 'sets' | 'wordCounts';
-type TableFeedKey = 'checkins' | 'journal' | 'workouts' | 'sets';
+export type PersonalFeedKey =
+  | 'checkins'
+  | 'journal'
+  | 'workouts'
+  | 'sets'
+  | 'tasks'
+  | 'goals'
+  | 'wordCounts';
+type TableFeedKey = 'checkins' | 'journal' | 'workouts' | 'sets' | 'tasks' | 'goals';
 
 export interface PersonalAnalyticsData {
   checkins: DataSource<CheckinMetric[]>;
   journal: DataSource<JournalMetric[]>;
   workouts: DataSource<WorkoutMetric[]>;
   sets: DataSource<SetMetric[]>;
+  tasks: DataSource<TaskMetric[]>;
+  goals: DataSource<GoalMetric[]>;
   wordCounts: ReadonlyMap<string, JournalWordCount>;
   wordCountStatus: 'idle' | 'loading' | 'ready' | 'error';
   wordCountError: string | null;
@@ -52,6 +64,8 @@ interface PersonalRemoteState {
   journal: FeedSlot<JournalMetric[]>;
   workouts: FeedSlot<WorkoutMetric[]>;
   sets: FeedSlot<SetMetric[]>;
+  tasks: FeedSlot<TaskMetric[]>;
+  goals: FeedSlot<GoalMetric[]>;
   wordCounts: Map<string, JournalWordCount>;
   wordRequestKey: string | null;
   wordCountError: string | null;
@@ -105,6 +119,8 @@ function createInitialState(scopeKey: string): PersonalRemoteState {
     journal: emptySlot(),
     workouts: emptySlot(),
     sets: emptySlot(),
+    tasks: emptySlot(),
+    goals: emptySlot(),
     wordCounts: new Map(),
     wordRequestKey: null,
     wordCountError: null,
@@ -120,6 +136,8 @@ function clearAllRevoked(scopeKey: string): PersonalRemoteState {
     journal: { requestKey: null, source: { status: 'revoked' } },
     workouts: { requestKey: null, source: { status: 'revoked' } },
     sets: { requestKey: null, source: { status: 'revoked' } },
+    tasks: { requestKey: null, source: { status: 'revoked' } },
+    goals: { requestKey: null, source: { status: 'revoked' } },
     wordCounts: new Map(),
     wordRequestKey: null,
     wordCountError: null,
@@ -161,6 +179,8 @@ export function useAnalyticsData(params: {
     journal: 0,
     workouts: 0,
     sets: 0,
+    tasks: 0,
+    goals: 0,
     wordCounts: 0,
   });
   const [visitedGym, setVisitedGym] = useState(activeSection === 'gym');
@@ -174,6 +194,8 @@ export function useAnalyticsData(params: {
     journal: 0,
     workouts: 0,
     sets: 0,
+    tasks: 0,
+    goals: 0,
     wordCounts: 0,
   });
 
@@ -196,6 +218,8 @@ export function useAnalyticsData(params: {
   const journalReqKey = scope ? `${scopeKey}#${nonces.journal}` : null;
   const workoutsReqKey = scope ? `${scopeKey}#${nonces.workouts}` : null;
   const setsReqKey = scope && visitedGym ? `${scopeKey}#${nonces.sets}` : null;
+  const tasksReqKey = scope ? `${scopeKey}#${nonces.tasks}` : null;
+  const goalsReqKey = scope ? `${scopeKey}#${nonces.goals}` : null;
 
   const startFeedLoad = useCallback(
     (feed: TableFeedKey, targetScope: AnalyticsScope, requestKey: string) => {
@@ -295,10 +319,29 @@ export function useAnalyticsData(params: {
     return startFeedLoad('sets', scope, setsReqKey);
   }, [scope, setsReqKey, startFeedLoad]);
 
+  // Personal + shared-via-RLS daily tasks and project goals feeds.
+  useEffect(() => {
+    if (!scope || !tasksReqKey) {
+      controllersRef.current.tasks?.abort();
+      return;
+    }
+    return startFeedLoad('tasks', scope, tasksReqKey);
+  }, [scope, tasksReqKey, startFeedLoad]);
+
+  useEffect(() => {
+    if (!scope || !goalsReqKey) {
+      controllersRef.current.goals?.abort();
+      return;
+    }
+    return startFeedLoad('goals', scope, goalsReqKey);
+  }, [scope, goalsReqKey, startFeedLoad]);
+
   const checkinsSource = resolveSlot(activeState.checkins, checkinsReqKey, activeState.revoked);
   const journalSource = resolveSlot(activeState.journal, journalReqKey, activeState.revoked);
   const workoutsSource = resolveSlot(activeState.workouts, workoutsReqKey, activeState.revoked);
   const setsSource = resolveSlot(activeState.sets, setsReqKey, activeState.revoked);
+  const tasksSource = resolveSlot(activeState.tasks, tasksReqKey, activeState.revoked);
+  const goalsSource = resolveSlot(activeState.goals, goalsReqKey, activeState.revoked);
 
   const readyWorkouts = useMemo(
     () => (workoutsSource.status === 'ready' ? workoutsSource.data : []),
@@ -316,6 +359,14 @@ export function useAnalyticsData(params: {
     () => (journalSource.status === 'ready' ? journalSource.data : []),
     [journalSource],
   );
+  const readyTasks = useMemo(
+    () => (tasksSource.status === 'ready' ? tasksSource.data : []),
+    [tasksSource],
+  );
+  const readyGoals = useMemo(
+    () => (goalsSource.status === 'ready' ? goalsSource.data : []),
+    [goalsSource],
+  );
 
   const trainingSessions = useMemo(
     () => joinWorkoutSets(readyWorkouts, readySets, clock),
@@ -329,11 +380,15 @@ export function useAnalyticsData(params: {
     if (!visitedJournal || journalSource.status !== 'ready' || activeState.revoked) {
       return [];
     }
+    const earliestProductivity = findEarliestProductivityDay(readyTasks, readyGoals, clock, {
+      viewerId: scope?.userId,
+    });
     const earliest = findEarliestPersonalDay(
       readyCheckins,
       readyJournal,
       trainingSessions,
       clock.today,
+      [earliestProductivity],
     );
     const window = resolveWindow(horizon, clock.today, earliest);
     return readyJournal.filter((entry) => {
@@ -348,8 +403,11 @@ export function useAnalyticsData(params: {
     activeState.wordCounts,
     readyCheckins,
     readyJournal,
+    readyTasks,
+    readyGoals,
     trainingSessions,
-    clock.today,
+    clock,
+    scope?.userId,
     horizon,
   ]);
 
@@ -494,6 +552,8 @@ export function useAnalyticsData(params: {
       journal: prev.journal + 1,
       workouts: prev.workouts + 1,
       sets: visitedGym ? prev.sets + 1 : prev.sets,
+      tasks: prev.tasks + 1,
+      goals: prev.goals + 1,
       wordCounts: visitedJournal ? prev.wordCounts + 1 : prev.wordCounts,
     }));
   }, [visitedGym, visitedJournal]);
@@ -535,6 +595,8 @@ export function useAnalyticsData(params: {
     journal: journalSource,
     workouts: workoutsSource,
     sets: setsSource,
+    tasks: tasksSource,
+    goals: goalsSource,
     wordCounts: activeState.wordCounts,
     wordCountStatus,
     wordCountError:

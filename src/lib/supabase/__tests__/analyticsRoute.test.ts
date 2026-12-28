@@ -335,4 +335,183 @@ describe('POST /api/analytics route security & projections', () => {
     const text = await failed.text();
     expect(text).not.toContain('SENSITIVE_DB_ROW_DETAIL_LEAK');
   });
+
+  it('serves fixed-projection read-only tasks, goals, roomTasks, and roomGoals feeds without titles and blocks private leaks', async () => {
+    const userId = crypto.randomUUID();
+    const partnerId = crypto.randomUUID();
+    const spaceId = crypto.randomUUID();
+    const taskId = crypto.randomUUID();
+    const goalId = crypto.randomUUID();
+    const token = makeJwt(userId);
+    const cookies = { 'lp-access': token };
+
+    // 1. Personal/RLS tasks feed
+    answer(
+      { body: { id: userId } },
+      { body: [{ user_id: userId, space_id: spaceId }] },
+      {
+        body: [
+          {
+            id: taskId,
+            user_id: partnerId,
+            space_id: spaceId,
+            goal_id: goalId,
+            scheduled_date: '2026-12-28',
+            is_completed: true,
+            completed_at: '2026-12-28T11:30:00Z',
+            completed_by: userId,
+            shared_with_partner: true,
+            created_at: '2026-12-28T08:00:00Z',
+          },
+        ],
+      },
+    );
+    const tasksRes = await post({ action: 'page', feed: 'tasks', spaceId }, cookies);
+    expect(tasksRes.status).toBe(200);
+    expect(sent(2).method).toBe('GET');
+    expect(sent(2).headers.Authorization).toBe(`Bearer ${token}`);
+    expect(sent(2).url).toContain(`space_id=eq.${spaceId}`);
+    expect(sent(2).url).not.toContain('title');
+    expect(sent(2).url).not.toContain('select=*');
+    expect(await tasksRes.json()).toEqual({
+      viewerId: userId,
+      spaceId,
+      rows: [
+        {
+          id: taskId,
+          userId: partnerId,
+          spaceId,
+          goalId,
+          scheduledDate: '2026-12-28',
+          isCompleted: true,
+          completedAt: '2026-12-28T11:30:00Z',
+          completedBy: userId,
+          sharedWithPartner: true,
+          createdAt: '2026-12-28T08:00:00Z',
+        },
+      ],
+      nextAfterId: taskId,
+    });
+
+    // 2. Personal/RLS goals feed
+    answer(
+      { body: { id: userId } },
+      { body: [{ user_id: userId, space_id: spaceId }] },
+      {
+        body: [
+          {
+            id: goalId,
+            user_id: userId,
+            space_id: spaceId,
+            status: 'active',
+            progress_pct: 60,
+            shared_with_partner: true,
+            completed_at: null,
+            created_at: '2026-12-01T08:00:00Z',
+          },
+        ],
+      },
+    );
+    const goalsRes = await post({ action: 'page', feed: 'goals', spaceId }, cookies);
+    expect(goalsRes.status).toBe(200);
+    expect(sent(5).url).toContain(`space_id=eq.${spaceId}`);
+    expect(sent(5).url).not.toContain('title');
+
+    // 3. Shared-only roomTasks & roomGoals feeds filter shared_with_partner=eq.true and omit user_id/completed_by/title
+    answer(
+      { body: { id: userId } },
+      { body: [{ user_id: userId, space_id: spaceId }] },
+      {
+        body: [
+          {
+            id: taskId,
+            space_id: spaceId,
+            goal_id: goalId,
+            scheduled_date: '2026-12-28',
+            is_completed: true,
+            completed_at: '2026-12-28T11:30:00Z',
+            shared_with_partner: true,
+            created_at: '2026-12-28T08:00:00Z',
+          },
+        ],
+      },
+    );
+    const roomTasksRes = await post({ action: 'page', feed: 'roomTasks', spaceId }, cookies);
+    expect(roomTasksRes.status).toBe(200);
+    expect(sent(8).url).toContain(`space_id=eq.${spaceId}`);
+    expect(sent(8).url).toContain('shared_with_partner=eq.true');
+    expect(sent(8).url).not.toContain('title');
+    expect(sent(8).url).not.toContain('user_id');
+    expect(sent(8).url).not.toContain('completed_by');
+
+    answer(
+      { body: { id: userId } },
+      { body: [{ user_id: userId, space_id: spaceId }] },
+      {
+        body: [
+          {
+            id: goalId,
+            space_id: spaceId,
+            status: 'done',
+            progress_pct: 100,
+            shared_with_partner: true,
+            completed_at: '2026-12-28T12:00:00Z',
+            created_at: '2026-12-01T08:00:00Z',
+          },
+        ],
+      },
+    );
+    const roomGoalsRes = await post({ action: 'page', feed: 'roomGoals', spaceId }, cookies);
+    expect(roomGoalsRes.status).toBe(200);
+    expect(sent(11).url).toContain(`space_id=eq.${spaceId}`);
+    expect(sent(11).url).toContain('shared_with_partner=eq.true');
+    expect(sent(11).url).not.toContain('title');
+    expect(sent(11).url).not.toContain('user_id');
+
+    // 4. Rejects upstream leak of partner-owned private task on `tasks` with 502
+    answer(
+      { body: { id: userId } },
+      { body: [{ user_id: userId, space_id: spaceId }] },
+      {
+        body: [
+          {
+            id: taskId,
+            user_id: partnerId,
+            space_id: spaceId,
+            goal_id: null,
+            scheduled_date: '2026-12-28',
+            is_completed: true,
+            completed_at: '2026-12-28T11:30:00Z',
+            completed_by: partnerId,
+            shared_with_partner: false,
+            created_at: '2026-12-28T08:00:00Z',
+          },
+        ],
+      },
+    );
+    const leakedPersonal = await post({ action: 'page', feed: 'tasks', spaceId }, cookies);
+    expect(leakedPersonal.status).toBe(502);
+
+    // 5. Rejects upstream leak of private row on `roomTasks` with 502
+    answer(
+      { body: { id: userId } },
+      { body: [{ user_id: userId, space_id: spaceId }] },
+      {
+        body: [
+          {
+            id: taskId,
+            space_id: spaceId,
+            goal_id: null,
+            scheduled_date: '2026-12-28',
+            is_completed: true,
+            completed_at: '2026-12-28T11:30:00Z',
+            shared_with_partner: false,
+            created_at: '2026-12-28T08:00:00Z',
+          },
+        ],
+      },
+    );
+    const leakedRoom = await post({ action: 'page', feed: 'roomTasks', spaceId }, cookies);
+    expect(leakedRoom.status).toBe(502);
+  });
 });

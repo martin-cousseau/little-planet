@@ -100,6 +100,8 @@ export function GoalsTasksDashboard({ localToday }: GoalsTasksDashboardProps) {
 
   // Inline Today Quick-Add bar state.
   const quickInputRef = useRef<HTMLInputElement | null>(null);
+  const newGoalBtnRef = useRef<HTMLButtonElement | null>(null);
+  const restoreNewGoalFocusRef = useRef(false);
   const [quickTitle, setQuickTitle] = useState('');
   const [quickGoalId, setQuickGoalId] = useState<string | null>(null);
   const [quickEmoji, setQuickEmoji] = useState<string | null>(null);
@@ -393,6 +395,18 @@ export function GoalsTasksDashboard({ localToday }: GoalsTasksDashboardProps) {
     [closeGoalDraft, goalDraft?.id],
   );
 
+  const handleCloseGoalComposer = useCallback(() => {
+    restoreNewGoalFocusRef.current = true;
+    closeGoalDraft();
+  }, [closeGoalDraft]);
+
+  useEffect(() => {
+    if (!goalDraft && restoreNewGoalFocusRef.current) {
+      restoreNewGoalFocusRef.current = false;
+      newGoalBtnRef.current?.focus({ preventScroll: true });
+    }
+  }, [goalDraft]);
+
   const editingGoalId = goalDraft?.id ?? null;
   const editingLinkedCount = useMemo(() => {
     if (!editingGoalId) return 0;
@@ -463,7 +477,7 @@ export function GoalsTasksDashboard({ localToday }: GoalsTasksDashboardProps) {
               strokeLinecap="round"
               strokeDasharray={RING_CIRCUMFERENCE}
               strokeDashoffset={ringOffset}
-              className="lp-tasks-progress-ring transition-[stroke-dashoffset,stroke] duration-300 ease-[var(--lp-ease-spring)]"
+              className="lp-tasks-progress-ring transition-[stroke-dashoffset,stroke] duration-300 ease-[var(--lp-ease-spring)] motion-reduce:transition-none"
             />
           </svg>
 
@@ -567,6 +581,14 @@ export function GoalsTasksDashboard({ localToday }: GoalsTasksDashboardProps) {
           {/* 1-Line Quick-Add Bar with progressive-disclosure pills */}
           <div
             data-testid="dashboard-quick-add"
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && openTray !== null) {
+                event.preventDefault();
+                event.stopPropagation();
+                setOpenTray(null);
+                quickInputRef.current?.focus({ preventScroll: true });
+              }
+            }}
             className="lp-card p-2.5"
           >
             <form
@@ -775,7 +797,7 @@ export function GoalsTasksDashboard({ localToday }: GoalsTasksDashboardProps) {
               <div
                 role="group"
                 aria-label="Task color tokens"
-                className="mt-2 flex items-center gap-1.5 py-0.5"
+                className="mt-2 flex flex-wrap items-center gap-1.5 py-0.5"
               >
                 {COLOR_TOKENS.map((token) => {
                   const spec = COLOR_PALETTE[token];
@@ -791,7 +813,7 @@ export function GoalsTasksDashboard({ localToday }: GoalsTasksDashboardProps) {
                         setQuickColor((curr) => (curr === token ? null : token));
                         setOpenTray(null);
                       }}
-                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-transform active:scale-95 sm:h-8 sm:w-8"
+                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-transform active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100 sm:h-8 sm:w-8"
                     >
                       <span
                         aria-hidden="true"
@@ -926,10 +948,11 @@ export function GoalsTasksDashboard({ localToday }: GoalsTasksDashboardProps) {
 
             {!goalDraft && (
               <button
+                ref={newGoalBtnRef}
                 type="button"
                 data-testid="new-goal-button"
                 onClick={() => openGoalDraft(createEmptyGoalDraft())}
-                className="inline-flex min-h-11 items-center gap-1.5 rounded-full bg-[var(--lp-cream)] px-3.5 text-[12.5px] font-semibold text-[var(--lp-espresso)] transition-opacity hover:opacity-90 active:scale-[0.98] sm:min-h-8"
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-full bg-[var(--lp-cream)] px-3.5 text-[12.5px] font-semibold text-[var(--lp-espresso)] transition-opacity hover:opacity-90 active:scale-[0.98] motion-reduce:transition-none motion-reduce:active:scale-100 sm:min-h-8"
               >
                 <PlusIcon size={14} />
                 <span>New Goal</span>
@@ -944,7 +967,7 @@ export function GoalsTasksDashboard({ localToday }: GoalsTasksDashboardProps) {
               partnerNickname={partnerNickname}
               linkedTaskCount={editingLinkedCount}
               onPatch={patchGoalDraft}
-              onClose={closeGoalDraft}
+              onClose={handleCloseGoalComposer}
               onSaved={(saved, isNew) => {
                 if (saved) {
                   setAnnouncement(

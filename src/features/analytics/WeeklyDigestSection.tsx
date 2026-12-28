@@ -72,8 +72,16 @@ export function WeeklyDigestSection({
       sessions: digestData.sessions.status === 'ready' ? digestData.sessions.data : [],
       credits: digestData.credits.status === 'ready' ? digestData.credits.data : [],
       gifts: digestData.gifts.status === 'ready' ? digestData.gifts.data : [],
+      tasks: digestData.tasks.status === 'ready' ? digestData.tasks.data : [],
+      goals: digestData.goals.status === 'ready' ? digestData.goals.data : [],
     }),
-    [digestData.sessions, digestData.credits, digestData.gifts],
+    [
+      digestData.sessions,
+      digestData.credits,
+      digestData.gifts,
+      digestData.tasks,
+      digestData.goals,
+    ],
   );
 
   const earliestDay = useMemo(
@@ -126,7 +134,13 @@ export function WeeklyDigestSection({
     );
   }
 
-  const overall = anySourceStatus([digestData.sessions, digestData.credits, digestData.gifts]);
+  const overall = anySourceStatus([
+    digestData.sessions,
+    digestData.credits,
+    digestData.gifts,
+    digestData.tasks,
+    digestData.goals,
+  ]);
 
   if (overall === 'revoked') {
     return (
@@ -143,16 +157,22 @@ export function WeeklyDigestSection({
   const sessionsError = digestData.sessions.status === 'error' ? digestData.sessions : null;
   const creditsError = digestData.credits.status === 'error' ? digestData.credits : null;
   const giftsError = digestData.gifts.status === 'error' ? digestData.gifts : null;
+  const tasksError = digestData.tasks.status === 'error' ? digestData.tasks : null;
+  const goalsError = digestData.goals.status === 'error' ? digestData.goals : null;
 
   const isQuietWeek =
     overall === 'ready' &&
     !sessionsError &&
     !creditsError &&
     !giftsError &&
+    !tasksError &&
+    !goalsError &&
     digest.sharedSessions === 0 &&
     digest.rewardedWorkouts === 0 &&
     digest.coinsEarned === 0 &&
-    digest.milestones.length === 0;
+    digest.milestones.length === 0 &&
+    digest.sharedTasksCompleted === 0 &&
+    digest.sharedGoalsAchieved === 0;
 
   const liveHeading = isSunday(clock.today) ? 'Sunday room digest' : 'Last 7 days';
   const cardHeading = mode === 'live' ? liveHeading : 'Sunday recap';
@@ -181,7 +201,7 @@ export function WeeklyDigestSection({
     <div className="space-y-4">
       <MetricCard
         title={cardHeading}
-        subtitle={`${rangeText} · Shared room sources only (never private journals or cycle logs).`}
+        subtitle={`${rangeText} · Shared room sources only (never private journals, solo tasks, or cycle logs).`}
         action={
           <div role="group" aria-label="Digest mode" className="flex gap-1.5">
             <button
@@ -254,7 +274,7 @@ export function WeeklyDigestSection({
           />
         ) : (
           <div className="space-y-4">
-            {(sessionsError || creditsError || giftsError) && (
+            {(sessionsError || creditsError || giftsError || tasksError || goalsError) && (
               <div className="space-y-2">
                 {sessionsError && (
                   <MetricState
@@ -284,6 +304,22 @@ export function WeeklyDigestSection({
                     onRetry={giftsError.retryable ? () => onRetryFeed('roomGifts') : undefined}
                   />
                 )}
+                {tasksError && (
+                  <MetricState
+                    status="error"
+                    title="Shared tasks unavailable"
+                    description={tasksError.message ?? 'Could not load shared tasks.'}
+                    onRetry={tasksError.retryable ? () => onRetryFeed('roomTasks') : undefined}
+                  />
+                )}
+                {goalsError && (
+                  <MetricState
+                    status="error"
+                    title="Shared goals unavailable"
+                    description={goalsError.message ?? 'Could not load shared goals.'}
+                    onRetry={goalsError.retryable ? () => onRetryFeed('roomGoals') : undefined}
+                  />
+                )}
               </div>
             )}
 
@@ -293,7 +329,8 @@ export function WeeklyDigestSection({
                   A quiet week in your room.
                 </p>
                 <p className="mt-1 text-xs text-[var(--lp-sheet-muted)]">
-                  No shared gym sessions, coin earnings, or gifts were recorded during {rangeText}.
+                  No shared sessions, tasks, goals, coin earnings, or gifts were recorded during{' '}
+                  {rangeText}.
                 </p>
               </div>
             ) : (
@@ -339,16 +376,30 @@ export function WeeklyDigestSection({
                   />
                 </KpiStrip>
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <MetricState
-                    status="not-tracked"
-                    title="Focus hours"
-                    description="Focus blocks aren’t tracked yet."
+                <div
+                  role="region"
+                  aria-label="Shared tasks and goals"
+                  className="grid grid-cols-2 gap-3"
+                >
+                  <KpiCard
+                    label="Shared tasks together"
+                    value={
+                      digestData.tasks.status === 'ready'
+                        ? formatInteger(digest.sharedTasksCompleted)
+                        : '—'
+                    }
+                    detail="Completed together (shared only)"
+                    tone="sage"
                   />
-                  <MetricState
-                    status="not-tracked"
-                    title="Top-3 hit rate"
-                    description="Daily Top-3 check-ins aren’t tracked yet."
+                  <KpiCard
+                    label="Shared goals achieved"
+                    value={
+                      digestData.goals.status === 'ready'
+                        ? formatInteger(digest.sharedGoalsAchieved)
+                        : '—'
+                    }
+                    detail="Shared milestones finished"
+                    tone="amber"
                   />
                 </div>
               </>

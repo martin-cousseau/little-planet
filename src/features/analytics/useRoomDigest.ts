@@ -8,15 +8,24 @@ import type {
   DataSource,
   SharedCreditMetric,
   SharedGiftMetric,
+  SharedGoalMetric,
   SharedSessionMetric,
+  SharedTaskMetric,
 } from './contracts';
 
-export type DigestFeedKey = 'roomSessions' | 'roomCredits' | 'roomGifts';
+export type DigestFeedKey =
+  | 'roomSessions'
+  | 'roomCredits'
+  | 'roomGifts'
+  | 'roomTasks'
+  | 'roomGoals';
 
 export interface RoomDigestData {
   sessions: DataSource<SharedSessionMetric[]>;
   credits: DataSource<SharedCreditMetric[]>;
   gifts: DataSource<SharedGiftMetric[]>;
+  tasks: DataSource<SharedTaskMetric[]>;
+  goals: DataSource<SharedGoalMetric[]>;
   revoked: boolean;
   notConfigured: boolean;
   refresh: () => void;
@@ -33,6 +42,8 @@ interface DigestRemoteState {
   sessions: FeedSlot<SharedSessionMetric[]>;
   credits: FeedSlot<SharedCreditMetric[]>;
   gifts: FeedSlot<SharedGiftMetric[]>;
+  tasks: FeedSlot<SharedTaskMetric[]>;
+  goals: FeedSlot<SharedGoalMetric[]>;
   revoked: boolean;
   notConfigured: boolean;
 }
@@ -80,6 +91,8 @@ function createInitialState(scopeKey: string): DigestRemoteState {
     sessions: emptySlot(),
     credits: emptySlot(),
     gifts: emptySlot(),
+    tasks: emptySlot(),
+    goals: emptySlot(),
     revoked: false,
     notConfigured: false,
   };
@@ -91,6 +104,8 @@ function createRevokedState(scopeKey: string): DigestRemoteState {
     sessions: { requestKey: null, source: { status: 'revoked' } },
     credits: { requestKey: null, source: { status: 'revoked' } },
     gifts: { requestKey: null, source: { status: 'revoked' } },
+    tasks: { requestKey: null, source: { status: 'revoked' } },
+    goals: { requestKey: null, source: { status: 'revoked' } },
     revoked: true,
     notConfigured: false,
   };
@@ -107,16 +122,19 @@ function resolveSlot<T>(
   return { status: 'loading' };
 }
 
-const FEED_TO_PROP: Record<DigestFeedKey, 'sessions' | 'credits' | 'gifts'> = {
+const FEED_TO_PROP: Record<DigestFeedKey, 'sessions' | 'credits' | 'gifts' | 'tasks' | 'goals'> = {
   roomSessions: 'sessions',
   roomCredits: 'credits',
   roomGifts: 'gifts',
+  roomTasks: 'tasks',
+  roomGoals: 'goals',
 };
 
 /**
  * Isolated loader for the Weekly Room Digest.
- * Queries ONLY authorized shared space feeds (`roomSessions`, `roomCredits`, `roomGifts`)
- * and never accesses personal journal, check-in, private workout, or cycle data.
+ * Queries ONLY authorized shared space feeds (`roomSessions`, `roomCredits`, `roomGifts`,
+ * `roomTasks`, `roomGoals`) and never accesses personal journal, check-in, private task,
+ * private goal, private workout, or cycle data.
  */
 export function useRoomDigest(params: {
   scope: AnalyticsScope | null;
@@ -131,6 +149,8 @@ export function useRoomDigest(params: {
     roomSessions: 0,
     roomCredits: 0,
     roomGifts: 0,
+    roomTasks: 0,
+    roomGoals: 0,
   });
 
   if (enabled && !activated) {
@@ -143,6 +163,8 @@ export function useRoomDigest(params: {
     roomSessions: 0,
     roomCredits: 0,
     roomGifts: 0,
+    roomTasks: 0,
+    roomGoals: 0,
   });
 
   useLayoutEffect(() => {
@@ -154,6 +176,8 @@ export function useRoomDigest(params: {
   const sessionsReqKey = scope && activated ? `${scopeKey}#${nonces.roomSessions}` : null;
   const creditsReqKey = scope && activated ? `${scopeKey}#${nonces.roomCredits}` : null;
   const giftsReqKey = scope && activated ? `${scopeKey}#${nonces.roomGifts}` : null;
+  const tasksReqKey = scope && activated ? `${scopeKey}#${nonces.roomTasks}` : null;
+  const goalsReqKey = scope && activated ? `${scopeKey}#${nonces.roomGoals}` : null;
 
   const startFeedLoad = useCallback(
     (feed: DigestFeedKey, targetScope: AnalyticsScope, requestKey: string) => {
@@ -242,12 +266,30 @@ export function useRoomDigest(params: {
     return startFeedLoad('roomGifts', scope, giftsReqKey);
   }, [scope, giftsReqKey, startFeedLoad]);
 
+  useEffect(() => {
+    if (!scope || !tasksReqKey) {
+      controllersRef.current.roomTasks?.abort();
+      return;
+    }
+    return startFeedLoad('roomTasks', scope, tasksReqKey);
+  }, [scope, tasksReqKey, startFeedLoad]);
+
+  useEffect(() => {
+    if (!scope || !goalsReqKey) {
+      controllersRef.current.roomGoals?.abort();
+      return;
+    }
+    return startFeedLoad('roomGoals', scope, goalsReqKey);
+  }, [scope, goalsReqKey, startFeedLoad]);
+
   const refresh = useCallback(() => {
     if (!activated) return;
     setNonces((prev) => ({
       roomSessions: prev.roomSessions + 1,
       roomCredits: prev.roomCredits + 1,
       roomGifts: prev.roomGifts + 1,
+      roomTasks: prev.roomTasks + 1,
+      roomGoals: prev.roomGoals + 1,
     }));
   }, [activated]);
 
@@ -282,6 +324,8 @@ export function useRoomDigest(params: {
     sessions: resolveSlot(activeState.sessions, sessionsReqKey, activeState.revoked),
     credits: resolveSlot(activeState.credits, creditsReqKey, activeState.revoked),
     gifts: resolveSlot(activeState.gifts, giftsReqKey, activeState.revoked),
+    tasks: resolveSlot(activeState.tasks, tasksReqKey, activeState.revoked),
+    goals: resolveSlot(activeState.goals, goalsReqKey, activeState.revoked),
     revoked: activeState.revoked,
     notConfigured: activeState.notConfigured,
     refresh,

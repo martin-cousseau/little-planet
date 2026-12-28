@@ -3,12 +3,16 @@ import type {
   AnalyticsScope,
   CheckinMetric,
   DayKey,
+  GoalMetric,
   JournalMetric,
   JournalWordCount,
   SetMetric,
   SharedCreditMetric,
   SharedGiftMetric,
+  SharedGoalMetric,
   SharedSessionMetric,
+  SharedTaskMetric,
+  TaskMetric,
   WorkoutMetric,
 } from '../contracts';
 
@@ -108,6 +112,65 @@ export function makeSharedGift(
   return {
     id: crypto.randomUUID(),
     giftKey: 'golden_dumbbell_trophy',
+    ...overrides,
+  };
+}
+
+export function makeTaskMetric(overrides: Partial<TaskMetric> = {}): TaskMetric {
+  return {
+    id: crypto.randomUUID(),
+    userId: overrides.userId ?? crypto.randomUUID(),
+    spaceId: overrides.spaceId ?? crypto.randomUUID(),
+    goalId: null,
+    scheduledDate: '2026-12-28',
+    isCompleted: true,
+    completedAt: '2026-12-28T12:00:00Z',
+    completedBy: overrides.userId ?? null,
+    sharedWithPartner: false,
+    createdAt: '2026-12-28T08:00:00Z',
+    ...overrides,
+  };
+}
+
+export function makeGoalMetric(overrides: Partial<GoalMetric> = {}): GoalMetric {
+  return {
+    id: crypto.randomUUID(),
+    userId: overrides.userId ?? crypto.randomUUID(),
+    spaceId: overrides.spaceId ?? crypto.randomUUID(),
+    status: 'active',
+    progressPct: 50,
+    sharedWithPartner: true,
+    completedAt: null,
+    createdAt: '2026-12-01T08:00:00Z',
+    ...overrides,
+  };
+}
+
+export function makeSharedTaskMetric(
+  overrides: Partial<SharedTaskMetric> = {},
+): SharedTaskMetric {
+  return {
+    id: crypto.randomUUID(),
+    goalId: null,
+    scheduledDate: '2026-12-28',
+    isCompleted: true,
+    completedAt: '2026-12-28T12:00:00Z',
+    sharedWithPartner: true,
+    createdAt: '2026-12-28T08:00:00Z',
+    ...overrides,
+  };
+}
+
+export function makeSharedGoalMetric(
+  overrides: Partial<SharedGoalMetric> = {},
+): SharedGoalMetric {
+  return {
+    id: crypto.randomUUID(),
+    status: 'done',
+    progressPct: 100,
+    sharedWithPartner: true,
+    completedAt: '2026-12-27T15:00:00Z',
+    createdAt: '2026-12-01T08:00:00Z',
     ...overrides,
   };
 }

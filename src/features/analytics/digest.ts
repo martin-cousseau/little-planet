@@ -13,6 +13,7 @@ import type {
   RoomDigestInput,
   TimeBucket,
 } from './contracts';
+import { aggregateSharedRoomProductivity } from './productivity';
 
 export interface WeeklyDigestMilestone {
   day: DayKey;
@@ -25,6 +26,8 @@ export interface WeeklyDigest {
   sharedSessions: number;
   rewardedWorkouts: number;
   coinsEarned: number;
+  sharedTasksCompleted: number;
+  sharedGoalsAchieved: number;
   focusHours: number | null;
   top3HitRate: number | null;
   milestones: readonly WeeklyDigestMilestone[];
@@ -110,6 +113,16 @@ export function earliestSharedEventDay(
     if (isFutureInstant(gift.unlockedAt, clock.nowMs)) continue;
     consider(instantToDay(gift.unlockedAt, clock.timeZone));
   }
+  for (const task of input.tasks ?? []) {
+    if (task.sharedWithPartner !== true || !task.isCompleted || !task.completedAt) continue;
+    if (isFutureInstant(task.completedAt, clock.nowMs)) continue;
+    consider(instantToDay(task.completedAt, clock.timeZone));
+  }
+  for (const goal of input.goals ?? []) {
+    if (goal.sharedWithPartner !== true || goal.status !== 'done' || !goal.completedAt) continue;
+    if (isFutureInstant(goal.completedAt, clock.nowMs)) continue;
+    consider(instantToDay(goal.completedAt, clock.timeZone));
+  }
 
   return earliest;
 }
@@ -181,12 +194,21 @@ export function buildWeeklyDigest(
       label: findGift(gift.giftKey)?.label ?? FALLBACK_GIFT_LABEL,
     }));
 
+  const sharedProductivity = aggregateSharedRoomProductivity(
+    input.tasks ?? [],
+    input.goals ?? [],
+    window,
+    clock,
+  );
+
   return {
     start: window.start,
     endExclusive: window.endExclusive,
     sharedSessions: sessionIds.size,
     rewardedWorkouts,
     coinsEarned: Math.round(coinsEarned),
+    sharedTasksCompleted: sharedProductivity.sharedTasksCompleted,
+    sharedGoalsAchieved: sharedProductivity.sharedGoalsAchieved,
     focusHours: null,
     top3HitRate: null,
     milestones,

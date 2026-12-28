@@ -156,17 +156,22 @@ export function QuickTasksSheet({
     };
   }, [triggerRef]);
 
-  // Escape closes Quick-Add and triggers focus restoration to the HUD button.
+  // Escape dismisses an open option tray first, or closes Quick-Add and restores focus to the HUD button.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented) {
         event.preventDefault();
-        closeSheet();
+        if (openTray !== null) {
+          setOpenTray(null);
+          inputRef.current?.focus({ preventScroll: true });
+        } else {
+          closeSheet();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [closeSheet]);
+  }, [closeSheet, openTray]);
 
   // Keep WASD / Arrow movement keys from walking the avatar while interacting inside the sheet.
   useEffect(() => {
@@ -521,7 +526,7 @@ export function QuickTasksSheet({
               disabled={!hasDraft}
               aria-label="Add task"
               title="Add task (Enter)"
-              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-semibold transition-colors ${
+              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-sm font-semibold transition-colors sm:h-9 sm:w-9 ${
                 hasDraft
                   ? 'bg-[var(--lp-cream)] text-[var(--lp-espresso)] hover:opacity-90'
                   : 'bg-[var(--lp-glass-wash)] text-[var(--lp-glass-muted)] opacity-50'
@@ -533,13 +538,13 @@ export function QuickTasksSheet({
               type="button"
               onClick={closeSheet}
               aria-label="Close daily tasks"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--lp-glass-muted)] transition-colors hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)] sm:hidden"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--lp-glass-muted)] transition-colors hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)] sm:hidden"
             >
               <CloseIcon size={16} />
             </button>
           </form>
 
-          {/* Progressive-disclosure pills (30px height, max one tray open at a time) */}
+          {/* Progressive-disclosure pills (>=44px mobile tap targets, 30px desktop, max one tray open at a time) */}
           <div
             role="group"
             aria-label="Task options"
@@ -550,7 +555,7 @@ export function QuickTasksSheet({
               data-testid="quick-add-goal-pill"
               aria-expanded={openTray === 'goal'}
               onClick={() => setOpenTray((curr) => (curr === 'goal' ? null : 'goal'))}
-              className={`inline-flex h-[30px] max-w-[152px] items-center gap-1 rounded-full border px-2.5 text-[12px] font-medium transition-colors ${
+              className={`inline-flex min-h-11 max-w-[152px] items-center gap-1 rounded-full border px-2.5 text-[12px] font-medium transition-colors sm:h-[30px] sm:min-h-0 ${
                 selectedGoal || openTray === 'goal'
                   ? 'border-[var(--lp-glass-border-focus)] bg-[var(--lp-glass-bg-hover)] text-[var(--lp-glass-ink)]'
                   : 'border-[var(--lp-glass-border)] bg-[var(--lp-glass-wash)] text-[var(--lp-glass-muted)] hover:text-[var(--lp-glass-ink)]'
@@ -568,7 +573,7 @@ export function QuickTasksSheet({
               data-testid="quick-add-emoji-pill"
               aria-expanded={openTray === 'emoji'}
               onClick={() => setOpenTray((curr) => (curr === 'emoji' ? null : 'emoji'))}
-              className={`inline-flex h-[30px] items-center gap-1 rounded-full border px-2.5 text-[12px] font-medium transition-colors ${
+              className={`inline-flex min-h-11 items-center gap-1 rounded-full border px-2.5 text-[12px] font-medium transition-colors sm:h-[30px] sm:min-h-0 ${
                 selectedEmoji || openTray === 'emoji'
                   ? 'border-[var(--lp-glass-border-focus)] bg-[var(--lp-glass-bg-hover)] text-[var(--lp-glass-ink)]'
                   : 'border-[var(--lp-glass-border)] bg-[var(--lp-glass-wash)] text-[var(--lp-glass-muted)] hover:text-[var(--lp-glass-ink)]'
@@ -583,7 +588,7 @@ export function QuickTasksSheet({
               data-testid="quick-add-color-pill"
               aria-expanded={openTray === 'color'}
               onClick={() => setOpenTray((curr) => (curr === 'color' ? null : 'color'))}
-              className={`inline-flex h-[30px] items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium transition-colors ${
+              className={`inline-flex min-h-11 items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium transition-colors sm:h-[30px] sm:min-h-0 ${
                 effectiveColor || openTray === 'color'
                   ? 'border-[var(--lp-glass-border-focus)] bg-[var(--lp-glass-bg-hover)] text-[var(--lp-glass-ink)]'
                   : 'border-[var(--lp-glass-border)] bg-[var(--lp-glass-wash)] text-[var(--lp-glass-muted)] hover:text-[var(--lp-glass-ink)]'
@@ -620,7 +625,7 @@ export function QuickTasksSheet({
                   : 'Toggle solo or shared with partner'
               }
               onClick={handleToggleShared}
-              className={`inline-flex h-[30px] items-center gap-1 rounded-full border px-2.5 text-[12px] font-medium transition-colors ${
+              className={`inline-flex min-h-11 items-center gap-1 rounded-full border px-2.5 text-[12px] font-medium transition-colors sm:h-[30px] sm:min-h-0 ${
                 effectiveShared
                   ? 'border-[var(--lp-accent-sage)]/55 bg-[var(--lp-accent-sage)]/20 text-[var(--lp-glass-ink)]'
                   : 'border-[var(--lp-glass-border)] bg-[var(--lp-glass-wash)] text-[var(--lp-glass-muted)] enabled:hover:text-[var(--lp-glass-ink)]'
@@ -641,7 +646,7 @@ export function QuickTasksSheet({
                 <button
                   type="button"
                   onClick={() => handleSelectGoal(null)}
-                  className="inline-flex h-8 shrink-0 items-center rounded-full border border-[var(--lp-glass-border)] px-2.5 text-[12px] text-[var(--lp-glass-muted)] hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)]"
+                  className="inline-flex h-11 shrink-0 items-center rounded-full border border-[var(--lp-glass-border)] px-3 text-[12px] text-[var(--lp-glass-muted)] hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)] sm:h-8 sm:px-2.5"
                 >
                   No goal
                 </button>
@@ -661,7 +666,7 @@ export function QuickTasksSheet({
                       type="button"
                       aria-pressed={isSelected}
                       onClick={() => handleSelectGoal(goal.id)}
-                      className={`inline-flex h-8 max-w-[190px] shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium transition-colors ${
+                      className={`inline-flex h-11 max-w-[190px] shrink-0 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors sm:h-8 sm:px-2.5 ${
                         isSelected
                           ? 'border-[var(--lp-cream)] bg-[var(--lp-cream)]/16 text-[var(--lp-glass-ink)]'
                           : 'border-[var(--lp-glass-border)] bg-[var(--lp-glass-wash)] text-[var(--lp-glass-ink)] hover:bg-[var(--lp-glass-bg-hover)]'
@@ -702,7 +707,7 @@ export function QuickTasksSheet({
                     aria-pressed={active}
                     aria-label={`Emoji ${emoji}`}
                     onClick={() => handleSelectEmoji(emoji)}
-                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full border text-[17px] leading-none transition-colors ${
+                    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full border text-[17px] leading-none transition-colors sm:h-9 sm:w-9 ${
                       active
                         ? 'border-[var(--lp-cream)] bg-[var(--lp-cream)]/16'
                         : 'border-transparent bg-[var(--lp-glass-wash)] hover:border-[var(--lp-glass-border)]'
@@ -720,7 +725,7 @@ export function QuickTasksSheet({
               data-testid="quick-add-color-tray"
               role="group"
               aria-label="Task color tokens"
-              className="mt-2 flex items-center gap-2 py-0.5"
+              className="mt-2 flex flex-wrap items-center gap-1.5 py-0.5"
             >
               {COLOR_TOKENS.map((token) => {
                 const spec = COLOR_PALETTE[token];
@@ -733,7 +738,7 @@ export function QuickTasksSheet({
                     aria-label={spec.name}
                     title={spec.name}
                     onClick={() => handleSelectColor(token)}
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-transform active:scale-95"
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-transform active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100 sm:h-8 sm:w-8"
                   >
                     <span
                       aria-hidden="true"
@@ -753,14 +758,14 @@ export function QuickTasksSheet({
         {notice && (
           <div
             role="status"
-            className="mx-3.5 mt-2 flex shrink-0 items-center gap-2 rounded-xl border border-[var(--lp-accent-honey)]/45 bg-[var(--lp-accent-honey)]/15 px-3 py-1.5 text-[12px]"
+            className="mx-3.5 mt-2 flex shrink-0 items-center gap-2 rounded-xl border border-[var(--lp-accent-honey)]/45 bg-[var(--lp-accent-honey)]/15 py-1 pl-3 pr-1 text-[12px]"
           >
             <span className="min-w-0 flex-1">{notice}</span>
             <button
               type="button"
               onClick={() => setNotice(null)}
               aria-label="Dismiss notice"
-              className="text-[var(--lp-glass-muted)] hover:text-[var(--lp-glass-ink)]"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--lp-glass-muted)] hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)] sm:h-8 sm:w-8"
             >
               <CloseIcon size={13} />
             </button>
@@ -828,7 +833,7 @@ export function QuickTasksSheet({
                 data-testid="quick-tasks-completed-toggle"
                 aria-expanded={showCompleted}
                 onClick={() => setShowCompleted((open) => !open)}
-                className="flex min-h-9 w-full items-center gap-1.5 rounded-xl px-1.5 text-left text-[12px] font-medium text-[var(--lp-glass-muted)] transition-colors hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)]"
+                className="flex min-h-11 w-full items-center gap-1.5 rounded-xl px-1.5 text-left text-[12px] font-medium text-[var(--lp-glass-muted)] transition-colors hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)] sm:min-h-9"
               >
                 <span aria-hidden="true" className="text-[11px]">
                   {showCompleted ? '▾' : '▸'}
@@ -855,7 +860,7 @@ export function QuickTasksSheet({
             type="button"
             data-testid="open-goals-tasks-link"
             onClick={handleOpenDashboard}
-            className="flex min-h-10 w-full items-center justify-between rounded-xl px-2 text-[13px] font-semibold text-[var(--lp-glass-ink)] transition-colors hover:bg-[var(--lp-glass-wash)]"
+            className="flex min-h-11 w-full items-center justify-between rounded-xl px-2 text-[13px] font-semibold text-[var(--lp-glass-ink)] transition-colors hover:bg-[var(--lp-glass-wash)]"
           >
             <span>Open Goals &amp; Tasks →</span>
           </button>

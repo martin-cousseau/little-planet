@@ -175,7 +175,8 @@ export function TaskRow({
                 <button
                   type="button"
                   onClick={() => onGoalClick(parentGoal.id)}
-                  className="inline-flex max-w-[180px] items-center gap-1 truncate rounded-full px-2 py-0.5 font-medium transition-opacity hover:opacity-90"
+                  aria-label={`View goal ${parentGoal.title}`}
+                  className="relative inline-flex max-w-[180px] items-center gap-1 truncate rounded-full px-2 py-0.5 font-medium transition-opacity after:absolute after:-inset-x-1 after:-inset-y-2.5 hover:opacity-90"
                   style={{
                     backgroundColor: goalColorSpec.softBg,
                     color: goalColorSpec.darkText,

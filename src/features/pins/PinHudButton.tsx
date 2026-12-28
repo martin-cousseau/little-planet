@@ -2,6 +2,7 @@
 
 import { PinIcon } from '@/hud/icons';
 import { useWorldStore } from '@/store/worldStore';
+import { useTasksStore } from '@/stores/useTasksStore';
 import { useFeatureUi } from '../shared/featureUi';
 import { usePinStore } from './pinStore';
 
@@ -24,6 +25,7 @@ export function PinHudButton() {
     }
     useFeatureUi.getState().close();
     useWorldStore.getState().setActiveSheet('none');
+    useTasksStore.getState().setQuickAddOpen(false);
     store.enterPlacementMode();
   }
 

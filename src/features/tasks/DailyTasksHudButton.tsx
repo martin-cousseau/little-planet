@@ -125,7 +125,7 @@ export function DailyTasksHudButton({
       aria-controls={isQuickAddOpen && controlsId ? controlsId : undefined}
       aria-label={ariaLabel}
       title={`${ariaLabel} (T)`}
-      className="lp-glass-pill lp-tasks-hud-btn pointer-events-auto z-20 flex h-11 w-11 items-center justify-center rounded-[14px] hover:bg-[var(--lp-glass-bg-hover)] aria-expanded:border-[var(--lp-glass-border-focus)] aria-expanded:bg-[var(--lp-glass-bg-hover)] lg:h-10 lg:w-auto lg:gap-2 lg:rounded-full lg:px-3"
+      className="lp-glass-pill lp-tasks-hud-btn pointer-events-auto z-20 flex h-11 w-11 items-center justify-center rounded-[14px] hover:bg-[var(--lp-glass-bg-hover)] aria-expanded:border-[var(--lp-glass-border-focus)] aria-expanded:bg-[var(--lp-glass-bg-hover)] motion-reduce:transition-none lg:h-10 lg:w-auto lg:gap-2 lg:rounded-full lg:px-3"
     >
       <ListChecksIcon size={20} />
       <span className="hidden text-[13px] font-semibold tracking-[-0.01em] lg:inline">Today</span>

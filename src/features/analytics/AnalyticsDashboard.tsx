@@ -187,6 +187,14 @@ export function AnalyticsDashboard({ onClose }: AnalyticsDashboardProps) {
     () => (personalData.journal.status === 'ready' ? personalData.journal.data : []),
     [personalData.journal],
   );
+  const readyTasks = useMemo(
+    () => (personalData.tasks.status === 'ready' ? personalData.tasks.data : []),
+    [personalData.tasks],
+  );
+  const readyGoals = useMemo(
+    () => (personalData.goals.status === 'ready' ? personalData.goals.data : []),
+    [personalData.goals],
+  );
 
   const selection = useMemo(
     () =>
@@ -198,6 +206,9 @@ export function AnalyticsDashboard({ onClose }: AnalyticsDashboardProps) {
         wordCounts: personalData.wordCounts,
         sessions: personalData.trainingSessions,
         allLiftSeries: personalData.allLiftSeries,
+        tasks: readyTasks,
+        goals: readyGoals,
+        viewerId: scope?.userId,
       }),
     [
       horizon,
@@ -207,6 +218,9 @@ export function AnalyticsDashboard({ onClose }: AnalyticsDashboardProps) {
       personalData.wordCounts,
       personalData.trainingSessions,
       personalData.allLiftSeries,
+      readyTasks,
+      readyGoals,
+      scope?.userId,
     ],
   );
 
@@ -338,7 +352,16 @@ export function AnalyticsDashboard({ onClose }: AnalyticsDashboardProps) {
             )}
 
             {section === 'focus' && (
-              <FocusSection window={selection.window} horizon={horizon} />
+              <FocusSection
+                window={selection.window}
+                horizon={horizon}
+                buckets={selection.buckets}
+                tasksGoals={selection.tasksGoals}
+                tasksSource={personalData.tasks}
+                goalsSource={personalData.goals}
+                isPreview={isPreview}
+                onRetryFeed={personalData.retryFeed}
+              />
             )}
 
             {section === 'digest' && (

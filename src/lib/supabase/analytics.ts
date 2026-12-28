@@ -6,13 +6,18 @@ import {
   type AnalyticsPage,
   type AnalyticsScope,
   type CheckinMetric,
+  type GoalMetric,
+  type GoalMetricStatus,
   type JournalMetric,
   type JournalWordCount,
   type JournalWordsResponse,
   type SetMetric,
   type SharedCreditMetric,
   type SharedGiftMetric,
+  type SharedGoalMetric,
   type SharedSessionMetric,
+  type SharedTaskMetric,
+  type TaskMetric,
   type WorkoutMetric,
 } from '@/features/analytics/contracts';
 import { postJson } from './client';
@@ -42,6 +47,18 @@ function parseRequiredString(value: unknown, field: string): string {
 
 function parseNullableString(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+function parseNullableDayKey(value: unknown, field: string): string | null {
+  if (value === null || value === undefined || value === '') return null;
+  const day = parseRequiredString(value, field);
+  if (!isValidDayKey(day)) throw new Error(`Invalid calendar day for ${field}.`);
+  return day;
+}
+
+function parseGoalStatus(value: unknown): GoalMetricStatus {
+  if (value === 'active' || value === 'paused' || value === 'done') return value;
+  throw new Error('Invalid goal status.');
 }
 
 function normalizeRow<K extends AnalyticsFeed>(
@@ -109,6 +126,40 @@ function normalizeRow<K extends AnalyticsFeed>(
       return metric as AnalyticsFeedRows[K];
     }
 
+    case 'tasks': {
+      const metric: TaskMetric = {
+        id: parseRequiredString(row.id, 'id'),
+        userId: parseRequiredString(row.userId, 'userId'),
+        spaceId: parseRequiredString(row.spaceId, 'spaceId'),
+        goalId: parseNullableString(row.goalId),
+        scheduledDate: parseNullableDayKey(row.scheduledDate, 'scheduledDate'),
+        isCompleted: Boolean(row.isCompleted),
+        completedAt: parseNullableString(row.completedAt),
+        completedBy: parseNullableString(row.completedBy),
+        sharedWithPartner: Boolean(row.sharedWithPartner),
+        createdAt: parseRequiredString(row.createdAt, 'createdAt'),
+      };
+      return metric as AnalyticsFeedRows[K];
+    }
+
+    case 'goals': {
+      const progressPct = parseRequiredNumber(row.progressPct, 'progressPct');
+      if (progressPct < 0 || progressPct > 100) {
+        throw new Error('Invalid goal progress percentage.');
+      }
+      const metric: GoalMetric = {
+        id: parseRequiredString(row.id, 'id'),
+        userId: parseRequiredString(row.userId, 'userId'),
+        spaceId: parseRequiredString(row.spaceId, 'spaceId'),
+        status: parseGoalStatus(row.status),
+        progressPct,
+        sharedWithPartner: Boolean(row.sharedWithPartner),
+        completedAt: parseNullableString(row.completedAt),
+        createdAt: parseRequiredString(row.createdAt, 'createdAt'),
+      };
+      return metric as AnalyticsFeedRows[K];
+    }
+
     case 'roomSessions': {
       const day = parseRequiredString(row.day, 'day');
       if (!isValidDayKey(day)) throw new Error('Invalid shared session day.');
@@ -135,6 +186,35 @@ function normalizeRow<K extends AnalyticsFeed>(
         id: parseRequiredString(row.id, 'id'),
         giftKey: parseRequiredString(row.giftKey, 'giftKey'),
         unlockedAt: parseRequiredString(row.unlockedAt, 'unlockedAt'),
+      };
+      return metric as AnalyticsFeedRows[K];
+    }
+
+    case 'roomTasks': {
+      const metric: SharedTaskMetric = {
+        id: parseRequiredString(row.id, 'id'),
+        goalId: parseNullableString(row.goalId),
+        scheduledDate: parseNullableDayKey(row.scheduledDate, 'scheduledDate'),
+        isCompleted: Boolean(row.isCompleted),
+        completedAt: parseNullableString(row.completedAt),
+        sharedWithPartner: Boolean(row.sharedWithPartner),
+        createdAt: parseRequiredString(row.createdAt, 'createdAt'),
+      };
+      return metric as AnalyticsFeedRows[K];
+    }
+
+    case 'roomGoals': {
+      const progressPct = parseRequiredNumber(row.progressPct, 'progressPct');
+      if (progressPct < 0 || progressPct > 100) {
+        throw new Error('Invalid shared goal progress percentage.');
+      }
+      const metric: SharedGoalMetric = {
+        id: parseRequiredString(row.id, 'id'),
+        status: parseGoalStatus(row.status),
+        progressPct,
+        sharedWithPartner: Boolean(row.sharedWithPartner),
+        completedAt: parseNullableString(row.completedAt),
+        createdAt: parseRequiredString(row.createdAt, 'createdAt'),
       };
       return metric as AnalyticsFeedRows[K];
     }

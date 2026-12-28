@@ -549,4 +549,74 @@ describe('GoalsTasksDashboard (Phase 3 / LIT-116)', () => {
     expect(usePlanetRewardsStore.getState().toast).toBeNull();
     expect(playSpy).not.toHaveBeenCalledWith('reward.coinCascade', expect.anything());
   });
+
+  it('maintains mobile tap targets, wrapped trays, reduced-motion classes, and keyboard Escape focus restoration', async () => {
+    const goal = await useTasksStore.getState().createGoal({
+      title: 'Garden Balcony',
+      shared_with_partner: true,
+      color_token: 'sage',
+      emoji: '🌱',
+    });
+    await useTasksStore.getState().addTask({
+      title: 'Buy basil seeds',
+      goal_id: goal!.id,
+      scheduled_date: TODAY,
+    });
+    await useTasksStore.getState().addTask({
+      title: 'Wipe patio table',
+      goal_id: null,
+      scheduled_date: TODAY,
+    });
+
+    const onCloseDrawer = vi.fn();
+    useFeatureUi.getState().open('life', 'goals');
+    view = await mount(createElement(LifeModulesDrawer, { onClose: onCloseDrawer }));
+
+    // 1. Progress ring and goal progress fill include motion-reduce:transition-none.
+    expect(document.querySelector('.lp-tasks-progress-ring')?.getAttribute('class')).toContain(
+      'motion-reduce:transition-none',
+    );
+    expect(
+      document.querySelector(`[data-testid="goal-progress-fill-${goal!.id}"]`)?.className,
+    ).toContain('motion-reduce:transition-none');
+
+    // 2. Clickable goal pill inside Today task row has accessible label and expanded touch hit area.
+    const goalPillBtn = byLabel('View goal Garden Balcony');
+    expect(goalPillBtn).not.toBeNull();
+    expect(goalPillBtn!.className).toContain('after:-inset-y-2.5');
+
+    // 3. Dashboard quick-add color tray wraps on narrow mobile widths, and Escape closes the tray without closing GlassDrawer.
+    await click(document.querySelector('[data-testid="dashboard-quick-color-pill"]'));
+    const colorGroup = document.querySelector('[aria-label="Task color tokens"]')!;
+    expect(colorGroup.className).toContain('flex-wrap');
+    const firstColorSwatch = colorGroup.querySelector('button')!;
+    expect(firstColorSwatch.className).toContain('h-11');
+    expect(firstColorSwatch.className).toContain('motion-reduce:active:scale-100');
+
+    await act(async () => {
+      colorGroup.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(document.querySelector('[aria-label="Task color tokens"]')).toBeNull();
+    expect(onCloseDrawer).not.toHaveBeenCalled();
+
+    // 4. GoalCard inline + Add task Escape restores focus to the + Add task trigger button.
+    await click(document.querySelector(`[data-testid="goal-add-task-btn-${goal!.id}"]`));
+    const inlineInput = byLabel(`Add task to ${goal!.title}`)!;
+    expect(document.activeElement).toBe(inlineInput);
+    await act(async () => {
+      inlineInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(document.activeElement).toBe(
+      document.querySelector(`[data-testid="goal-add-task-btn-${goal!.id}"]`),
+    );
+
+    // 5. GoalCard Attach picker Done button meets >=44px mobile tap target and restores focus on close.
+    await click(document.querySelector(`[data-testid="goal-attach-btn-${goal!.id}"]`));
+    const doneBtn = byLabel('Close attach picker')!;
+    expect(doneBtn.className).toContain('min-h-11');
+    await click(doneBtn);
+    expect(document.activeElement).toBe(
+      document.querySelector(`[data-testid="goal-attach-btn-${goal!.id}"]`),
+    );
+  });
 });

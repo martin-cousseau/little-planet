@@ -184,6 +184,7 @@ export function Phase23Layer({ rendererRef, grid }: Phase23LayerProps) {
       close();
       usePinStore.getState().exitPlacementMode();
       useWorldStore.getState().setActiveSheet('none');
+      useTasksStore.getState().setQuickAddOpen(false);
     }
   }, [close, gymOpen]);
 

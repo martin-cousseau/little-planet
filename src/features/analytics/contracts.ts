@@ -92,6 +92,32 @@ export interface SetMetric {
   completed: boolean;
 }
 
+export type GoalMetricStatus = 'active' | 'paused' | 'done';
+
+export interface TaskMetric {
+  id: string;
+  userId: string;
+  spaceId: string;
+  goalId: string | null;
+  scheduledDate: DayKey | null;
+  isCompleted: boolean;
+  completedAt: string | null;
+  completedBy: string | null;
+  sharedWithPartner: boolean;
+  createdAt: string;
+}
+
+export interface GoalMetric {
+  id: string;
+  userId: string;
+  spaceId: string;
+  status: GoalMetricStatus;
+  progressPct: number;
+  sharedWithPartner: boolean;
+  completedAt: string | null;
+  createdAt: string;
+}
+
 // --- Shared digest DTOs -----------------------------------------------------
 
 export interface SharedSessionMetric {
@@ -112,10 +138,31 @@ export interface SharedGiftMetric {
   unlockedAt: string;
 }
 
+export interface SharedTaskMetric {
+  id: string;
+  goalId: string | null;
+  scheduledDate: DayKey | null;
+  isCompleted: boolean;
+  completedAt: string | null;
+  sharedWithPartner: boolean;
+  createdAt: string;
+}
+
+export interface SharedGoalMetric {
+  id: string;
+  status: GoalMetricStatus;
+  progressPct: number;
+  sharedWithPartner: boolean;
+  completedAt: string | null;
+  createdAt: string;
+}
+
 export interface RoomDigestInput {
   sessions: readonly SharedSessionMetric[];
   credits: readonly SharedCreditMetric[];
   gifts: readonly SharedGiftMetric[];
+  tasks?: readonly SharedTaskMetric[];
+  goals?: readonly SharedGoalMetric[];
 }
 
 // --- Future-source contracts ------------------------------------------------
@@ -145,9 +192,13 @@ export const ANALYTICS_FEEDS = [
   'journal',
   'workouts',
   'sets',
+  'tasks',
+  'goals',
   'roomSessions',
   'roomCredits',
   'roomGifts',
+  'roomTasks',
+  'roomGoals',
 ] as const;
 
 export type AnalyticsFeed = (typeof ANALYTICS_FEEDS)[number];
@@ -196,7 +247,11 @@ export interface AnalyticsFeedRows {
   journal: JournalMetric;
   workouts: WorkoutMetric;
   sets: SetMetric;
+  tasks: TaskMetric;
+  goals: GoalMetric;
   roomSessions: SharedSessionMetric;
   roomCredits: SharedCreditMetric;
   roomGifts: SharedGiftMetric;
+  roomTasks: SharedTaskMetric;
+  roomGoals: SharedGoalMetric;
 }

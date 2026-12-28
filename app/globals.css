@@ -494,8 +494,20 @@ body {
     width: 100%;
     max-height: 76dvh;
     border-radius: 26px 26px 0 0;
+    padding-left: var(--safe-left, 0px);
+    padding-right: var(--safe-right, 0px);
     padding-bottom: calc(max(var(--safe-bottom, 0px), var(--vv-inset-bottom, 0px)) + 12px);
     transform-origin: bottom center;
+  }
+
+  /* When the iOS soft keyboard is open on mobile, lift the sheet above the keyboard
+     so the usable height stays clear of both the keyboard and top safe-area inset. */
+  @media (max-width: 639px) {
+    .lp-quick-tasks-sheet[data-keyboard-inset] {
+      bottom: var(--vv-inset-bottom, 0px);
+      max-height: calc(100dvh - var(--safe-top, 0px) - var(--vv-inset-bottom, 0px) - 16px);
+      padding-bottom: 12px;
+    }
   }
 
   @media (min-width: 640px) {
@@ -507,8 +519,16 @@ body {
       width: min(384px, calc(100vw - var(--safe-left, 0px) - var(--safe-right, 0px) - 28px));
       max-height: min(540px, calc(100dvh - 130px));
       border-radius: 22px;
+      padding-left: 0;
+      padding-right: 0;
       padding-bottom: 0;
       transform-origin: top left;
+    }
+  }
+
+  @media (min-width: 640px) and (max-height: 520px) {
+    .lp-quick-tasks-sheet {
+      top: var(--lp-tasks-popover-top, calc(var(--safe-top, 0px) + 64px));
     }
   }
 }
@@ -619,6 +639,7 @@ body {
   }
 
   button.lp-coin-pill:active,
+  button.lp-tasks-hud-btn:active,
   .lp-coin-pill:active .lp-coin-emblem,
   .lp-coin-pill:hover .lp-coin-emblem {
     transform: none;

@@ -242,7 +242,7 @@ export function GoalComposer({
                 aria-label={spec.name}
                 title={spec.name}
                 onClick={() => onPatch({ color_token: token })}
-                className="flex h-11 w-11 items-center justify-center rounded-full transition-transform active:scale-95 sm:h-9 sm:w-9"
+                className="flex h-11 w-11 items-center justify-center rounded-full transition-transform active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100 sm:h-9 sm:w-9"
               >
                 <span
                   aria-hidden="true"

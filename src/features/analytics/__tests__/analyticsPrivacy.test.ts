@@ -4,13 +4,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { button, click, mount } from '@/features/shared/__tests__/dom';
 import { useWorldStore } from '@/store/worldStore';
 import { AnalyticsDashboard } from '../AnalyticsDashboard';
-import { makeCheckin, makeJournal, makeScope, makeSharedCredit } from './fixtures';
+import {
+  makeCheckin,
+  makeGoalMetric,
+  makeJournal,
+  makeScope,
+  makeSharedCredit,
+  makeSharedGoalMetric,
+  makeSharedTaskMetric,
+  makeTaskMetric,
+} from './fixtures';
 
 const SENTINELS = {
   journalTitle: 'SENTINEL_PRIVATE_JOURNAL_TITLE_X91',
   journalBody: 'SENTINEL_PRIVATE_JOURNAL_BODY_SECRET_Z77',
   checkinNote: 'SENTINEL_PRIVATE_CHECKIN_NOTE_Q42',
   cycleNote: 'SENTINEL_RAW_CYCLE_LOG_M88',
+  privateTaskTitle: 'SENTINEL_SURPRISE_GIFT_TASK_TITLE_P19',
+  privateGoalTitle: 'SENTINEL_PRIVATE_GOAL_TITLE_G54',
 };
 
 beforeEach(() => {
@@ -72,6 +83,47 @@ describe('analytics privacy invariants', () => {
           nextAfterId: entry.id,
         });
       }
+      if (payload.feed === 'tasks') {
+        const partnerId = crypto.randomUUID();
+        const ownSolo = makeTaskMetric({
+          userId: scope.userId,
+          spaceId: scope.spaceId,
+          scheduledDate: '2026-12-27',
+          completedAt: '2026-12-27T11:00:00Z',
+          sharedWithPartner: false,
+        });
+        const partnerPrivate = makeTaskMetric({
+          userId: partnerId,
+          spaceId: scope.spaceId,
+          scheduledDate: '2026-12-27',
+          completedAt: '2026-12-27T12:00:00Z',
+          sharedWithPartner: false,
+        });
+        return Response.json({
+          viewerId: scope.userId,
+          spaceId: scope.spaceId,
+          rows: [
+            { ...ownSolo, title: SENTINELS.privateTaskTitle },
+            { ...partnerPrivate, title: SENTINELS.privateTaskTitle },
+          ],
+          nextAfterId: partnerPrivate.id,
+        });
+      }
+      if (payload.feed === 'goals') {
+        const ownGoal = makeGoalMetric({
+          userId: scope.userId,
+          spaceId: scope.spaceId,
+          status: 'done',
+          completedAt: '2026-12-27T13:00:00Z',
+          sharedWithPartner: false,
+        });
+        return Response.json({
+          viewerId: scope.userId,
+          spaceId: scope.spaceId,
+          rows: [{ ...ownGoal, title: SENTINELS.privateGoalTitle }],
+          nextAfterId: ownGoal.id,
+        });
+      }
       if (payload.feed === 'roomCredits') {
         const credit = makeSharedCredit({ createdAt: '2026-12-27T12:00:00Z', delta: 50 });
         return Response.json({
@@ -79,6 +131,47 @@ describe('analytics privacy invariants', () => {
           spaceId: scope.spaceId,
           rows: [{ ...credit, metadata: { secret: SENTINELS.journalBody } }],
           nextAfterId: credit.id,
+        });
+      }
+      if (payload.feed === 'roomTasks') {
+        const sharedTask = makeSharedTaskMetric({
+          completedAt: '2026-12-27T14:00:00Z',
+          sharedWithPartner: true,
+        });
+        // Inject a solo row to verify Weekly Digest defensively excludes it!
+        const injectedSolo = makeSharedTaskMetric({
+          completedAt: '2026-12-27T15:00:00Z',
+          sharedWithPartner: false,
+        });
+        return Response.json({
+          viewerId: scope.userId,
+          spaceId: scope.spaceId,
+          rows: [
+            { ...sharedTask, title: SENTINELS.privateTaskTitle },
+            { ...injectedSolo, title: SENTINELS.privateTaskTitle },
+          ],
+          nextAfterId: injectedSolo.id,
+        });
+      }
+      if (payload.feed === 'roomGoals') {
+        const sharedGoal = makeSharedGoalMetric({
+          status: 'done',
+          completedAt: '2026-12-27T16:00:00Z',
+          sharedWithPartner: true,
+        });
+        const injectedPrivateGoal = makeSharedGoalMetric({
+          status: 'done',
+          completedAt: '2026-12-27T16:30:00Z',
+          sharedWithPartner: false,
+        });
+        return Response.json({
+          viewerId: scope.userId,
+          spaceId: scope.spaceId,
+          rows: [
+            { ...sharedGoal, title: SENTINELS.privateGoalTitle },
+            { ...injectedPrivateGoal, title: SENTINELS.privateGoalTitle },
+          ],
+          nextAfterId: injectedPrivateGoal.id,
         });
       }
 
@@ -94,12 +187,24 @@ describe('analytics privacy invariants', () => {
     const view = await mount(createElement(AnalyticsDashboard, { onClose: vi.fn() }));
     try {
       await click(button('Check-ins & Journal'));
+      await click(button('Focus & Top-3'));
+      // Focus counts only viewer's own task (1), never the injected partner-owned private task!
+      const focusRegion = document.querySelector('[aria-label="Tasks and goals summary"]');
+      expect(focusRegion?.textContent).toContain('Completed tasks1');
+
       const digestStartIndex = requestedPayloads.length;
       await click(button('Weekly Digest'));
 
       const digestPayloads = requestedPayloads.slice(digestStartIndex);
       const digestFeeds = new Set(digestPayloads.map((p) => p.feed));
-      expect(digestFeeds).toEqual(new Set(['roomSessions', 'roomCredits', 'roomGifts']));
+      expect(digestFeeds).toEqual(
+        new Set(['roomSessions', 'roomCredits', 'roomGifts', 'roomTasks', 'roomGoals']),
+      );
+
+      // Weekly Digest counts ONLY sharedWithPartner=true rows (1 task, 1 goal), ignoring injected solo/private rows!
+      const sharedTasksRegion = document.querySelector('[aria-label="Shared tasks and goals"]');
+      expect(sharedTasksRegion?.textContent).toContain('Shared tasks together1');
+      expect(sharedTasksRegion?.textContent).toContain('Shared goals achieved1');
 
       // Never calls /api/supabase, get_member_journal_overview, or cycle_logs!
       for (const req of requestedPayloads) {

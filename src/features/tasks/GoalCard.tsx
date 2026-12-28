@@ -72,6 +72,10 @@ export function GoalCard({
   const [attachOpen, setAttachOpen] = useState(false);
   const [showCompleted, setShowCompleted] = useState(false);
   const addInputRef = useRef<HTMLInputElement | null>(null);
+  const addBtnRef = useRef<HTMLButtonElement | null>(null);
+  const attachBtnRef = useRef<HTMLButtonElement | null>(null);
+  const restoreAddFocusRef = useRef(false);
+  const restoreAttachFocusRef = useRef(false);
 
   const mine = goal.user_id === ownerId;
   const colorToken = resolveColorToken(goal.color_token, DEFAULT_GOAL_COLOR_TOKEN);
@@ -120,8 +124,18 @@ export function GoalCard({
   useEffect(() => {
     if (addingTask) {
       addInputRef.current?.focus({ preventScroll: true });
+    } else if (restoreAddFocusRef.current) {
+      restoreAddFocusRef.current = false;
+      addBtnRef.current?.focus({ preventScroll: true });
     }
   }, [addingTask]);
+
+  useEffect(() => {
+    if (!attachOpen && restoreAttachFocusRef.current) {
+      restoreAttachFocusRef.current = false;
+      attachBtnRef.current?.focus({ preventScroll: true });
+    }
+  }, [attachOpen]);
 
   // Auto-close attach picker once no standalone tasks remain.
   const showAttachPicker = attachOpen && attachableTasks.length > 0;
@@ -253,7 +267,7 @@ export function GoalCard({
         >
           <div
             data-testid={`goal-progress-fill-${goal.id}`}
-            className="lp-tasks-progress-bar h-full rounded-full transition-[width] duration-300 ease-[var(--lp-ease-spring)]"
+            className="lp-tasks-progress-bar h-full rounded-full transition-[width] duration-300 ease-[var(--lp-ease-spring)] motion-reduce:transition-none"
             style={{
               width: `${progressPct}%`,
               backgroundColor: colorSpec.accent,
@@ -415,6 +429,7 @@ export function GoalCard({
               if (event.key === 'Escape') {
                 event.preventDefault();
                 event.stopPropagation();
+                restoreAddFocusRef.current = true;
                 setAddingTask(false);
                 setTaskDraft('');
               }
@@ -470,6 +485,7 @@ export function GoalCard({
               type="button"
               aria-label={`Cancel adding task to ${goal.title}`}
               onClick={() => {
+                restoreAddFocusRef.current = true;
                 setAddingTask(false);
                 setTaskDraft('');
               }}
@@ -481,6 +497,7 @@ export function GoalCard({
         ) : (
           <div className="flex flex-wrap items-center gap-1.5">
             <button
+              ref={addBtnRef}
               type="button"
               data-testid={`goal-add-task-btn-${goal.id}`}
               onClick={() => {
@@ -495,6 +512,7 @@ export function GoalCard({
 
             {attachableTasks.length > 0 && (
               <button
+                ref={attachBtnRef}
                 type="button"
                 data-testid={`goal-attach-btn-${goal.id}`}
                 aria-expanded={showAttachPicker}
@@ -522,6 +540,7 @@ export function GoalCard({
               if (event.key === 'Escape') {
                 event.preventDefault();
                 event.stopPropagation();
+                restoreAttachFocusRef.current = true;
                 setAttachOpen(false);
               }
             }}
@@ -533,9 +552,12 @@ export function GoalCard({
               </span>
               <button
                 type="button"
-                onClick={() => setAttachOpen(false)}
+                onClick={() => {
+                  restoreAttachFocusRef.current = true;
+                  setAttachOpen(false);
+                }}
                 aria-label="Close attach picker"
-                className="text-[11px] font-medium text-[var(--lp-glass-muted)] hover:text-[var(--lp-glass-ink)]"
+                className="inline-flex min-h-11 items-center rounded-full px-2.5 text-[12px] font-medium text-[var(--lp-glass-muted)] hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)] sm:min-h-7 sm:text-[11px]"
               >
                 Done
               </button>

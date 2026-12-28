@@ -11,7 +11,14 @@ import {
   nextDigestWindow,
   previousDigestWindow,
 } from '../digest';
-import { makeClock, makeSharedCredit, makeSharedGift, makeSharedSession } from './fixtures';
+import {
+  makeClock,
+  makeSharedCredit,
+  makeSharedGift,
+  makeSharedGoalMetric,
+  makeSharedSession,
+  makeSharedTaskMetric,
+} from './fixtures';
 
 describe('weekly room digest', () => {
   it('computes live 7-day windows, Monday-to-Sunday archived windows, and avoids duplicating Sunday live card', () => {
@@ -100,6 +107,40 @@ describe('weekly room digest', () => {
     expect(emptyWeek.milestones).toEqual([]);
   });
 
+  it('counts shared tasks and goals in window, excludes private/solo rows, and omits member identity', () => {
+    const clock = makeClock('2026-12-28', 'UTC', '2026-12-28T20:00:00Z');
+    const window = digestWindowEnding('2026-12-28'); // Dec 22–28
+
+    const input: RoomDigestInput = {
+      sessions: [],
+      credits: [],
+      gifts: [],
+      tasks: [
+        makeSharedTaskMetric({ completedAt: '2026-12-23T10:00:00Z', sharedWithPartner: true }),
+        makeSharedTaskMetric({ completedAt: '2026-12-27T16:00:00Z', sharedWithPartner: true }),
+        // Solo/private task MUST be ignored even if passed directly into digest!
+        makeSharedTaskMetric({ completedAt: '2026-12-27T17:00:00Z', sharedWithPartner: false }),
+        // Incomplete shared task excluded
+        makeSharedTaskMetric({ isCompleted: false, completedAt: null, sharedWithPartner: true }),
+        // Outside window (too old) and future excluded
+        makeSharedTaskMetric({ completedAt: '2026-12-10T10:00:00Z', sharedWithPartner: true }),
+        makeSharedTaskMetric({ completedAt: '2026-12-29T10:00:00Z', sharedWithPartner: true }),
+      ],
+      goals: [
+        makeSharedGoalMetric({ status: 'done', completedAt: '2026-12-25T14:00:00Z', sharedWithPartner: true }),
+        // Private goal MUST be ignored!
+        makeSharedGoalMetric({ status: 'done', completedAt: '2026-12-25T15:00:00Z', sharedWithPartner: false }),
+        // Active shared goal not yet done
+        makeSharedGoalMetric({ status: 'active', progressPct: 60, completedAt: null, sharedWithPartner: true }),
+      ],
+    };
+
+    const digest = buildWeeklyDigest(input, window, clock);
+    expect(digest.sharedTasksCompleted).toBe(2);
+    expect(digest.sharedGoalsAchieved).toBe(1);
+    expect(earliestSharedEventDay(input, clock)).toBe('2026-12-10');
+  });
+
   it('produces zero private journal, cycle, member-identity, or metadata fields in output', () => {
     const clock = makeClock('2026-12-28');
     const window = digestWindowEnding('2026-12-28');
@@ -111,7 +152,9 @@ describe('weekly room digest', () => {
       'focusHours',
       'milestones',
       'rewardedWorkouts',
+      'sharedGoalsAchieved',
       'sharedSessions',
+      'sharedTasksCompleted',
       'start',
       'top3HitRate',
     ]);

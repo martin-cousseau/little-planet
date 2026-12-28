@@ -6,12 +6,16 @@ import { useWorldStore } from '@/store/worldStore';
 import { AnalyticsDashboard } from '../AnalyticsDashboard';
 import {
   makeCheckin,
+  makeGoalMetric,
   makeJournal,
   makeScope,
   makeSet,
   makeSharedCredit,
   makeSharedGift,
+  makeSharedGoalMetric,
   makeSharedSession,
+  makeSharedTaskMetric,
+  makeTaskMetric,
   makeWorkout,
 } from './fixtures';
 
@@ -29,9 +33,13 @@ function createAnalyticsFetchMock(
     journal?: unknown[];
     workouts?: unknown[];
     sets?: unknown[];
+    tasks?: unknown[];
+    goals?: unknown[];
     roomSessions?: unknown[];
     roomCredits?: unknown[];
     roomGifts?: unknown[];
+    roomTasks?: unknown[];
+    roomGoals?: unknown[];
     wordCountById?: Record<string, { updatedAt: string; words: number }>;
   },
 ) {
@@ -106,6 +114,31 @@ describe('AnalyticsDashboard UI', () => {
         makeSet({ workoutId: wRecent.id, exerciseName: 'Bench Press', weightKg: 80, reps: 8 }),
         makeSet({ workoutId: wRecent.id, exerciseName: 'Back Squat', weightKg: 110, reps: 5 }),
       ],
+      tasks: [
+        makeTaskMetric({
+          userId: scope.userId,
+          spaceId: scope.spaceId,
+          scheduledDate: '2026-12-27',
+          completedAt: '2026-12-27T10:00:00Z',
+          sharedWithPartner: true,
+        }),
+        makeTaskMetric({
+          userId: scope.userId,
+          spaceId: scope.spaceId,
+          scheduledDate: '2026-12-28',
+          completedAt: '2026-12-28T10:00:00Z',
+          sharedWithPartner: false,
+        }),
+      ],
+      goals: [
+        makeGoalMetric({
+          userId: scope.userId,
+          spaceId: scope.spaceId,
+          status: 'done',
+          completedAt: '2026-12-27T12:00:00Z',
+          sharedWithPartner: true,
+        }),
+      ],
       roomSessions: [
         makeSharedSession('2026-12-16'),
         makeSharedSession('2026-12-24'),
@@ -116,6 +149,12 @@ describe('AnalyticsDashboard UI', () => {
       ],
       roomGifts: [
         makeSharedGift({ unlockedAt: '2026-12-24T12:05:00Z', giftKey: 'golden_dumbbell_trophy' }),
+      ],
+      roomTasks: [
+        makeSharedTaskMetric({ completedAt: '2026-12-27T10:00:00Z', sharedWithPartner: true }),
+      ],
+      roomGoals: [
+        makeSharedGoalMetric({ status: 'done', completedAt: '2026-12-27T12:00:00Z', sharedWithPartner: true }),
       ],
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -160,6 +199,11 @@ describe('AnalyticsDashboard UI', () => {
 
       // Switch to Focus & Top-3
       await click(button('Focus & Top-3'));
+      expect(dialog?.textContent).toContain('Tasks & goals');
+      expect(dialog?.textContent).toContain('Completed tasks');
+      expect(dialog?.textContent).toContain('All-clear days');
+      expect(dialog?.textContent).toContain('Goals achieved');
+      expect(dialog?.textContent).toContain('Momentum streak');
       expect(dialog?.textContent).toContain('Focus blocks aren’t tracked yet.');
       expect(dialog?.textContent).toContain('Daily Top-3 check-ins aren’t tracked yet.');
 
@@ -168,6 +212,8 @@ describe('AnalyticsDashboard UI', () => {
       expect(dialog?.textContent).toContain('Last 7 days');
       expect(dialog?.textContent).toContain('Dec 22–28');
       expect(dialog?.textContent).toContain('Golden Dumbbell Trophy');
+      expect(dialog?.textContent).toContain('Shared tasks together');
+      expect(dialog?.textContent).toContain('Shared goals achieved');
 
       await click(button('Sunday recaps'));
       expect(dialog?.textContent).toContain('Dec 21–27');

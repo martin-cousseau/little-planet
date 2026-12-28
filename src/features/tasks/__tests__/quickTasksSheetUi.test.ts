@@ -4,6 +4,7 @@ import path from 'node:path';
 import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { usePlanetRewardsStore } from '@/features/rewards/checkinRewards';
+import { usePinStore } from '@/features/pins/pinStore';
 import { byLabel, click, mount, press } from '@/features/shared/__tests__/dom';
 import { useFeatureUi } from '@/features/shared/featureUi';
 import { EspressoHud } from '@/hud/EspressoHud';
@@ -36,6 +37,7 @@ describe('DailyTasksHudButton + QuickTasksSheet interactive HUD flow', () => {
     usePlanetRewardsStore.getState().reset();
     useFeatureUi.getState().close();
     useTasksStore.getState().reset();
+    usePinStore.getState().reset();
   });
 
   afterEach(async () => {
@@ -43,6 +45,7 @@ describe('DailyTasksHudButton + QuickTasksSheet interactive HUD flow', () => {
     view = null;
     audioEngine.dispose();
     useTasksStore.getState().reset();
+    usePinStore.getState().reset();
     useWorldStore.getState().resetStore();
     useFeatureUi.getState().close();
     vi.restoreAllMocks();
@@ -200,7 +203,7 @@ describe('DailyTasksHudButton + QuickTasksSheet interactive HUD flow', () => {
     expect(useFeatureUi.getState()).toMatchObject({ panel: 'life', lifeTab: 'goals' });
   });
 
-  it('declares HUD positioning, short-landscape shift, responsive sheet, and reduced-motion rules in globals.css', () => {
+  it('declares HUD positioning, short-landscape shift, keyboard-lifted sheet, safe-area insets, and reduced-motion rules in globals.css', () => {
     const css = readFileSync(path.resolve(process.cwd(), 'app/globals.css'), 'utf8');
     expect(css).toContain('.lp-tasks-hud-btn');
     expect(css).toContain('top: calc(var(--safe-top, 0px) + 58px);');
@@ -208,8 +211,95 @@ describe('DailyTasksHudButton + QuickTasksSheet interactive HUD flow', () => {
     expect(css).toContain('left: calc(var(--safe-left, 0px) + 112px);');
     expect(css).toContain('.lp-quick-tasks-sheet');
     expect(css).toContain('max-height: 76dvh;');
+    expect(css).toContain('padding-left: var(--safe-left, 0px);');
+    expect(css).toContain('padding-right: var(--safe-right, 0px);');
+    expect(css).toContain('.lp-quick-tasks-sheet[data-keyboard-inset]');
+    expect(css).toContain('bottom: var(--vv-inset-bottom, 0px);');
     expect(css).toContain('max-height: min(540px, calc(100dvh - 130px));');
     expect(css).toContain('.lp-tasks-badge-pulse');
     expect(css).toContain('.lp-tasks-allclear-ring');
+    expect(css).toContain('button.lp-tasks-hud-btn:active');
+    expect(css).toContain('@media (prefers-reduced-motion: reduce)');
+  });
+
+  it('enforces >=44px mobile tap targets, wrapped color tray, two-step Escape tray dismissal, and Pin/Drawer HUD coordination', async () => {
+    view = await mount(createElement(EspressoHud));
+
+    // 1. T shortcut is blocked when a feature drawer (Life Hub) is open.
+    await act(async () => {
+      useFeatureUi.getState().open('life', 'goals');
+    });
+    await press('t');
+    expect(useTasksStore.getState().isQuickAddOpen).toBe(false);
+    await act(async () => {
+      useFeatureUi.getState().close();
+    });
+
+    // 2. Opening QuickTasksSheet cleanly exits active Pin placement mode.
+    await act(async () => {
+      usePinStore.getState().enterPlacementMode();
+    });
+    expect(usePinStore.getState().placementMode).toBe(true);
+    await click(document.querySelector('[data-testid="daily-tasks-hud-button"]'));
+    expect(useTasksStore.getState().isQuickAddOpen).toBe(true);
+    expect(usePinStore.getState().placementMode).toBe(false);
+
+    // 3. Mobile tap-target sizes (>=44px via h-11 / min-h-11) & reduced-motion classes.
+    const hudBtn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="daily-tasks-hud-button"]',
+    )!;
+    expect(hudBtn.className).toContain('h-11');
+    expect(hudBtn.className).toContain('w-11');
+    expect(hudBtn.className).toContain('motion-reduce:transition-none');
+
+    const submitBtn = byLabel('Add task')!;
+    expect(submitBtn.className).toContain('h-11');
+    expect(submitBtn.className).toContain('w-11');
+
+    const closeBtn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="quick-tasks-sheet"] button[aria-label="Close daily tasks"]',
+    )!;
+    expect(closeBtn.className).toContain('h-11');
+    expect(closeBtn.className).toContain('w-11');
+
+    for (const testId of [
+      'quick-add-goal-pill',
+      'quick-add-emoji-pill',
+      'quick-add-color-pill',
+      'quick-add-sharing-pill',
+    ]) {
+      const pill = document.querySelector(`[data-testid="${testId}"]`)!;
+      expect(pill.className).toContain('min-h-11');
+    }
+
+    const footerLink = document.querySelector('[data-testid="open-goals-tasks-link"]')!;
+    expect(footerLink.className).toContain('min-h-11');
+
+    // 4. Color tray uses flex-wrap + >=44px swatches + reduced-motion classes; Escape closes tray first, then sheet.
+    await click(document.querySelector('[data-testid="quick-add-color-pill"]'));
+    const colorTray = document.querySelector('[data-testid="quick-add-color-tray"]')!;
+    expect(colorTray.className).toContain('flex-wrap');
+    const firstSwatch = colorTray.querySelector('button')!;
+    expect(firstSwatch.className).toContain('h-11');
+    expect(firstSwatch.className).toContain('w-11');
+    expect(firstSwatch.className).toContain('motion-reduce:active:scale-100');
+
+    // First Escape closes only the disclosure tray and returns focus to the task input.
+    await press('Escape');
+    expect(document.querySelector('[data-testid="quick-add-color-tray"]')).toBeNull();
+    expect(useTasksStore.getState().isQuickAddOpen).toBe(true);
+    expect(document.activeElement).toBe(byLabel('Add a task for today'));
+
+    // Second Escape closes the sheet and restores focus to the HUD trigger.
+    await press('Escape');
+    expect(useTasksStore.getState().isQuickAddOpen).toBe(false);
+    expect(document.activeElement).toBe(hudBtn);
+
+    // 5. Clicking PinHudButton while QuickTasksSheet is open closes QuickTasksSheet cleanly.
+    await click(hudBtn);
+    expect(useTasksStore.getState().isQuickAddOpen).toBe(true);
+    await click(document.querySelector('[data-testid="pin-note-button"]'));
+    expect(useTasksStore.getState().isQuickAddOpen).toBe(false);
+    expect(usePinStore.getState().placementMode).toBe(true);
   });
 });
