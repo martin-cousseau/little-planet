@@ -1,0 +1,21 @@
+/** Calendar day `YYYY-MM-DD` in an IANA timezone. Unknown zones fall back to UTC. */
+export function localDateInTimeZone(timeZone: string, now: Date = new Date()): string {
+  const format = (zone: string) =>
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: zone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(now);
+
+  try {
+    return format(timeZone);
+  } catch {
+    return format('UTC');
+  }
+}
+
+/** The device's IANA timezone, for `profiles.timezone`. */
+export function deviceTimeZone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+}
