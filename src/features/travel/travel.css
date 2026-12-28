@@ -1,0 +1,316 @@
+/* Travel Planet — Scoped deep-space styling & responsive Phase 2 shell */
+
+.travel-planet {
+  --travel-space: #050711;
+  --travel-space-mid: #0b1020;
+  --travel-ink: #f7f4ed;
+  --travel-muted: rgb(235 240 246 / 72%);
+  --travel-sage: #8fd0b8;
+  --travel-honey: #e6bb84;
+  --travel-glass-bg: rgb(10 15 29 / 64%);
+  --travel-glass-bg-hover: rgb(18 27 48 / 78%);
+  --travel-glass-border: rgb(214 232 248 / 16%);
+
+  position: fixed;
+  inset: 0;
+  height: 100dvh;
+  width: 100vw;
+  overflow: hidden;
+  isolation: isolate;
+  background: var(--travel-space);
+  color: var(--travel-ink);
+  animation: travel-space-enter 220ms ease-out both;
+}
+
+.travel-planet canvas {
+  display: block;
+}
+
+/* --- Deep-space backdrop layers ------------------------------------------ */
+
+.travel-backdrop {
+  --travel-px: 0;
+  --travel-py: 0;
+
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.travel-space-base {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(62% 62% at 50% 50%, rgb(5 7 17 / 96%) 0%, rgb(5 7 17 / 80%) 58%, transparent 100%),
+    radial-gradient(48% 42% at 14% 16%, rgb(24 44 68 / 38%) 0%, transparent 72%),
+    radial-gradient(44% 38% at 86% 82%, rgb(46 26 52 / 30%) 0%, transparent 72%),
+    linear-gradient(155deg, #050711 0%, #0b1020 52%, #060914 100%);
+}
+
+.travel-nebula-layer {
+  position: absolute;
+  inset: -12px;
+  display: block;
+  opacity: 0.72;
+  transform: translate3d(
+    calc(var(--travel-px) * 3px),
+    calc(var(--travel-py) * 3px),
+    0
+  );
+  transition: transform 280ms ease-out;
+  will-change: transform;
+}
+
+.travel-galaxy-spiral {
+  position: absolute;
+  top: clamp(-36px, 2vh, 28px);
+  left: clamp(-28px, 3vw, 48px);
+  width: clamp(180px, 26vw, 360px);
+  height: auto;
+  opacity: 0.72;
+  mix-blend-mode: screen;
+  transform: translate3d(
+    calc(var(--travel-px) * 5px),
+    calc(var(--travel-py) * 5px),
+    0
+  );
+  animation: travel-galaxy-drift-a 38s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+.travel-galaxy-edge {
+  position: absolute;
+  right: clamp(-32px, 3vw, 48px);
+  bottom: clamp(12px, 4vh, 52px);
+  width: clamp(180px, 28vw, 380px);
+  height: auto;
+  opacity: 0.68;
+  mix-blend-mode: screen;
+  transform: translate3d(
+    calc(var(--travel-px) * 7px),
+    calc(var(--travel-py) * 7px),
+    0
+  );
+  animation: travel-galaxy-drift-b 44s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+.travel-starfield-canvas {
+  position: absolute;
+  inset: -8px;
+  width: calc(100% + 16px);
+  height: calc(100% + 16px);
+  transform: translate3d(
+    calc(var(--travel-px) * 8px),
+    calc(var(--travel-py) * 8px),
+    0
+  );
+  transition: transform 240ms ease-out;
+}
+
+/* --- Interactive globe stage --------------------------------------------- */
+
+.travel-globe-stage {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  animation: travel-earth-enter 340ms var(--lp-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+
+.travel-globe-canvas {
+  touch-action: none;
+  image-rendering: auto;
+  cursor: grab;
+  outline: none;
+}
+
+.travel-globe-canvas:active {
+  cursor: grabbing;
+}
+
+.travel-globe-canvas:focus-visible {
+  outline: 2px solid var(--travel-honey);
+  outline-offset: -4px;
+}
+
+.travel-geo-status {
+  position: absolute;
+  left: 50%;
+  bottom: calc(max(16px, var(--safe-bottom)) + 68px);
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 9999px;
+  font-size: 12px;
+  color: var(--travel-muted);
+  background-color: var(--travel-glass-bg);
+  border-color: var(--travel-glass-border);
+}
+
+.travel-geo-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--travel-sage);
+  animation: lp-connecting 1.6s ease-in-out infinite;
+}
+
+.travel-geo-error {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(320px, calc(100vw - 32px));
+  padding: 18px 20px;
+  border-radius: 22px;
+  text-align: center;
+  background-color: var(--travel-glass-bg);
+  border-color: var(--travel-glass-border);
+}
+
+/* --- HUD overlay grammar ------------------------------------------------- */
+
+.travel-hud {
+  pointer-events: none;
+}
+
+.travel-hud button,
+.travel-hud a,
+.travel-hud [data-interactive] {
+  pointer-events: auto;
+}
+
+.travel-pill {
+  background-color: var(--travel-glass-bg);
+  border: 1px solid var(--travel-glass-border);
+  color: var(--travel-ink);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 34%);
+  -webkit-backdrop-filter: blur(16px) saturate(1.15);
+  backdrop-filter: blur(16px) saturate(1.15);
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    transform 160ms var(--lp-ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.travel-pill:hover {
+  background-color: var(--travel-glass-bg-hover);
+}
+
+.travel-pill:active {
+  transform: scale(0.96);
+}
+
+.travel-header {
+  position: fixed;
+  inset-x: 0;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: calc(var(--safe-top) + 12px);
+  padding-left: calc(var(--safe-left) + clamp(14px, 3vw, 32px));
+  padding-right: calc(var(--safe-right) + clamp(14px, 3vw, 32px));
+}
+
+.travel-footer {
+  position: fixed;
+  inset-x: 0;
+  bottom: 0;
+  z-index: 10;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: calc(max(14px, var(--safe-bottom)) + 4px);
+  padding-left: calc(var(--safe-left) + clamp(14px, 3vw, 32px));
+  padding-right: calc(var(--safe-right) + clamp(14px, 3vw, 32px));
+}
+
+@media (max-width: 639px) {
+  .travel-footer {
+    justify-content: center;
+  }
+
+  .travel-galaxy-spiral {
+    width: clamp(140px, 42vw, 220px);
+    opacity: 0.6;
+  }
+
+  .travel-galaxy-edge {
+    width: clamp(150px, 46vw, 240px);
+    opacity: 0.56;
+  }
+}
+
+/* --- Animations & Reduced Motion ----------------------------------------- */
+
+@keyframes travel-space-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes travel-earth-enter {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes travel-galaxy-drift-a {
+  from {
+    translate: 0 0;
+  }
+  to {
+    translate: 6px 4px;
+  }
+}
+
+@keyframes travel-galaxy-drift-b {
+  from {
+    translate: 0 0;
+  }
+  to {
+    translate: -7px -5px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .travel-planet,
+  .travel-globe-stage,
+  .travel-nebula-layer,
+  .travel-galaxy-spiral,
+  .travel-galaxy-edge,
+  .travel-starfield-canvas,
+  .travel-geo-dot,
+  .travel-pill {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .travel-nebula-layer,
+  .travel-galaxy-spiral,
+  .travel-galaxy-edge,
+  .travel-starfield-canvas {
+    transform: none !important;
+  }
+
+  .travel-pill:active {
+    transform: none !important;
+  }
+}

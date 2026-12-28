@@ -165,4 +165,30 @@ describe('useWorldStore', () => {
     store.setConnectionStatus('connected');
     expect(useWorldStore.getState().connectionStatus).toBe('connected');
   });
+
+  it('registers travel-planet right after university-atrium and ignores routable hubs in setCurrentHub', () => {
+    const store = useWorldStore.getState();
+    const hubIds = store.hubs.map((hub) => hub.id);
+
+    expect(hubIds.indexOf('university-atrium')).toBe(0);
+    expect(hubIds.indexOf('travel-planet')).toBe(1);
+
+    const travelHub = store.hubs.find((hub) => hub.id === 'travel-planet');
+    expect(travelHub).toEqual({
+      id: 'travel-planet',
+      name: 'Travel Planet',
+      icon: '/assets/travel/ui/travel-planet.png',
+      subtitle: 'Your journeys around Earth',
+      available: true,
+      href: '/travel',
+    });
+
+    store.pushChatBubble({ playerId: 'local-player', text: 'staying in sunlit' });
+    expect(useWorldStore.getState().bubbles).toHaveLength(1);
+
+    // Selecting a routable hub does not mutate currentHubId or clear world bubbles.
+    store.setCurrentHub('travel-planet');
+    expect(useWorldStore.getState().currentHubId).toBe('university-atrium');
+    expect(useWorldStore.getState().bubbles).toHaveLength(1);
+  });
 });

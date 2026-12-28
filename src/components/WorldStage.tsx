@@ -37,6 +37,10 @@ import { useFeatureUi } from '@/features/shared/featureUi';
 import { PetDeathOverlay, type PetDeathOverlayHandle } from '@/features/pets/PetDeathOverlay';
 import { usePetStore } from '@/features/pets/petStore';
 import { usePinStore } from '@/features/pins/pinStore';
+import {
+  consumeSunlitReturnPosition,
+  LOCAL_PREVIEW_SPACE_ID,
+} from '@/features/travel/travelNavigation';
 import { Phase23Layer } from '@/features/Phase23Layer';
 import { EspressoHud } from '@/hud/EspressoHud';
 import { SpeechBubbleOverlay } from '@/hud/SpeechBubbleOverlay';
@@ -369,9 +373,19 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
     const canvas = canvasRef.current;
     if (!wrapper || !canvas) return;
     const store = useWorldStore.getState;
-    const start = store().localPlayer;
+    const initialWorldState = store();
+    const start = initialWorldState.localPlayer;
+    const restoredPosition = consumeSunlitReturnPosition({
+      userId: initialWorldState.userId ?? start.id,
+      spaceId: initialWorldState.spaceId ?? LOCAL_PREVIEW_SPACE_ID,
+      worldId: initialWorldState.worldId ?? initialWorldState.currentHubId,
+      grid: world.grid,
+    });
+    if (restoredPosition) {
+      initialWorldState.setLocalPosition(restoredPosition);
+    }
     const local: LocalMotion = {
-      position: { x: start.x, y: start.y, z: start.z },
+      position: restoredPosition ?? { x: start.x, y: start.y, z: start.z },
       facing: toEngineFacing(start.dir),
       emote: null,
     };

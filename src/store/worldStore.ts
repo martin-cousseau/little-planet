@@ -70,6 +70,7 @@ export interface HubSummary {
   icon: string;
   subtitle: string;
   available?: boolean;
+  href?: '/travel';
 }
 
 export interface LocalPlayerState {
@@ -138,6 +139,14 @@ export const DEFAULT_HUBS: HubSummary[] = [
     icon: '☕',
     subtitle: 'Cozy study & espresso hub',
     available: true,
+  },
+  {
+    id: 'travel-planet',
+    name: 'Travel Planet',
+    icon: '/assets/travel/ui/travel-planet.png',
+    subtitle: 'Your journeys around Earth',
+    available: true,
+    href: '/travel',
   },
   {
     id: 'our-loft',
@@ -978,8 +987,8 @@ export const useWorldStore = create<WorldStore>()((set) => ({
 
   setCurrentHub: (hubId) =>
     set((state) => {
-      const exists = state.hubs.some((hub) => hub.id === hubId);
-      if (!exists || state.currentHubId === hubId) return state;
+      const target = state.hubs.find((hub) => hub.id === hubId);
+      if (!target || target.href !== undefined || state.currentHubId === hubId) return state;
       clearBubbleExpiryTimer();
       return { currentHubId: hubId, bubbles: [] };
     }),

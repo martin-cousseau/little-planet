@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { EphemeralMoodPicker } from '@/features/mood/EphemeralMoodPicker';
@@ -12,6 +13,7 @@ import { useFeatureUi } from '@/features/shared/featureUi';
 import { DailyTasksHudButton } from '@/features/tasks/DailyTasksHudButton';
 import { QuickTasksSheet } from '@/features/tasks/QuickTasksSheet';
 import { useTasksSnapshot } from '@/features/tasks/useTasksSnapshot';
+import { rememberSunlitReturnPosition } from '@/features/travel/travelNavigation';
 import { useTasksStore } from '@/stores/useTasksStore';
 import type {
   EmoteId,
@@ -97,6 +99,31 @@ function PresenceDot({ state }: { state: 'here' | 'connecting' | 'waiting' | 'of
     offline: 'border border-[rgba(250,245,238,0.5)]',
   }[state];
   return <span aria-hidden="true" className={`h-[7px] w-[7px] shrink-0 rounded-full ${look}`} />;
+}
+
+function HubIcon({ icon }: { icon: string }) {
+  if (icon.startsWith('/')) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={icon}
+        alt=""
+        aria-hidden="true"
+        width={28}
+        height={28}
+        decoding="async"
+        className="h-7 w-7 shrink-0 rounded-lg object-contain"
+      />
+    );
+  }
+  return (
+    <span
+      aria-hidden="true"
+      className="flex h-7 w-7 shrink-0 items-center justify-center text-[18px] leading-none"
+    >
+      {icon}
+    </span>
+  );
 }
 
 interface EmotePickerProps {
@@ -576,6 +603,34 @@ export function EspressoHud({
                 const isCurrent = hub.id === currentHubId;
                 const isComingSoon = hub.available === false;
 
+                if (hub.href && !isComingSoon) {
+                  return (
+                    <li key={hub.id}>
+                      <Link
+                        href={hub.href}
+                        prefetch={false}
+                        onNavigate={() => {
+                          rememberSunlitReturnPosition();
+                          setActiveSheet('none');
+                          useFeatureUi.getState().close();
+                          useTasksStore.getState().setQuickAddOpen(false);
+                        }}
+                        className="flex min-h-11 w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left transition-colors hover:bg-[var(--lp-glass-wash)]"
+                      >
+                        <HubIcon icon={hub.icon} />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-[13px] font-semibold tracking-[-0.01em]">
+                            {hub.name}
+                          </span>
+                          <span className="mt-0.5 block truncate text-xs text-[var(--lp-glass-muted)]">
+                            {hub.subtitle}
+                          </span>
+                        </span>
+                      </Link>
+                    </li>
+                  );
+                }
+
                 return (
                   <li key={hub.id}>
                     <button
@@ -583,8 +638,9 @@ export function EspressoHud({
                       disabled={isComingSoon}
                       aria-current={isCurrent ? 'location' : undefined}
                       onClick={() => handleSelectHub(hub.id, hub.available)}
-                      className="flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left transition-colors enabled:hover:bg-[var(--lp-glass-wash)] disabled:cursor-default disabled:opacity-55"
+                      className="flex min-h-11 w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left transition-colors enabled:hover:bg-[var(--lp-glass-wash)] disabled:cursor-default disabled:opacity-55"
                     >
+                      <HubIcon icon={hub.icon} />
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-[13px] font-semibold tracking-[-0.01em]">
                           {hub.name}

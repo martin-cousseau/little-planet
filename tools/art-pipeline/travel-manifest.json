@@ -1,0 +1,47 @@
+[
+  {
+    "id": "deep-nebula",
+    "generator": "gemini-nb3",
+    "file": "/assets/travel/space/deep-nebula.webp",
+    "width": 2688,
+    "height": 1512,
+    "alpha": false,
+    "purpose": "Primary desktop atmospheric deep-space nebula backdrop"
+  },
+  {
+    "id": "deep-nebula-compact",
+    "generator": "gemini-nb3",
+    "file": "/assets/travel/space/deep-nebula-compact.webp",
+    "width": 1536,
+    "height": 864,
+    "alpha": false,
+    "purpose": "Compact mobile atmospheric deep-space nebula backdrop"
+  },
+  {
+    "id": "spiral-galaxy",
+    "generator": "gemini-nb3",
+    "file": "/assets/travel/space/spiral-galaxy.webp",
+    "width": 1024,
+    "height": 1024,
+    "alpha": true,
+    "purpose": "Upper-left distant spiral galaxy deep-space focal detail"
+  },
+  {
+    "id": "edge-galaxy",
+    "generator": "gemini-nb3",
+    "file": "/assets/travel/space/edge-galaxy.webp",
+    "width": 1024,
+    "height": 512,
+    "alpha": true,
+    "purpose": "Lower-right distant edge-on galaxy depth accent"
+  },
+  {
+    "id": "travel-planet-emblem",
+    "generator": "gemini-nb3",
+    "file": "/assets/travel/ui/travel-planet.png",
+    "width": 256,
+    "height": 256,
+    "alpha": true,
+    "purpose": "Hub Switcher Travel Planet isometric emblem"
+  }
+]
