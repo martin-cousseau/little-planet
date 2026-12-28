@@ -162,6 +162,10 @@ export interface FurniturePlacement extends WorldPoint, Footprint {
   id: string;
   catalogId: string;
   rotation: 0 | 90 | 180 | 270;
+  /** Optional catalog variant id (e.g. 'oat', 'sage', 'walnut') for canvas tinting. */
+  variant?: string | null;
+  /** True for small props stacked on top of a surface (uses subtle tabletop shadow and floor depth base). */
+  stackable?: boolean;
   walkable?: boolean;
   /** Absolute placement height for items stacked on this surface. */
   stackableSurfaceZ?: number;

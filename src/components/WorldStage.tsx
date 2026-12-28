@@ -10,8 +10,9 @@ import { OfflinePartnerAi } from '@/engine/offlinePartnerAi';
 import { findPath } from '@/engine/pathfinding';
 import { PetSimulationController } from '@/engine/petSimController';
 import { IsoRenderer } from '@/engine/renderer';
-import type { Direction8, PlayerEntity, SpeechAnchor } from '@/engine/types';
+import type { Direction8, FurniturePlacement, PlayerEntity, SpeechAnchor } from '@/engine/types';
 import { useBuildStore } from '@/features/build/buildStore';
+import { toEngineFurniture } from '@/features/build/nb3Furniture';
 import {
   CharacterInspectorCard,
   createLoadingInspectorViewModel,
@@ -33,7 +34,7 @@ import { toEngineOutfit } from '@/lib/outfitAdapter';
 import { toEngineAction, toEngineFacing, toRealtimeDirection } from '@/lib/poseAdapter';
 import type { EmoteId, PlayerAction } from '@/lib/realtime/interpolation';
 import { MOVE_MIN_INTERVAL_MS } from '@/lib/realtime/presence';
-import { RequestError } from '@/lib/supabase/client';
+import { RequestError, type WorldPlacement } from '@/lib/supabase/client';
 import { LOCAL_PLAYER_LABEL, useWorldStore } from '@/store/worldStore';
 import { TouchStickOverlay } from './TouchStickOverlay';
 import { useCoupleRealtime } from './useCoupleRealtime';
@@ -232,9 +233,23 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
         action: toEngineAction(action),
       });
 
+    let lastPlacementsRef: readonly WorldPlacement[] | null = null;
+    let lastHiddenPlacementId: string | null = null;
+    let cachedFurniture: FurniturePlacement[] = [];
+
+    function syncFurniture(): FurniturePlacement[] {
+      const { placements, hiddenPlacementId } = useBuildStore.getState();
+      if (placements !== lastPlacementsRef || hiddenPlacementId !== lastHiddenPlacementId) {
+        lastPlacementsRef = placements;
+        lastHiddenPlacementId = hiddenPlacementId;
+        cachedFurniture = toEngineFurniture(placements, hiddenPlacementId);
+      }
+      return cachedFurniture;
+    }
+
     const renderer = new IsoRenderer(
       canvas,
-      { ...world.scene, players: [localEntity('idle')], pets: [] },
+      { ...world.scene, furniture: syncFurniture(), players: [localEntity('idle')], pets: [] },
       {
         gestureTarget: wrapper,
         onSpeechAnchors: placeBubbles,
@@ -289,6 +304,7 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
 
       const petStoreState = usePetStore.getState();
       const placements = useBuildStore.getState().placements;
+      const furniture = syncFurniture();
       const pets = petSim.step({
         dtSeconds: dt,
         nowMs: now,
@@ -302,7 +318,7 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
         reaperTrigger: petStoreState.reaperTrigger,
       });
 
-      renderer.setScene({ ...world.scene, players, pets });
+      renderer.setScene({ ...world.scene, furniture, players, pets });
       renderer.renderFrame(now);
       publish(action, partner, now);
     }

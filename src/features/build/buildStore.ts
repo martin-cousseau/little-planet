@@ -28,6 +28,8 @@ interface BuildState {
   selectedPlacementId: string | null;
   /** The next tap moves the selected item. */
   moving: boolean;
+  /** Placement ID temporarily hidden from the canvas while its move ghost is aimed. */
+  hiddenPlacementId: string | null;
   /** Of the item about to be placed. */
   rotation: Rotation;
   placements: WorldPlacement[];
@@ -52,6 +54,7 @@ interface BuildActions {
   setVariant: (variant: string) => void;
   selectPlacement: (id: string | null) => void;
   startMoving: () => void;
+  setHiddenPlacementId: (id: string | null) => void;
   /** Stops placing or moving, then lets go of the selection. False if there was nothing to stop. */
   stepBack: () => boolean;
   /** x and y are the back corner of the footprint. */
@@ -74,6 +77,7 @@ function initialState(): BuildState {
     selectedVariant: null,
     selectedPlacementId: null,
     moving: false,
+    hiddenPlacementId: null,
     rotation: 0,
     placements: [],
     undoStack: [],
@@ -178,7 +182,7 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
           placements,
           ...(placements.some((row) => row.id === state.selectedPlacementId)
             ? {}
-            : { selectedPlacementId: null, moving: false }),
+            : { selectedPlacementId: null, moving: false, hiddenPlacementId: null }),
         }));
       } catch (error) {
         if (mine === session) set({ notice: syncMessage(error, 'Your furniture couldn’t be loaded.') });
@@ -190,7 +194,7 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
     done: () =>
       set({
         buildModeActive: false, selectedCatalogItemId: null, selectedVariant: null,
-        selectedPlacementId: null, moving: false, rotation: 0, undoStack: [], notice: null,
+        selectedPlacementId: null, moving: false, hiddenPlacementId: null, rotation: 0, undoStack: [], notice: null,
       }),
 
     cancel() {
@@ -206,7 +210,7 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
           selectedVariant: item
             ? item.id === state.selectedCatalogItemId ? state.selectedVariant : item.variants[0].id
             : null,
-          selectedPlacementId: null, moving: false, notice: null,
+          selectedPlacementId: null, moving: false, hiddenPlacementId: null, notice: null,
           rotation: item?.id === state.selectedCatalogItemId ? state.rotation : 0,
         };
       }),
@@ -220,7 +224,7 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
     selectPlacement: (id) =>
       set((state) => ({
         selectedPlacementId: state.placements.some((row) => row.id === id) ? id : null,
-        selectedCatalogItemId: null, selectedVariant: null, moving: false, notice: null,
+        selectedCatalogItemId: null, selectedVariant: null, moving: false, hiddenPlacementId: null, notice: null,
       })),
 
     startMoving() {
@@ -230,9 +234,12 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
       else set({ moving: true, notice: null });
     },
 
+    setHiddenPlacementId: (id) =>
+      set((state) => (state.hiddenPlacementId === id ? state : { hiddenPlacementId: id })),
+
     stepBack() {
       const { selectedCatalogItemId, moving, selectedPlacementId } = get();
-      if (moving) set({ moving: false, notice: null });
+      if (moving) set({ moving: false, hiddenPlacementId: null, notice: null });
       else if (selectedCatalogItemId) get().selectCatalogItem(null);
       else if (selectedPlacementId) get().selectPlacement(null);
       else return false;
@@ -283,7 +290,7 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
       if (x !== placement.tile_x || y !== placement.tile_y) {
         editSelected(placement, { tile_x: x, tile_y: y, elevation: check.elevation });
       }
-      set({ moving: false, notice: null });
+      set({ moving: false, hiddenPlacementId: null, notice: null });
       return true;
     },
 
@@ -316,7 +323,7 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
       if (isCarrying(get().placements, placement.id)) return refuse(CARRYING);
       remove(placement);
       remember({ kind: 'remove', placement });
-      set({ selectedPlacementId: null, moving: false, notice: null });
+      set({ selectedPlacementId: null, moving: false, hiddenPlacementId: null, notice: null });
       return true;
     },
 
@@ -324,7 +331,7 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
       for (;;) {
         const step = get().undoStack.at(-1);
         if (!step) return false;
-        set((state) => ({ undoStack: state.undoStack.slice(0, -1), moving: false, notice: null }));
+        set((state) => ({ undoStack: state.undoStack.slice(0, -1), moving: false, hiddenPlacementId: null, notice: null }));
         const id = step.kind === 'remove' ? step.placement.id : step.id;
         const current = get().placements.find((row) => row.id === id);
         // Skips a step that no longer applies, because it was never saved or

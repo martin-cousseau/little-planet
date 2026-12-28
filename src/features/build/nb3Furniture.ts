@@ -1,5 +1,7 @@
 import { ELEVATION_STEP_PX, TILE_HEIGHT, TILE_WIDTH, worldToScreen } from '@/engine/isoMath';
-import { findVariant, type CatalogItem, type Rotation, type VariantPalette } from './catalog';
+import type { FurniturePlacement } from '@/engine/types';
+import type { WorldPlacement } from '@/lib/supabase/client';
+import { findCatalogItem, findVariant, type CatalogItem, type Rotation } from './catalog';
 import { footprintPath, WORLD_PIXELS } from './furnitureArt';
 import { rotatedSize } from './placement';
 
@@ -385,30 +387,97 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-function paletteFilter(base: VariantPalette, target: VariantPalette): string {
+/** All 24 Gemini NB3 furniture sprite URLs to preload on scene load. */
+export const FURNITURE_NB3_PRELOAD_URLS: readonly string[] = Object.values(FURNITURE_SPRITE_SPECS).map(
+  (spec) => spec.src,
+);
+
+const ROTATION_DEGREES: Record<Rotation, 0 | 90 | 180 | 270> = {
+  0: 0,
+  1: 90,
+  2: 180,
+  3: 270,
+};
+
+/**
+ * Converts persisted Build Mode `WorldPlacement` rows into engine-native
+ * `FurniturePlacement` entries rendered directly inside `IsoRenderer`.
+ */
+export function toEngineFurniture(
+  placements: readonly Pick<
+    WorldPlacement,
+    'id' | 'catalog_item_id' | 'tile_x' | 'tile_y' | 'elevation' | 'rotation' | 'variant'
+  >[],
+  hiddenId?: string | null,
+): FurniturePlacement[] {
+  const result: FurniturePlacement[] = [];
+  for (const row of placements) {
+    if (hiddenId && row.id === hiddenId) continue;
+    const item = findCatalogItem(row.catalog_item_id);
+    if (!item) continue;
+    const spec = FURNITURE_SPRITE_SPECS[item.id];
+    result.push({
+      id: row.id,
+      catalogId: item.id,
+      x: row.tile_x,
+      y: row.tile_y,
+      z: row.elevation,
+      width: item.footprint.width,
+      depth: item.footprint.depth,
+      height: item.footprint.height,
+      rotation: ROTATION_DEGREES[row.rotation] ?? 0,
+      variant: row.variant ?? null,
+      stackable: item.stackable,
+      walkable: item.layer === 'floor',
+      stackableSurfaceZ: item.surface !== undefined ? row.elevation + item.surface : undefined,
+      spriteUrl: spec?.src,
+      layer: item.layer === 'floor' ? 'floor_decal' : 'world',
+    });
+  }
+  return result;
+}
+
+export interface VariantColorAdjust {
+  hueRotateDeg: number;
+  saturate: number;
+  brightness: number;
+}
+
+/**
+ * Returns `null` (no tint, authentic NB3 colors) for the default variant
+ * (first in `item.variants`, or omitted/null/unknown), and numeric HSL-derived
+ * filter parameters for secondary variants so CSS and Canvas2D stay identical.
+ */
+export function variantColorAdjust(
+  item: CatalogItem,
+  variantId?: string | null,
+): VariantColorAdjust | null {
+  const base = item.variants[0];
+  const chosen = findVariant(item, variantId);
+  if (chosen.id === base.id) return null;
+
   // Compare whichever swatch channel changed (striped rug keeps identical `main` and varies `accent`).
-  const useMain = target.main.toLowerCase() !== base.main.toLowerCase();
+  const useMain = chosen.main.toLowerCase() !== base.main.toLowerCase();
   const [bh, bs, bl] = hexToHsl(useMain ? base.main : base.accent);
-  const [th, ts, tl] = hexToHsl(useMain ? target.main : target.accent);
+  const [th, ts, tl] = hexToHsl(useMain ? chosen.main : chosen.accent);
 
   const rawDh = shortestHueDelta(bh, th);
   const chromaWeight = Math.min(1, Math.max(bs, ts) / 0.35);
-  const dh = Math.round(clamp(rawDh * 0.42 * chromaWeight, -45, 45));
+  const hueRotateDeg = Math.round(clamp(rawDh * 0.42 * chromaWeight, -45, 45));
 
   const dl = tl - bl;
   const brightness = Math.round(clamp(1 + dl * 0.65, 0.8, 1.16) * 100) / 100;
 
   const ds = ts - bs;
   const paleWash = tl > 0.84 && ts < 0.48 ? 0.1 : 0;
-  const saturate =
+  let saturate =
     Math.round(clamp(1 + ds * 0.55 - Math.max(0, dl) * 0.35 - paleWash, 0.68, 1.24) * 100) / 100;
 
-  const parts: string[] = [];
-  if (dh !== 0) parts.push(`hue-rotate(${dh}deg)`);
-  if (saturate !== 1) parts.push(`saturate(${saturate})`);
-  if (brightness !== 1) parts.push(`brightness(${brightness})`);
-  if (parts.length === 0) parts.push('saturate(1.08)');
-  return parts.join(' ');
+  if (hueRotateDeg === 0 && saturate === 1 && brightness === 1) {
+    saturate = 1.08;
+  }
+
+  return { hueRotateDeg, saturate, brightness };
 }
 
 /**
@@ -420,8 +489,11 @@ export function variantFilter(
   item: CatalogItem,
   variantId?: string | null,
 ): string | undefined {
-  const base = item.variants[0];
-  const chosen = findVariant(item, variantId);
-  if (chosen.id === base.id) return undefined;
-  return paletteFilter(base, chosen);
+  const adjust = variantColorAdjust(item, variantId);
+  if (!adjust) return undefined;
+  const parts: string[] = [];
+  if (adjust.hueRotateDeg !== 0) parts.push(`hue-rotate(${adjust.hueRotateDeg}deg)`);
+  if (adjust.saturate !== 1) parts.push(`saturate(${adjust.saturate})`);
+  if (adjust.brightness !== 1) parts.push(`brightness(${adjust.brightness})`);
+  return parts.join(' ');
 }
