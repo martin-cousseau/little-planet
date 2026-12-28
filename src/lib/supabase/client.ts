@@ -856,6 +856,177 @@ export async function sweepStalePetDeaths(spaceId: string): Promise<SweepStalePe
   };
 }
 
+// --- Ephemeral Moods (LIT-101) ----------------------------------------------
+
+export type EphemeralMoodSource = 'manual' | 'kiss_streak' | 'kiss_locked' | 'pet_lift';
+
+export type EphemeralMoodRow = {
+  space_id: string;
+  user_id: string;
+  mood_date: string;
+  owner_today: string | null;
+  owner_timezone: string | null;
+  emoji: string | null;
+  source: EphemeralMoodSource;
+  kiss_streak: number;
+  last_kiss_at: string | null;
+  streak_expires_at: string | null;
+  locked_at: string | null;
+  pet_count: number;
+  pet_window_expires_at: string | null;
+  updated_at: string;
+  server_now: string | null;
+};
+
+export type RecordKissMoodResult = {
+  rows: EphemeralMoodRow[];
+  deduplicated: boolean;
+  rateLimited: boolean;
+  serverNow: string;
+};
+
+export type RecordPetMoodResult = {
+  row: EphemeralMoodRow | null;
+  lifted: boolean;
+  serverNow: string;
+};
+
+const VALID_EPHEMERAL_MOOD_SOURCES: readonly EphemeralMoodSource[] = [
+  'manual',
+  'kiss_streak',
+  'kiss_locked',
+  'pet_lift',
+];
+
+function normalizeEphemeralMoodSource(value: unknown): EphemeralMoodSource {
+  if (
+    typeof value === 'string' &&
+    (VALID_EPHEMERAL_MOOD_SOURCES as readonly string[]).includes(value)
+  ) {
+    return value as EphemeralMoodSource;
+  }
+  return 'manual';
+}
+
+/**
+ * Normalizes an `ephemeral_moods` row arriving from either an `out_*` RPC
+ * response or a raw Supabase Realtime `postgres_changes` payload.
+ */
+export function normalizeEphemeralMoodRow(raw: Record<string, unknown>): EphemeralMoodRow {
+  const spaceId = String(raw.out_space_id ?? raw.space_id ?? '');
+  const userId = String(raw.out_user_id ?? raw.user_id ?? '');
+  const moodDate = String(raw.out_mood_date ?? raw.mood_date ?? '');
+  const ownerToday = toNullableString(raw.out_owner_today ?? raw.owner_today);
+  const ownerTimezone = toNullableString(raw.out_owner_timezone ?? raw.owner_timezone);
+  const emoji = toNullableString(raw.out_emoji ?? raw.emoji);
+  const source = normalizeEphemeralMoodSource(raw.out_source ?? raw.source);
+  const kissStreak = Math.max(0, Math.round(toFiniteNumber(raw.out_kiss_streak ?? raw.kiss_streak, 0)));
+  const lastKissAt = toNullableString(raw.out_last_kiss_at ?? raw.last_kiss_at);
+  const streakExpiresAt = toNullableString(raw.out_streak_expires_at ?? raw.streak_expires_at);
+  const lockedAt = toNullableString(raw.out_locked_at ?? raw.locked_at);
+  const petCount = Math.max(0, Math.round(toFiniteNumber(raw.out_pet_count ?? raw.pet_count, 0)));
+  const petWindowExpiresAt = toNullableString(
+    raw.out_pet_window_expires_at ?? raw.pet_window_expires_at,
+  );
+  const updatedAt =
+    toNullableString(raw.out_updated_at ?? raw.updated_at) ?? new Date().toISOString();
+  const serverNow = toNullableString(raw.out_server_now ?? raw.server_now);
+
+  return {
+    space_id: spaceId,
+    user_id: userId,
+    mood_date: moodDate,
+    owner_today: ownerToday,
+    owner_timezone: ownerTimezone,
+    emoji,
+    source,
+    kiss_streak: kissStreak,
+    last_kiss_at: lastKissAt,
+    streak_expires_at: streakExpiresAt,
+    locked_at: lockedAt,
+    pet_count: petCount,
+    pet_window_expires_at: petWindowExpiresAt,
+    updated_at: updatedAt,
+    server_now: serverNow,
+  };
+}
+
+/** Reads every space member's lazily evaluated ephemeral mood for today. */
+export async function getSpaceEphemeralMoods(
+  spaceId: string,
+  options?: { signal?: AbortSignal },
+): Promise<EphemeralMoodRow[]> {
+  const result = await call<Record<string, unknown>[]>(
+    'rpc',
+    {
+      name: 'get_space_ephemeral_moods',
+      args: { p_space_id: spaceId },
+    },
+    options,
+  );
+  return Array.isArray(result) ? result.map(normalizeEphemeralMoodRow) : [];
+}
+
+/** Manually sets or clears (`null`) the caller's own ephemeral mood for today. */
+export async function setEphemeralMood(
+  spaceId: string,
+  emoji: string | null,
+): Promise<EphemeralMoodRow> {
+  const result = await call<Record<string, unknown> | Record<string, unknown>[]>('rpc', {
+    name: 'set_ephemeral_mood',
+    args: { p_space_id: spaceId, p_emoji: emoji },
+  });
+  const row = Array.isArray(result) ? result[0] : result;
+  if (!row) throw new RequestError(500, 'Mood update returned no row.');
+  return normalizeEphemeralMoodRow(row);
+}
+
+/** Server-authoritative kiss-streak increment shared by both partners for a kiss event. */
+export async function recordKissEphemeralMood(
+  spaceId: string,
+  targetUserId: string,
+  eventId: string,
+): Promise<RecordKissMoodResult> {
+  const result = await call<Record<string, unknown>[]>('rpc', {
+    name: 'record_kiss_ephemeral_mood',
+    args: {
+      p_space_id: spaceId,
+      p_target_user_id: targetUserId,
+      p_event_id: eventId,
+    },
+  });
+  const list = Array.isArray(result) ? result : [];
+  const first = list[0];
+  return {
+    rows: list.map(normalizeEphemeralMoodRow),
+    deduplicated: Boolean(first?.out_deduplicated),
+    rateLimited: Boolean(first?.out_rate_limited),
+    serverNow: toNullableString(first?.out_server_now) ?? new Date().toISOString(),
+  };
+}
+
+/** Server-authoritative 3-pet mood lift for the petting player. */
+export async function recordPetEphemeralMood(
+  spaceId: string,
+  petId: string,
+  eventId: string,
+): Promise<RecordPetMoodResult> {
+  const result = await call<Record<string, unknown> | Record<string, unknown>[]>('rpc', {
+    name: 'record_pet_ephemeral_mood',
+    args: {
+      p_space_id: spaceId,
+      p_pet_id: petId,
+      p_event_id: eventId,
+    },
+  });
+  const raw = Array.isArray(result) ? result[0] : result;
+  return {
+    row: raw ? normalizeEphemeralMoodRow(raw) : null,
+    lifted: Boolean(raw?.out_lifted),
+    serverNow: toNullableString(raw?.out_server_now) ?? new Date().toISOString(),
+  };
+}
+
 // --- Realtime ---------------------------------------------------------------
 
 export type RealtimeToken = {

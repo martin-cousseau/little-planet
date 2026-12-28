@@ -7,6 +7,7 @@ import {
   drawKissBlush, drawKissGlowBehind, drawKissParticles, sampleKissAnimation,
 } from '@/features/interactions/kissCanvasFx';
 import { sortRenderables } from './depthSort';
+import { EMOJI_FONT_STACK, EmojiGlyphCache } from './emojiGlyphCache';
 import {
   clampZoom, ELEVATION_STEP_PX, fitZoom, footprintToAABB, MIN_ZOOM, pickTileAtScreen,
   projectAABBToScreenBounds, screenToWorld, TILE_HEIGHT, TILE_WIDTH, worldToScreen,
@@ -112,6 +113,21 @@ const PET_HEART_BURST_DURATION_SEC = 1.3;
 const PET_PORTAL_FADE_MS = 750;
 /** Fraction of visible opaque pixels below which a pet is treated as fully occluded by architecture. */
 const PET_OCCLUDED_VISIBILITY_THRESHOLD = 0.15;
+/** Floating ephemeral mood badge geometry in logical world pixels. */
+const MOOD_BADGE_RADIUS = 14;
+const MOOD_BADGE_EMOJI_SIZE = 18;
+const MOOD_BADGE_BOB_AMP = 2.6;
+const MOOD_BADGE_BOB_SPEED = 2.1;
+const MOOD_BADGE_POP_MS = 260;
+const MOOD_BADGE_TUCK_MS = 180;
+const MOOD_BADGE_MIN_TOUCH_PX = 44;
+
+interface MoodBadgeTransitionState {
+  emoji: string;
+  changedAtMs: number;
+  tuckProgress: number;
+  tuckUpdatedAtMs: number;
+}
 
 interface ActorHitBox {
   kind: 'player' | 'pet';
@@ -486,12 +502,15 @@ export class IsoRenderer {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly cache: PaperDollCache;
   private readonly nb3Cache: Nb3OutfitSheetCache;
+  private readonly emojiCache: EmojiGlyphCache;
+  private readonly moodTransitions = new Map<string, MoodBadgeTransitionState>();
   /** Undefined while an image loads, null once that has failed. */
   private readonly images = new Map<string, SpriteImage | null | undefined>();
   private readonly gestures: HTMLElement;
   private anchors: SpeechAnchor[] = [];
   private petAnchors: PetAnchor[] = [];
   private hitBoxes: ActorHitBox[] = [];
+  private ownMoodBadgeBounds: ScreenBounds | null = null;
   /** The loaded plate and the version of it that melts into the backdrop. */
   private plate?: { source: SpriteImage; art: SpriteImage };
   private depthMap?: DecodedDepthMap;
@@ -543,6 +562,7 @@ export class IsoRenderer {
     this.ctx = ctx;
     this.cache = new PaperDollCache({ imageLoader: options.imageLoader, canvasFactory: options.canvasFactory });
     this.nb3Cache = new Nb3OutfitSheetCache({ canvasFactory: options.canvasFactory });
+    this.emojiCache = new EmojiGlyphCache({ canvasFactory: options.canvasFactory });
     this.loadScene();
     this.resize();
     this.gestures = options.gestureTarget ?? canvas;
@@ -569,6 +589,8 @@ export class IsoRenderer {
     this.plate = undefined;
     this.depthMap = undefined;
     this.walkCycles.clear();
+    this.moodTransitions.clear();
+    this.ownMoodBadgeBounds = null;
     this.backdrop = FALLBACK_BACKDROP;
     this.opening = true;
     this.following = true;
@@ -812,6 +834,16 @@ export class IsoRenderer {
 
   getPetAnchors(): readonly PetAnchor[] {
     return this.petAnchors;
+  }
+
+  getOwnMoodBadgeBounds(): ScreenBounds | null {
+    return this.ownMoodBadgeBounds;
+  }
+
+  /** Returns true if `screen` (canvas-local CSS pixels) taps the local player's floating mood pill. */
+  pickOwnMoodBadge(screen: ScreenPoint): boolean {
+    if (!this.ownMoodBadgeBounds) return false;
+    return pointInBounds(this.ownMoodBadgeBounds, screen);
   }
 
   /**
@@ -1462,6 +1494,214 @@ export class IsoRenderer {
     return isDepthOccluded(depthMap.depth[idx]!, depthMap.overhead[idx] === 1, avatarFootRow, actorZ);
   }
 
+  /**
+   * Draws a Sims-style warm frosted halo pill + bottom pointer pip floating above a player.
+   * Depth-sorted inside `drawItem()`, reduced-motion safe, zero `ctx.filter`, and smoothly
+   * tucks aside & shrinks whenever a live chat/emote bubble is active above the same player.
+   */
+  private drawPlayerMoodBadge(
+    player: PlayerEntity,
+    p: ScreenPoint,
+    leanX: number,
+    isNb3: boolean,
+    fullyOccluded: boolean,
+    timeSec: number,
+    frameNowMs: number,
+  ) {
+    const mood = player.ephemeralMood;
+    if (!mood || !mood.emoji) {
+      this.moodTransitions.delete(player.id);
+      return;
+    }
+
+    // Remote partner badges stay completely hidden behind foreground architecture.
+    if (fullyOccluded && !player.isLocal) return;
+
+    const reducedMotion = prefersReducedMotion();
+    const hasBubble = Boolean(player.hasActiveSpeechBubble);
+
+    let state = this.moodTransitions.get(player.id);
+    if (!state) {
+      state = {
+        emoji: mood.emoji,
+        changedAtMs: frameNowMs,
+        tuckProgress: hasBubble ? 1 : 0,
+        tuckUpdatedAtMs: frameNowMs,
+      };
+      this.moodTransitions.set(player.id, state);
+    } else {
+      if (state.emoji !== mood.emoji) {
+        state.emoji = mood.emoji;
+        state.changedAtMs = frameNowMs;
+      }
+      const targetTuck = hasBubble ? 1 : 0;
+      if (reducedMotion) {
+        state.tuckProgress = targetTuck;
+      } else {
+        const dtMs = Math.max(0, frameNowMs - state.tuckUpdatedAtMs);
+        const step = dtMs / MOOD_BADGE_TUCK_MS;
+        if (state.tuckProgress < targetTuck) {
+          state.tuckProgress = Math.min(targetTuck, state.tuckProgress + step);
+        } else if (state.tuckProgress > targetTuck) {
+          state.tuckProgress = Math.max(targetTuck, state.tuckProgress - step);
+        }
+      }
+      state.tuckUpdatedAtMs = frameNowMs;
+    }
+
+    const headTopY = p.y - (isNb3 ? 128 * NB3_RENDER_SCALE : 56 * AVATAR_SCALE);
+    const defaultX = p.x + leanX * 0.5;
+    const defaultY = headTopY - 24;
+
+    // Choose tuck side away from any immediately adjacent player on the right.
+    let tuckSign = 1;
+    for (const other of this.scene.players) {
+      if (other.id === player.id) continue;
+      const otherPt = worldToScreen(other.position, logical);
+      const dx = otherPt.x - p.x;
+      const dy = Math.abs(otherPt.y - p.y);
+      if (dx > 0 && dx < TILE_WIDTH * 1.5 && dy < TILE_HEIGHT * 2.5) {
+        tuckSign = -1;
+        break;
+      }
+    }
+    const tuckX = defaultX + tuckSign * 24;
+    const tuckY = headTopY - 6;
+
+    const tuckT = state.tuckProgress;
+    const bobY = reducedMotion
+      ? 0
+      : Math.sin(timeSec * MOOD_BADGE_BOB_SPEED + player.animPhaseOffset) * MOOD_BADGE_BOB_AMP;
+
+    let popScale = 1;
+    if (!reducedMotion) {
+      const popT = clamp((frameNowMs - state.changedAtMs) / MOOD_BADGE_POP_MS, 0, 1);
+      if (popT < 0.6) {
+        popScale = 0.72 + (1.12 - 0.72) * (popT / 0.6);
+      } else if (popT < 1) {
+        popScale = 1.12 + (1.0 - 1.12) * ((popT - 0.6) / 0.4);
+      }
+    }
+
+    const cx = defaultX + (tuckX - defaultX) * tuckT;
+    const cy = defaultY + (tuckY - defaultY) * tuckT + bobY * (1 - 0.5 * tuckT);
+    const scale = (1 + (0.76 - 1) * tuckT) * popScale;
+
+    let alpha = fullyOccluded ? OCCLUDED_SILHOUETTE_ALPHA : 1;
+    if (player.action === 'sleep') alpha *= 0.82;
+    alpha *= 1 + (0.9 - 1) * tuckT;
+
+    const { ctx } = this;
+    const r = MOOD_BADGE_RADIUS;
+    const isKiss = mood.source === 'kiss_streak' || mood.source === 'kiss_locked';
+    const rimStroke = mood.isSpicy
+      ? 'rgba(255, 159, 178, 0.96)'
+      : isKiss
+        ? 'rgba(245, 167, 179, 0.86)'
+        : 'rgba(255, 244, 224, 0.64)';
+
+    const prevSmooth = ctx.imageSmoothingEnabled;
+    const prevQuality = ctx.imageSmoothingQuality;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.translate(cx, cy);
+    ctx.scale(scale, scale);
+
+    // Subtle soft drop circle (no ctx.shadowBlur for iOS Safari performance).
+    if (typeof ctx.arc === 'function') {
+      ctx.beginPath();
+      ctx.arc(0, 1.8, r + 1.2, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(16, 11, 9, 0.28)';
+      ctx.fill();
+    }
+
+    // Soft outer pulse halo at spicy tiers (10+ / 🔞+).
+    if (mood.isSpicy && typeof ctx.arc === 'function' && typeof ctx.stroke === 'function') {
+      const pulse = reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(timeSec * 3.8);
+      ctx.beginPath();
+      ctx.arc(0, 0, r + 3.2 + (reducedMotion ? 0 : pulse * 1.4), 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(255, 159, 178, ${(0.26 + pulse * 0.24).toFixed(3)})`;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+    }
+
+    // Tiny Sims-style bottom pointer pip (fades out while tucked beside a chat bubble).
+    const pipAlpha = Math.max(0, 1 - tuckT * 1.4);
+    if (
+      pipAlpha > 0.05 &&
+      typeof ctx.moveTo === 'function' &&
+      typeof ctx.lineTo === 'function' &&
+      typeof ctx.closePath === 'function'
+    ) {
+      ctx.save();
+      ctx.globalAlpha = alpha * pipAlpha;
+      ctx.beginPath();
+      ctx.moveTo(-4, r - 1.5);
+      ctx.lineTo(4, r - 1.5);
+      ctx.lineTo(0, r + 3.4);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(26, 19, 16, 0.78)';
+      ctx.fill();
+      if (typeof ctx.stroke === 'function') {
+        ctx.strokeStyle = rimStroke;
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Warm frosted espresso halo pill.
+    if (typeof ctx.arc === 'function') {
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(26, 19, 16, 0.78)';
+      ctx.fill();
+      if (typeof ctx.stroke === 'function') {
+        ctx.strokeStyle = rimStroke;
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      }
+    }
+
+    // Emoji glyph: cached offscreen 64x64 sprite with direct fillText fallback.
+    const glyph = this.emojiCache.getGlyph(mood.emoji);
+    if (glyph) {
+      ctx.imageSmoothingEnabled = true;
+      if ('imageSmoothingQuality' in ctx) {
+        ctx.imageSmoothingQuality = 'high';
+      }
+      const half = MOOD_BADGE_EMOJI_SIZE / 2;
+      ctx.drawImage(glyph, -half, -half + 0.5, MOOD_BADGE_EMOJI_SIZE, MOOD_BADGE_EMOJI_SIZE);
+    } else if (typeof ctx.fillText === 'function') {
+      ctx.font = `16px ${EMOJI_FONT_STACK}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#fff9f0';
+      ctx.fillText(mood.emoji, 0, 0.8);
+    }
+
+    ctx.restore();
+    ctx.imageSmoothingEnabled = prevSmooth;
+    if ('imageSmoothingQuality' in ctx && prevQuality !== undefined) {
+      ctx.imageSmoothingQuality = prevQuality;
+    }
+
+    if (player.isLocal) {
+      const { originX, originY, zoom } = this.view;
+      const screenCx = originX + cx * zoom;
+      const screenCy = originY + cy * zoom;
+      const hitHalf = Math.max(r * scale * zoom + 4, MOOD_BADGE_MIN_TOUCH_PX / 2);
+      this.ownMoodBadgeBounds = {
+        left: screenCx - hitHalf,
+        right: screenCx + hitHalf,
+        top: screenCy - hitHalf,
+        bottom: screenCy + hitHalf,
+      };
+    }
+  }
+
   /** Subtle animated floating Zzz above a sleeping/resting player or pet. */
   private drawSleepZzz(
     x: number,
@@ -1759,6 +1999,15 @@ export class IsoRenderer {
     if (player.action === 'sleep') {
       this.drawSleepZzz(x, y, timeSec, player.animPhaseOffset);
     }
+    this.drawPlayerMoodBadge(
+      player,
+      p,
+      leanX,
+      isNb3,
+      depthResult.fullyOccluded,
+      timeSec,
+      frameNowMs,
+    );
     this.anchors.push({
       entityId: player.id, displayName: player.displayName, isLocal: player.isLocal,
       // The top of the hair. Standing still or walking, speech does not bob along.
@@ -1797,6 +2046,7 @@ export class IsoRenderer {
     this.anchors = [];
     this.petAnchors = [];
     this.hitBoxes = [];
+    this.ownMoodBadgeBounds = null;
     // Nobody stands in a room that is not there yet.
     if (source !== undefined) this.drawWorld(nowMs / 1000, nowMs);
 
@@ -1925,6 +2175,8 @@ export class IsoRenderer {
     this.furnitureTints.clear();
     this.cache.clear();
     this.nb3Cache.clear();
+    this.emojiCache.clear();
+    this.moodTransitions.clear();
     this.floor = undefined;
     this.depthMap = undefined;
     this.depthScratches.clear();
@@ -1932,5 +2184,6 @@ export class IsoRenderer {
     this.anchors = [];
     this.petAnchors = [];
     this.hitBoxes = [];
+    this.ownMoodBadgeBounds = null;
   }
 }

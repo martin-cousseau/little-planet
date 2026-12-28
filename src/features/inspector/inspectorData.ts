@@ -16,6 +16,7 @@
 import { resolveNb3Presentation } from '@/engine/paperDoll';
 import { deviceTimeZone, localDateInTimeZone } from '@/lib/localDate';
 import type { OutfitConfig } from '@/lib/realtime/interpolation';
+import type { EphemeralMoodSource } from '@/lib/supabase/client';
 import { checkinsApi, cycleApi, goalsApi, gymApi, type FeatureScope } from '@/lib/supabase/features';
 import { addDays, summarizeCycle, type CyclePhase } from '../life/cycleMath';
 import {
@@ -109,9 +110,19 @@ export interface InspectorMoodBoost {
   badge: 'Happy +1' | 'Loved' | null;
 }
 
+export interface InspectorEphemeralMood {
+  emoji: string | null;
+  source: EphemeralMoodSource;
+  kissStreak: number;
+  streakExpiresAtMs: number | null;
+  petCount: number;
+}
+
 export interface CharacterInspectorViewModel {
   status: InspectorStatus;
   identity: InspectorIdentity;
+  /** Daily Sims-style floating ephemeral mood, when available. */
+  ephemeralMood?: InspectorEphemeralMood | null;
   /** Null when there is none, or none the viewer may see. */
   checkin: InspectorCheckin | null;
   /** Live daily mood boost from kisses, when present. */

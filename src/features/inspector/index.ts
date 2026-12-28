@@ -17,6 +17,7 @@ export {
   type InspectorCheckin,
   type InspectorCycle,
   type InspectorDataSource,
+  type InspectorEphemeralMood,
   type InspectorGoal,
   type InspectorGoalsSummary,
   type InspectorGymSession,

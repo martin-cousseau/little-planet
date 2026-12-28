@@ -486,7 +486,9 @@ body {
   .lp-coin-gleam-mask,
   .lp-coin-gleam,
   .lp-reward-toast,
-  .lp-rewards-popover {
+  .lp-rewards-popover,
+  .lp-mood-picker,
+  .lp-mood-streak-dot {
     animation: none !important;
     transition: none !important;
   }

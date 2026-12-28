@@ -26,7 +26,14 @@ import {
 } from '@/lib/realtime/presence';
 import type { WardrobeState, World } from '@/lib/supabase/client';
 
-export type ActiveSheet = 'none' | 'wardrobe' | 'chat' | 'hub-switcher' | 'settings' | 'rewards';
+export type ActiveSheet =
+  | 'none'
+  | 'wardrobe'
+  | 'chat'
+  | 'hub-switcher'
+  | 'settings'
+  | 'rewards'
+  | 'mood-picker';
 
 /** Whose avatar the wardrobe is dressing. */
 export type AvatarTarget = 'me' | 'partner';

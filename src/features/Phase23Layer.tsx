@@ -11,6 +11,7 @@ import { useBuildStore } from './build/buildStore';
 import { GymTrackerModal } from './gym';
 import { useLifeStore } from './life/lifeStore';
 import { LifeModulesDrawer } from './life/LifeModulesDrawer';
+import { useMoodStore } from './mood/moodStore';
 import { PetsDrawer } from './pets/PetsDrawer';
 import { usePetStore } from './pets/petStore';
 import { usePlanetRewardsStore } from './rewards/checkinRewards';
@@ -44,6 +45,10 @@ function useFeatureData(grid: WalkGrid) {
     void useBuildStore.getState().hydrate(scope);
     void usePetStore.getState().hydrate(scope, { sweepStale: true });
     void useLifeStore.getState().hydrate(scope);
+    void useMoodStore.getState().hydrate({ spaceId, userId });
+    usePetStore.getState().registerPetInteractionHook((petId, eventId) => {
+      void useMoodStore.getState().recordPet(petId, eventId);
+    });
     usePlanetRewardsStore.getState().syncLocalGymBalance();
     // The partner may have been busy while this tab was away.
     function onVisible() {
@@ -51,10 +56,12 @@ function useFeatureData(grid: WalkGrid) {
       void useBuildStore.getState().refresh();
       void usePetStore.getState().sweepStaleAndRefresh();
       void useLifeStore.getState().refresh();
+      void useMoodStore.getState().refresh();
     }
     function onOnline() {
       if (spaceId && userId) {
         requestScopedBalanceRefresh(spaceId);
+        void useMoodStore.getState().refresh();
       }
     }
     document.addEventListener('visibilitychange', onVisible);
@@ -68,6 +75,7 @@ function useFeatureData(grid: WalkGrid) {
           }, REWARDS_FOREGROUND_REFRESH_MS)
         : undefined;
     return () => {
+      usePetStore.getState().registerPetInteractionHook(null);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('online', onOnline);
       if (fallbackTimer !== undefined) window.clearInterval(fallbackTimer);
@@ -79,6 +87,7 @@ function useFeatureData(grid: WalkGrid) {
     useBuildStore.getState().reset();
     usePetStore.getState().reset();
     useLifeStore.getState().reset();
+    useMoodStore.getState().reset();
     useFeatureUi.getState().close();
   }, []);
 }

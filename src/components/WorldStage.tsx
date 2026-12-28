@@ -31,6 +31,7 @@ import {
   type KissPhase,
 } from '@/features/interactions';
 import { useLifeStore } from '@/features/life/lifeStore';
+import { LOCAL_PREVIEW_USER_ID, useMoodStore } from '@/features/mood/moodStore';
 import { LiveWorldNotices } from '@/features/rewards/RewardToast';
 import { useFeatureUi } from '@/features/shared/featureUi';
 import { PetDeathOverlay, type PetDeathOverlayHandle } from '@/features/pets/PetDeathOverlay';
@@ -54,7 +55,6 @@ import { useCoupleRealtime } from './useCoupleRealtime';
 const MAX_STEP_SECONDS = 0.1;
 const EMOTE_POSE_MS = 1600;
 const NOTICE_MS = 5000;
-const CHECKIN_NUDGE_COOLDOWN_MS = 60_000;
 const EMPTY_CHECKINS: readonly never[] = [];
 
 /** The player as simulated on every frame. The store gets a copy at 12 Hz. */
@@ -133,14 +133,26 @@ function LiveCharacterInspector({
   onClose,
   onEditAvatar,
   onOpenLifeHub,
+  onChangeMood,
+  onClearMood,
 }: {
   target: InspectorTarget;
   viewModel: CharacterInspectorViewModel;
   onClose: () => void;
   onEditAvatar: () => void;
   onOpenLifeHub: () => void;
+  onChangeMood: () => void;
+  onClearMood: () => void;
 }) {
   const self = target === 'self';
+  const liveUserId = useWorldStore((state) => state.userId);
+  const liveLocalId = useWorldStore((state) => state.localPlayer.id);
+  const livePartnerUserId = useWorldStore((state) => state.partnerUserId);
+  const livePartnerId = useWorldStore((state) => state.partner.id);
+  const moodSubjectId = self
+    ? (liveUserId ?? liveLocalId ?? LOCAL_PREVIEW_USER_ID)
+    : (livePartnerUserId ?? livePartnerId);
+  const liveEphemeralMood = useMoodStore((state) => state.moodsByUser[moodSubjectId]);
   const liveOutfit = useWorldStore((state) =>
     self ? state.localPlayer.outfit : state.partner.outfit,
   );
@@ -175,6 +187,15 @@ function LiveCharacterInspector({
         : viewModel.checkin;
     return {
       ...viewModel,
+      ephemeralMood: liveEphemeralMood
+        ? {
+            emoji: liveEphemeralMood.emoji,
+            source: liveEphemeralMood.source,
+            kissStreak: liveEphemeralMood.kissStreak,
+            streakExpiresAtMs: liveEphemeralMood.streakExpiresAtMs,
+            petCount: liveEphemeralMood.petCount,
+          }
+        : null,
       checkin: mergedCheckin,
       moodBoost: activeBoost,
       identity: {
@@ -185,7 +206,17 @@ function LiveCharacterInspector({
         outfit: liveOutfit,
       },
     };
-  }, [liveDisplayName, liveMoodBoost, liveOnline, liveOutfit, liveOwnerId, liveSelfCheckins, self, viewModel]);
+  }, [
+    liveDisplayName,
+    liveEphemeralMood,
+    liveMoodBoost,
+    liveOnline,
+    liveOutfit,
+    liveOwnerId,
+    liveSelfCheckins,
+    self,
+    viewModel,
+  ]);
 
   return (
     <div className="pointer-events-auto">
@@ -194,6 +225,8 @@ function LiveCharacterInspector({
         onClose={onClose}
         onEditAvatar={onEditAvatar}
         onOpenLifeHub={onOpenLifeHub}
+        onChangeMood={self ? onChangeMood : undefined}
+        onClearMood={self ? onClearMood : undefined}
       />
     </div>
   );
@@ -216,7 +249,6 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
   const partnerPosRef = useRef<WorldPoint | null>(null);
   const offlinePartnerRef = useRef<OfflinePartnerAi | null>(null);
   const kissControllerRef = useRef<KissController | null>(null);
-  const lastCheckinNudgeAtRef = useRef(0);
   /** The players as drawn on the last frame, for tap hit testing. */
   const playersRef = useRef<readonly HittablePlayer[]>([]);
   /** Bumped whenever the open card changes, so a late load cannot land on another card. */
@@ -363,11 +395,12 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
         const nowWall = Date.now();
         const today = localDateInTimeZone(deviceTimeZone(), new Date(nowWall));
         const recipient = event.initiatedByLocal ? 'partner' : 'self';
-        useWorldStore.getState().recordKissMoodBoost({ recipient, nowMs: nowWall, today });
-        if (nowWall - lastCheckinNudgeAtRef.current >= CHECKIN_NUDGE_COOLDOWN_MS) {
-          lastCheckinNudgeAtRef.current = nowWall;
-          void useLifeStore.getState().nudgeTodayCheckinMood(today);
-        }
+        const stateNow = useWorldStore.getState();
+        stateNow.recordKissMoodBoost({ recipient, nowMs: nowWall, today });
+        // Advance daily ephemeral mood for both partners (including offline partner avatars)
+        // without touching logged morning daily_checkins.
+        const partnerTargetId = stateNow.partnerUserId ?? stateNow.partner.id;
+        void useMoodStore.getState().recordKiss(partnerTargetId, event.id);
       },
       onBlocked: (reason) => {
         if (reason === 'unreachable') setNotice('Can’t reach partner from here.');
@@ -585,6 +618,38 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       if (kissOut.localVisual) {
         localAvatar.kissVisual = kissOut.localVisual;
       }
+
+      const moodsByUser = useMoodStore.getState().moodsByUser;
+      const localMoodKey = stateNow.userId ?? localAvatar.id;
+      const localMood = moodsByUser[localMoodKey];
+      localAvatar.ephemeralMood = localMood?.emoji
+        ? {
+            emoji: localMood.emoji,
+            source: localMood.source,
+            kissStreak: localMood.kissStreak,
+            isSpicy: localMood.isSpicy,
+          }
+        : null;
+      localAvatar.hasActiveSpeechBubble = stateNow.bubbles.some(
+        (bubble) => bubble.expiresAt > wallNow && bubble.playerId === stateNow.localPlayer.id,
+      );
+
+      if (partner) {
+        const partnerMoodKey = stateNow.partnerUserId ?? partner.id;
+        const partnerMood = moodsByUser[partnerMoodKey];
+        partner.ephemeralMood = partnerMood?.emoji
+          ? {
+              emoji: partnerMood.emoji,
+              source: partnerMood.source,
+              kissStreak: partnerMood.kissStreak,
+              isSpicy: partnerMood.isSpicy,
+            }
+          : null;
+        partner.hasActiveSpeechBubble = stateNow.bubbles.some(
+          (bubble) => bubble.expiresAt > wallNow && bubble.playerId !== stateNow.localPlayer.id,
+        );
+      }
+
       const players = [localAvatar];
       if (partner) players.push(partner);
 
@@ -697,6 +762,16 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
     useFeatureUi.getState().open('life');
   }, []);
 
+  const handleInspectorChangeMood = useCallback(() => {
+    inspectorRequestRef.current += 1;
+    setInspector(null);
+    useWorldStore.getState().setActiveSheet('mood-picker');
+  }, []);
+
+  const handleInspectorClearMood = useCallback(() => {
+    void useMoodStore.getState().setOwnMood(null);
+  }, []);
+
   const closePartnerMenu = useCallback(() => {
     setPartnerMenu(null);
   }, []);
@@ -746,6 +821,14 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
           setPartnerMenu(null);
           const pos = petSimRef.current?.getPetPosition(hitPetId);
           usePetStore.getState().petInteraction(hitPetId, pos ?? undefined);
+          return;
+        }
+
+        // Tapping own floating mood badge jumps straight into the Mood Picker.
+        if (renderer.pickOwnMoodBadge({ x, y })) {
+          audioEngine.play('ui.inspectorTap');
+          setPartnerMenu(null);
+          useWorldStore.getState().setActiveSheet('mood-picker');
           return;
         }
 
@@ -802,10 +885,12 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
     const hit = renderer.pickPet(point);
     const interactivePet =
       Boolean(hit) && !petSimRef.current?.isDying(hit!) && !usePetStore.getState().isPetDying(hit!);
+    const interactiveMoodBadge = !interactivePet && renderer.pickOwnMoodBadge(point);
     const interactivePlayer =
       !interactivePet &&
+      !interactiveMoodBadge &&
       pickPlayerAtScreenPoint(point, playersRef.current, renderer.camera) !== null;
-    const nextCursor = interactivePet || interactivePlayer ? 'pointer' : '';
+    const nextCursor = interactivePet || interactiveMoodBadge || interactivePlayer ? 'pointer' : '';
     if (event.currentTarget.style.cursor !== nextCursor) {
       event.currentTarget.style.cursor = nextCursor;
     }
@@ -876,6 +961,8 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
           onClose={closeInspector}
           onEditAvatar={handleInspectorEditAvatar}
           onOpenLifeHub={handleInspectorOpenLifeHub}
+          onChangeMood={handleInspectorChangeMood}
+          onClearMood={handleInspectorClearMood}
         />
       )}
       <EspressoHud

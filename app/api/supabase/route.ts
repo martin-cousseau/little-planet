@@ -189,6 +189,39 @@ const rpc = z.discriminatedUnion('name', [
     }),
     beforeDate: z.iso.date().optional(),
   }),
+  z.strictObject({
+    action: z.literal('rpc'),
+    name: z.literal('get_space_ephemeral_moods'),
+    args: z.strictObject({
+      p_space_id: z.uuid(),
+    }),
+  }),
+  z.strictObject({
+    action: z.literal('rpc'),
+    name: z.literal('set_ephemeral_mood'),
+    args: z.strictObject({
+      p_space_id: z.uuid(),
+      p_emoji: z.string().max(32).nullable().optional(),
+    }),
+  }),
+  z.strictObject({
+    action: z.literal('rpc'),
+    name: z.literal('record_kiss_ephemeral_mood'),
+    args: z.strictObject({
+      p_space_id: z.uuid(),
+      p_target_user_id: z.uuid(),
+      p_event_id: z.string().trim().min(1).max(128),
+    }),
+  }),
+  z.strictObject({
+    action: z.literal('rpc'),
+    name: z.literal('record_pet_ephemeral_mood'),
+    args: z.strictObject({
+      p_space_id: z.uuid(),
+      p_pet_id: z.uuid(),
+      p_event_id: z.string().trim().min(1).max(128),
+    }),
+  }),
 ]);
 
 const setPartnerNickname = z.strictObject({

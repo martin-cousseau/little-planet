@@ -1,17 +1,18 @@
 'use client';
 
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { CloseIcon, ShirtIcon, SmileIcon } from '@/hud/icons';
 import { Nb3CharacterPreview } from '@/hud/Nb3CharacterPreview';
+import { formatStreakCountdown } from '../mood/moodLadder';
 import { KissHeartIcon } from '../interactions/icons';
 import { DumbbellIcon, MoonIcon, SproutIcon, TargetIcon } from '../shared/icons';
 import { ICON_BUTTON, PRIMARY_BUTTON, QUIET, QUIET_BUTTON } from '../shared/ui';
 import { formatDay, MoodFace } from '../life/panelKit';
 import { BedIcon, BoltIcon, DropletIcon, NoteIcon } from './icons';
 import type {
-  CharacterInspectorViewModel, InspectorCheckin, InspectorCycle, InspectorGoalsSummary,
-  InspectorGymSummary, InspectorIdentity, InspectorMoodBoost, InspectorTarget,
+  CharacterInspectorViewModel, InspectorCheckin, InspectorCycle, InspectorEphemeralMood,
+  InspectorGoalsSummary, InspectorGymSummary, InspectorIdentity, InspectorMoodBoost, InspectorTarget,
 } from './inspectorData';
 
 export interface CharacterInspectorCardProps {
@@ -20,6 +21,9 @@ export interface CharacterInspectorCardProps {
   /** Shown on the player's own card only. */
   onEditAvatar?: () => void;
   onOpenLifeHub?: () => void;
+  /** Shown on the player's own card only ("Right now" ephemeral mood controls). */
+  onChangeMood?: () => void;
+  onClearMood?: () => void;
 }
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
@@ -95,6 +99,96 @@ function Header({ identity, onClose }: { identity: InspectorIdentity; onClose: (
         <CloseIcon />
       </button>
     </div>
+  );
+}
+
+function RightNowSection({
+  mood,
+  target,
+  onChangeMood,
+  onClearMood,
+}: {
+  mood: InspectorEphemeralMood | null;
+  target: InspectorTarget;
+  onChangeMood?: () => void;
+  onClearMood?: () => void;
+}) {
+  const [clockMs, setClockMs] = useState(() => Date.now());
+  const streakExpiresAtMs =
+    mood?.source === 'kiss_streak' && mood.kissStreak > 0 ? mood.streakExpiresAtMs : null;
+
+  useEffect(() => {
+    if (streakExpiresAtMs === null) return;
+    const timer = window.setInterval(() => {
+      setClockMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [streakExpiresAtMs]);
+
+  const countdown =
+    streakExpiresAtMs !== null
+      ? formatStreakCountdown(Math.max(0, streakExpiresAtMs - clockMs))
+      : null;
+
+  const emoji = mood?.emoji ?? null;
+  let statusText = target === 'self' ? 'No mood set today' : 'No mood set yet';
+  if (emoji && mood) {
+    if (mood.source === 'kiss_streak' && mood.kissStreak > 0) {
+      statusText = countdown
+        ? `Kiss streak · ${mood.kissStreak}× (${countdown} left)`
+        : `Kiss streak · ${mood.kissStreak}×`;
+    } else if (mood.source === 'kiss_locked') {
+      statusText = 'Locked after kiss streak';
+    } else if (mood.source === 'pet_lift') {
+      statusText = 'Petted 3×';
+    } else {
+      statusText = 'Custom mood';
+    }
+  }
+
+  const canEdit = target === 'self' && (onChangeMood !== undefined || onClearMood !== undefined);
+
+  return (
+    <section aria-label="Right now" data-testid="inspector-ephemeral-mood">
+      <SectionHeading icon={<SmileIcon size={15} />}>Right now</SectionHeading>
+      <div className="flex items-center gap-3 rounded-2xl bg-[var(--lp-glass-wash)] px-3.5 py-2.5">
+        <span
+          aria-hidden="true"
+          data-testid="inspector-ephemeral-emoji"
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[var(--lp-glass-border)] bg-[#1a1310]/45 text-[22px] leading-none"
+        >
+          {emoji ?? '·'}
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[13px] font-semibold">{statusText}</p>
+          {target === 'partner' && emoji && (
+            <p className={`mt-0.5 text-[11px] ${QUIET}`}>Floating mood today</p>
+          )}
+        </div>
+        {canEdit && (
+          <div className="flex shrink-0 items-center gap-1.5">
+            {onChangeMood && (
+              <button
+                type="button"
+                onClick={onChangeMood}
+                className={`${QUIET_BUTTON} min-h-9 px-3 text-[12px]`}
+              >
+                {emoji ? 'Change' : 'Set'}
+              </button>
+            )}
+            {onClearMood && emoji && (
+              <button
+                type="button"
+                onClick={onClearMood}
+                className={`${QUIET_BUTTON} min-h-9 px-2.5 text-[12px]`}
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -234,7 +328,9 @@ function CycleBadge({ cycle }: { cycle: InspectorCycle }) {
 }
 
 /** A tap on a character brings this up. Escape or a tap outside puts it away. */
-export function CharacterInspectorCard({ viewModel, onClose, onEditAvatar, onOpenLifeHub }: CharacterInspectorCardProps) {
+export function CharacterInspectorCard({
+  viewModel, onClose, onEditAvatar, onOpenLifeHub, onChangeMood, onClearMood,
+}: CharacterInspectorCardProps) {
   const ref = useRef<HTMLElement>(null);
   const { identity, status } = viewModel;
   const target = identity.target;
@@ -291,6 +387,14 @@ export function CharacterInspectorCard({ viewModel, onClose, onEditAvatar, onOpe
           )}
           {status === 'ready' && (
             <>
+              {(viewModel.ephemeralMood !== undefined || (target === 'self' && onChangeMood)) && (
+                <RightNowSection
+                  mood={viewModel.ephemeralMood ?? null}
+                  target={target}
+                  onChangeMood={target === 'self' ? onChangeMood : undefined}
+                  onClearMood={target === 'self' ? onClearMood : undefined}
+                />
+              )}
               <CheckinSection checkin={viewModel.checkin} moodBoost={viewModel.moodBoost} target={target} />
               <section aria-label="Goals and gym">
                 <SectionHeading icon={<TargetIcon size={15} />}>Goals &amp; gym</SectionHeading>

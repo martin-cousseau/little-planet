@@ -2,6 +2,8 @@
 
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import { EphemeralMoodPicker } from '@/features/mood/EphemeralMoodPicker';
+import { LOCAL_PREVIEW_USER_ID, useMoodStore } from '@/features/mood/moodStore';
 import { CoinHudPill } from '@/features/rewards/CoinHudPill';
 import { RewardsPopover } from '@/features/rewards/RewardsPopover';
 import { useFeatureUi } from '@/features/shared/featureUi';
@@ -130,7 +132,10 @@ export function EspressoHud({
   const currentHubId = useWorldStore((state) => state.currentHubId);
   const hubs = useWorldStore((state) => state.hubs);
   // Single fields only. The avatars' positions change many times per second.
+  const userId = useWorldStore((state) => state.userId);
   const localPlayerId = useWorldStore((state) => state.localPlayer.id);
+  const ownMoodUserId = userId ?? localPlayerId ?? LOCAL_PREVIEW_USER_ID;
+  const ownMood = useMoodStore((state) => state.moodsByUser[ownMoodUserId]);
   const partnerOnline = useWorldStore((state) => state.partner.online);
   const partnerActivity = useWorldStore((state) => state.partner.activity);
   const partnerNickname = useWorldStore((state) => state.partnerNickname);
@@ -163,6 +168,7 @@ export function EspressoHud({
   const isRewardsOpen = activeSheet === 'rewards';
   const isWardrobeOpen = activeSheet === 'wardrobe';
   const isSettingsOpen = activeSheet === 'settings';
+  const isMoodPickerOpen = activeSheet === 'mood-picker';
   const isModalOpen = isWardrobeOpen || isSettingsOpen;
 
   const keyboardInset = useVisualViewportInset();
@@ -603,6 +609,33 @@ export function EspressoHud({
           <div className="flex flex-col gap-2.5">
             <button
               type="button"
+              data-testid="quick-mood-button"
+              onClick={() => toggleSheet('mood-picker')}
+              aria-expanded={isMoodPickerOpen}
+              aria-haspopup="dialog"
+              aria-label={
+                ownMood?.emoji ? `Daily mood: ${ownMood.emoji}. Change mood` : 'Set daily mood'
+              }
+              title={ownMood?.emoji ? `Mood: ${ownMood.emoji}` : 'Set mood'}
+              className={CORNER_BUTTON}
+            >
+              {ownMood?.emoji ? (
+                <span aria-hidden="true" className="text-[22px] leading-none">
+                  {ownMood.emoji}
+                </span>
+              ) : (
+                <SmileIcon size={20} />
+              )}
+              {ownMood?.source === 'kiss_streak' && ownMood.kissStreak > 0 && (
+                <span
+                  aria-hidden="true"
+                  data-testid="quick-mood-streak-dot"
+                  className="lp-mood-streak-dot absolute right-2 top-2 h-2 w-2 rounded-full bg-[#ff8fa3] ring-2 ring-[#231915]"
+                />
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => toggleSheet('settings')}
               aria-expanded={isSettingsOpen}
               aria-haspopup="dialog"
@@ -625,6 +658,8 @@ export function EspressoHud({
           </div>
         )}
       </div>
+
+      {isMoodPickerOpen && <EphemeralMoodPicker onClose={() => setActiveSheet('none')} />}
 
       {isSettingsOpen && <SettingsSheet onClose={() => setActiveSheet('none')} />}
 

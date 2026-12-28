@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { act, createElement, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAtriumWorld } from '@/engine/atriumWorld';
@@ -13,7 +15,8 @@ import {
   pickPlayerAtScreenPoint,
   type HittablePlayer,
 } from '@/features/inspector';
-import { MOOD_LADDER, nudgeMoodLevel, useLifeStore } from '@/features/life/lifeStore';
+import { useLifeStore } from '@/features/life/lifeStore';
+import { useMoodStore } from '@/features/mood/moodStore';
 import { button, byLabel, click, mount, press } from '@/features/shared/__tests__/dom';
 import {
   CoupleRealtimeManager,
@@ -884,7 +887,7 @@ describe('Realtime interaction sync, payload validation & deduplication', () => 
   });
 });
 
-describe('Mood boost store, rate limiting, inspector badge & non-destructive lifeStore nudge', () => {
+describe('Mood boost store, rate limiting, inspector badge & morning check-in isolation', () => {
   it('increments, rate-limits, clamps at MAX_DAILY_MOOD_BOOST, and rolls over by date', () => {
     const store = useWorldStore.getState;
 
@@ -937,21 +940,16 @@ describe('Mood boost store, rate limiting, inspector badge & non-destructive lif
     expect(nextDay.recipientBoost.badge).toBe('Happy +1');
   });
 
-  it('nudges existing today check-in mood up 1 level, clamped at radiant, without creating rows', async () => {
-    expect(MOOD_LADDER).toEqual(['stressed', 'low', 'tired', 'calm', 'good', 'radiant']);
-    expect(nudgeMoodLevel('stressed')).toBe('low');
-    expect(nudgeMoodLevel('low')).toBe('tired');
-    expect(nudgeMoodLevel('tired')).toBe('calm');
-    expect(nudgeMoodLevel('calm')).toBe('good');
-    expect(nudgeMoodLevel('good')).toBe('radiant');
-    expect(nudgeMoodLevel('radiant')).toBe('radiant');
+  it('keeps morning daily_checkins untouched on kiss while advancing ephemeral mood', async () => {
+    // WorldStage kiss completion must never call nudgeTodayCheckinMood.
+    const worldStageSource = readFileSync(
+      path.resolve(process.cwd(), 'src/components/WorldStage.tsx'),
+      'utf8',
+    );
+    expect(worldStageSource).not.toContain('nudgeTodayCheckinMood');
+    expect(worldStageSource).toContain('recordKiss(');
 
-    // No check-in today -> returns false and never inserts a row
-    const noRow = await useLifeStore.getState().nudgeTodayCheckinMood(TODAY);
-    expect(noRow).toBe(false);
-    expect(useLifeStore.getState().checkins).toHaveLength(0);
-
-    // Existing check-in today -> upgrades mood by 1 while preserving energy, sleep & note
+    // Log a morning check-in at 'calm', then trigger kisses via the ephemeral mood store.
     await useLifeStore.getState().saveCheckin({
       checkin_date: TODAY,
       mood: 'calm',
@@ -960,25 +958,22 @@ describe('Mood boost store, rate limiting, inspector badge & non-destructive lif
       note: 'Cozy study morning',
       shared_with_partner: true,
     });
-    const nudged1 = await useLifeStore.getState().nudgeTodayCheckinMood(TODAY);
-    expect(nudged1).toBe(true);
+
+    useMoodStore.getState().reset();
+    await useMoodStore.getState().hydrate({ spaceId: null, userId: USER_A });
+    await useMoodStore.getState().recordKiss(USER_B, 'kiss-evt-1');
+
+    // Ephemeral mood updates for both partners while today's morning check-in stays untouched.
+    expect(useMoodStore.getState().moodsByUser[USER_A]?.emoji).toBe('😚');
+    expect(useMoodStore.getState().moodsByUser[USER_B]?.emoji).toBe('😚');
     expect(useLifeStore.getState().checkins[0]).toMatchObject({
-      mood: 'good',
+      mood: 'calm',
       energy: 4,
       sleep_hours: 7.5,
       note: 'Cozy study morning',
       shared_with_partner: true,
     });
-
-    // Second nudge reaches 'radiant'
-    const nudged2 = await useLifeStore.getState().nudgeTodayCheckinMood(TODAY);
-    expect(nudged2).toBe(true);
-    expect(useLifeStore.getState().checkins[0]?.mood).toBe('radiant');
-
-    // Already at max 'radiant' -> no-op returns false
-    const clamped = await useLifeStore.getState().nudgeTodayCheckinMood(TODAY);
-    expect(clamped).toBe(false);
-    expect(useLifeStore.getState().checkins[0]?.mood).toBe('radiant');
+    useMoodStore.getState().reset();
   });
 
   it('renders MoodBoostToast and CharacterInspectorCard Loved / Happy +1 badges', async () => {

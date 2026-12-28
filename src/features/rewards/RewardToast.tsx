@@ -96,7 +96,8 @@ export function LiveWorldNotices({ suppressed = false }: { suppressed?: boolean 
     activeSheet === 'rewards' ||
     activeSheet === 'hub-switcher' ||
     activeSheet === 'settings' ||
-    activeSheet === 'wardrobe';
+    activeSheet === 'wardrobe' ||
+    activeSheet === 'mood-picker';
   const laneHidden = suppressed || sheetBlocksLane;
 
   // Keep mood toast expiry active even while a reward toast or popover owns the lane.

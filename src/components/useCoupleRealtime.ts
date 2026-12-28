@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useRef, type RefObject } from 'react';
+import { EphemeralMoodRealtimeChannel } from '@/features/mood/moodRealtime';
+import { useMoodStore } from '@/features/mood/moodStore';
 import { PetRealtimeChannel } from '@/features/pets/petRealtime';
 import { usePetStore } from '@/features/pets/petStore';
 import {
@@ -64,6 +66,7 @@ export function useCoupleRealtime(
     let connected = false;
     let petChannel: PetRealtimeChannel | null = null;
     let rewardsChannel: RewardsRealtimeChannel | null = null;
+    let moodChannel: EphemeralMoodRealtimeChannel | null = null;
 
     function fallbackOutfitFor(targetUserId: string): OutfitConfig {
       const state = store();
@@ -232,6 +235,19 @@ export function useCoupleRealtime(
             });
             rewardsChannel.connect();
             attachRewardsRealtime(rewardsChannel);
+
+            moodChannel?.disconnect();
+            moodChannel = new EphemeralMoodRealtimeChannel({
+              client,
+              spaceId,
+              userId,
+              onRow: (row, source) => useMoodStore.getState().applyRemoteRow(row, { source }),
+              onSubscribed: () => {
+                if (active) void useMoodStore.getState().refresh();
+              },
+            });
+            moodChannel.connect();
+            useMoodStore.getState().attachRealtime(moodChannel);
           }
         }
         const wait = token.expiresAt * 1000 - Date.now() - RENEW_BEFORE_EXPIRY_MS;
@@ -265,6 +281,9 @@ export function useCoupleRealtime(
       attachRewardsRealtime(null);
       rewardsChannel?.disconnect();
       rewardsChannel = null;
+      useMoodStore.getState().attachRealtime(null);
+      moodChannel?.disconnect();
+      moodChannel = null;
       next.disconnect();
       partnerMotion.reset();
       store().clearBubbles();

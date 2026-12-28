@@ -93,6 +93,16 @@ export interface WorldKissEffect {
   toFacing: DiagonalFacing;
 }
 
+export type EphemeralMoodVisualSource = 'manual' | 'kiss_streak' | 'kiss_locked' | 'pet_lift';
+
+export interface PlayerEphemeralMoodVisual {
+  emoji: string;
+  source: EphemeralMoodVisualSource;
+  kissStreak: number;
+  /** True at kiss streak >= 10 (🔞 / spicy cycle). */
+  isSpicy: boolean;
+}
+
 export interface PlayerEntity extends Actor {
   displayName: string;
   isLocal: boolean;
@@ -102,6 +112,10 @@ export interface PlayerEntity extends Actor {
   /** HUD expiry timestamps use Unix milliseconds. */
   speechBubble?: { text: string; expiresAt: number };
   emote?: { icon: string; expiresAt: number };
+  /** True while a live DOM chat/emote bubble is floating above this player. */
+  hasActiveSpeechBubble?: boolean;
+  /** Daily Sims-style floating ephemeral mood above the avatar. */
+  ephemeralMood?: PlayerEphemeralMoodVisual | null;
   /** Transient Canvas2D kiss animation deltas applied by IsoRenderer. */
   kissVisual?: PlayerKissVisual;
 }

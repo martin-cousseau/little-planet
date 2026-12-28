@@ -110,6 +110,7 @@ interface PetActions {
   /** Transport & engine bindings. */
   attachRealtime: (sender: PetRealtimeSender | null) => void;
   registerPositionReader: (reader: ((id: string) => { x: number; y: number } | null) | null) => void;
+  registerPetInteractionHook: (hook: ((petId: string, eventId: string) => void) | null) => void;
   getServerNowMs: () => number;
   isPetDying: (id: string) => boolean;
   setNotice: (notice: string | null) => void;
@@ -163,10 +164,12 @@ export function createPetStore(deps: PetStoreDeps = {}) {
     let session = 0;
     let writeSeq = 0;
     let calls = 0;
+    let patSeq = 0;
     let reaperTriggers = 0;
     const serverClock = new ServerClock(localNow);
     let realtimeSender: PetRealtimeSender | null = null;
     let positionReader: ((id: string) => { x: number; y: number } | null) | null = null;
+    let petInteractionHook: ((petId: string, eventId: string) => void) | null = null;
 
     const pendingWrites = new Map<string, PendingPetWrite>();
     const tombstones = new Map<string, number>();
@@ -846,6 +849,9 @@ export function createPetStore(deps: PetStoreDeps = {}) {
             byUserId: scope.userId ?? LOCAL_OWNER,
           });
         }
+        patSeq += 1;
+        const patEventId = `pet-${scope.userId ?? LOCAL_OWNER}-${id}-${localNow()}-${patSeq}`;
+        petInteractionHook?.(id, patEventId);
         return { ...pet, ...patch };
       },
 
@@ -1139,6 +1145,10 @@ export function createPetStore(deps: PetStoreDeps = {}) {
         positionReader = reader;
       },
 
+      registerPetInteractionHook(hook) {
+        petInteractionHook = hook;
+      },
+
       getServerNowMs() {
         return serverClock.nowMs();
       },
@@ -1155,6 +1165,7 @@ export function createPetStore(deps: PetStoreDeps = {}) {
         queue = createSyncQueue();
         realtimeSender = null;
         positionReader = null;
+        petInteractionHook = null;
         clearAllInternalState();
         set(initialState());
       },
