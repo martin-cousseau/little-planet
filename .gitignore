@@ -1,0 +1,36 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.*
+
+# Next.js / Build
+.next/
+out/
+build/
+dist/
+coverage/
+
+# Environment & Secrets (NEVER commit .env files)
+.env
+.env.*
+!.env.example
+
+# Vercel
+.vercel/
+
+# TypeScript / Logs
+*.tsbuildinfo
+next-env.d.ts
+*.log
+npm-debug.log*
+
+# Art pipeline local scratch / generated intermediates
+tools/art-pipeline/tmp/
+tools/art-pipeline/raw/
+__pycache__/
+*.py[cod]
+.venv/
+
+# OS
+.DS_Store
+Thumbs.db

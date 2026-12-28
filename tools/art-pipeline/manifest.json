@@ -1,0 +1,250 @@
+{
+  "phase": 0,
+  "pipeline": "nb3-pixel-craft",
+  "upstream": "https://github.com/cayden970207/nb3-pixel-craft",
+  "style": {
+    "tier": "studio_64",
+    "petTier": "quad_pet_64",
+    "outlineHex": "#2b1d20",
+    "scalePxPerMeter": 32,
+    "projection": "2:1 isometric (45deg azimuth, 30deg elevation)",
+    "zoomScales": [
+      2,
+      3,
+      4
+    ]
+  },
+  "paperDoll": {
+    "baseBodies": [
+      {
+        "id": "body_studio64_neutral",
+        "label": "Neutral Blank Paper-Doll Base",
+        "cells": 56,
+        "frameSizePx": [
+          64,
+          64
+        ],
+        "outputPath": "public/assets/paperdoll/body_neutral.png",
+        "status": "pending_pilot_generation"
+      }
+    ],
+    "starterOutfits": [
+      {
+        "id": "outfit_atrium_knit",
+        "label": "Cream Knit Sweater & Espresso Trousers",
+        "outputPath": "public/assets/paperdoll/outfit_atrium_knit.png",
+        "status": "pending_pilot_generation"
+      },
+      {
+        "id": "outfit_campus_cardigan",
+        "label": "Sage Cardigan & Pleated Skirt / Chinos",
+        "outputPath": "public/assets/paperdoll/outfit_campus_cardigan.png",
+        "status": "pending_pilot_generation"
+      }
+    ]
+  },
+  "pets": [
+    {
+      "id": "pet_cat_calico",
+      "species": "cat",
+      "label": "Calico Cat",
+      "starterRef": "starters/quad_pet_64/calico_cat_1x.png",
+      "outputPath": "public/assets/pets/cat_calico.png",
+      "status": "pending_pilot_generation"
+    },
+    {
+      "id": "pet_dog_shiba",
+      "species": "dog",
+      "label": "Shiba Inu",
+      "starterRef": "starters/quad_pet_64/shiba_inu_1x.png",
+      "outputPath": "public/assets/pets/dog_shiba.png",
+      "status": "pending_pilot_generation"
+    }
+  ],
+  "atriumShell": {
+    "id": "university_coffee_atrium",
+    "cleanPlate": "public/assets/shells/atrium_clean_plate.png",
+    "topOverlay": "public/assets/shells/atrium_top_overlay.png",
+    "logicalSizePx": [
+      768,
+      432
+    ],
+    "gridTiles": {
+      "width": 24,
+      "height": 20
+    },
+    "elevations": [
+      0,
+      2
+    ],
+    "status": "pending_pilot_generation"
+  },
+  "furniture": [
+    {
+      "id": "espresso_machine_mint",
+      "label": "Mint Espresso Machine",
+      "zone": "espresso_bar",
+      "footprint": {
+        "w": 1,
+        "d": 1,
+        "h": 1
+      },
+      "stationModule": "daily_checkin"
+    },
+    {
+      "id": "espresso_counter_oak",
+      "label": "Curved Oak & Teal Espresso Counter",
+      "zone": "espresso_bar",
+      "footprint": {
+        "w": 3,
+        "d": 1,
+        "h": 1.1
+      },
+      "surfaceHeight": 1.1,
+      "stationModule": "daily_checkin"
+    },
+    {
+      "id": "bar_stool_oak",
+      "label": "Honey-Oak Bar Stool",
+      "zone": "espresso_bar",
+      "footprint": {
+        "w": 1,
+        "d": 1,
+        "h": 0.9
+      }
+    },
+    {
+      "id": "pastry_display_case",
+      "label": "Glass Pastry Display Case",
+      "zone": "espresso_bar",
+      "footprint": {
+        "w": 2,
+        "d": 1,
+        "h": 1.2
+      },
+      "surfaceHeight": 1.2,
+      "stationModule": "shopping_list"
+    },
+    {
+      "id": "study_table_oval",
+      "label": "Long Oval Oak Study Table",
+      "zone": "mezzanine_study",
+      "footprint": {
+        "w": 3,
+        "d": 2,
+        "h": 0.9
+      },
+      "surfaceHeight": 0.9,
+      "stationModule": "goals_quests"
+    },
+    {
+      "id": "brass_desk_lamp",
+      "label": "Glowing Brass Desk Lamp",
+      "zone": "mezzanine_study",
+      "footprint": {
+        "w": 1,
+        "d": 1,
+        "h": 0.6
+      }
+    },
+    {
+      "id": "ceramic_coffee_mug",
+      "label": "Ceramic Latte Mug (Stackable)",
+      "zone": "mezzanine_study",
+      "footprint": {
+        "w": 1,
+        "d": 1,
+        "h": 0.3
+      }
+    },
+    {
+      "id": "wall_corkboard",
+      "label": "Pinned Corkboard",
+      "zone": "mezzanine_study",
+      "footprint": {
+        "w": 2,
+        "d": 1,
+        "h": 1.4
+      },
+      "stationModule": "sticky_notes"
+    },
+    {
+      "id": "slatted_booth_sofa",
+      "label": "Plush Private Nook Armchair",
+      "zone": "private_nook",
+      "footprint": {
+        "w": 2,
+        "d": 1,
+        "h": 1.1
+      },
+      "stationModule": "private_journal"
+    },
+    {
+      "id": "leather_diary_table",
+      "label": "Side Table with Leather Diary & Teacup",
+      "zone": "private_nook",
+      "footprint": {
+        "w": 1,
+        "d": 1,
+        "h": 0.7
+      },
+      "surfaceHeight": 0.7,
+      "stationModule": "cycle_tracker"
+    },
+    {
+      "id": "pet_cushion_bed",
+      "label": "Woven Pet Cushion Bed",
+      "zone": "courtyard_tree",
+      "footprint": {
+        "w": 1,
+        "d": 1,
+        "h": 0.4
+      },
+      "stationModule": "pet_care"
+    },
+    {
+      "id": "curved_bookshelf_oak",
+      "label": "Oak Library Bookshelf",
+      "zone": "library_stacks",
+      "footprint": {
+        "w": 2,
+        "d": 1,
+        "h": 2.2
+      },
+      "stationModule": "trips_memories"
+    },
+    {
+      "id": "vintage_travel_suitcase",
+      "label": "Vintage Travel Suitcase & Pinboard",
+      "zone": "library_stacks",
+      "footprint": {
+        "w": 1,
+        "d": 1,
+        "h": 0.8
+      },
+      "stationModule": "trips_memories"
+    },
+    {
+      "id": "gym_locker_mat",
+      "label": "Campus Wood Locker & Rolled Yoga Mat",
+      "zone": "movement_corner",
+      "footprint": {
+        "w": 1,
+        "d": 1,
+        "h": 2
+      },
+      "stationModule": "gym_tracker"
+    },
+    {
+      "id": "arched_brass_mirror",
+      "label": "Full-Length Arched Brass Mirror",
+      "zone": "wardrobe_mirror",
+      "footprint": {
+        "w": 1,
+        "d": 1,
+        "h": 2.1
+      },
+      "stationModule": "wardrobe"
+    }
+  ]
+}
