@@ -15,7 +15,8 @@ import {
 import { advanceWalkCycle, sampleLivingMotion, type WalkCycle } from './pathfinding';
 import {
   isValidPetNb3Sheet, PET_NB3_CELL_HEIGHT, PET_NB3_CELL_WIDTH, PET_NB3_FOOT_X, PET_NB3_FOOT_Y,
-  PET_SHADOW_ELLIPSE_RATIO, PET_SPRITE_MANIFEST, petNb3SheetCell, resolvePetSheetUrl,
+  PET_NB3_PRELOAD_URLS, PET_SHADOW_ELLIPSE_RATIO, PET_SPRITE_MANIFEST, petNb3SheetCell,
+  resolvePetSheetUrl,
 } from './petSprites';
 import { block, logical } from './pixelBlock';
 import type {
@@ -92,6 +93,8 @@ function decodeDepthMap(
   return { source, width, height, depth, overhead };
 }
 
+/** Ratio between the 128px NB3 pet cell and the legacy 64px procedural cell grid. */
+const PET_LEGACY_CELL_RATIO = PET_NB3_CELL_WIDTH / CELL_SIZE;
 /** Minimum touch target size (in CSS pixels) for tapping pets on mobile. */
 const PET_MIN_TOUCH_TARGET_PX = 44;
 /** Duration (seconds) of the canvas-native pat heart burst animation. */
@@ -441,7 +444,14 @@ export class IsoRenderer {
 
   private loadScene() {
     const { cleanPlateUrl, topOverlayUrl, depthMapUrl } = this.scene;
-    for (const url of [cleanPlateUrl, depthMapUrl, topOverlayUrl, NB3_MALE_SHEET_URL, NB3_FEMALE_SHEET_URL]) {
+    for (const url of [
+      cleanPlateUrl,
+      depthMapUrl,
+      topOverlayUrl,
+      NB3_MALE_SHEET_URL,
+      NB3_FEMALE_SHEET_URL,
+      ...PET_NB3_PRELOAD_URLS,
+    ]) {
       this.image(url);
     }
   }
@@ -759,9 +769,10 @@ export class IsoRenderer {
     const needsTransform = deathVisual !== null && (deathVisual.rotateRad !== 0 || deathVisual.sinkPx !== 0);
     if (needsTransform) {
       targetCtx.save();
+      const unitScale = scale * PET_LEGACY_CELL_RATIO;
       const pivotX = x;
-      const pivotY = y - 16 * scale;
-      targetCtx.translate(pivotX, pivotY + deathVisual.sinkPx * scale);
+      const pivotY = y - 16 * unitScale;
+      targetCtx.translate(pivotX, pivotY + deathVisual.sinkPx * unitScale);
       if (typeof targetCtx.rotate === 'function') {
         targetCtx.rotate(deathVisual.rotateRad);
       }
@@ -772,7 +783,11 @@ export class IsoRenderer {
     if (nb3) {
       const cell = petNb3SheetCell(pet.facing, pet.routineState, motion.walkFrameIndex, pet.subAnimPhase);
       const prevSmooth = targetCtx.imageSmoothingEnabled;
-      targetCtx.imageSmoothingEnabled = false;
+      const prevQuality = targetCtx.imageSmoothingQuality;
+      targetCtx.imageSmoothingEnabled = true;
+      if ('imageSmoothingQuality' in targetCtx) {
+        targetCtx.imageSmoothingQuality = 'high';
+      }
       targetCtx.drawImage(
         nb3,
         cell.x,
@@ -785,6 +800,9 @@ export class IsoRenderer {
         PET_NB3_CELL_HEIGHT * scale,
       );
       targetCtx.imageSmoothingEnabled = prevSmooth;
+      if ('imageSmoothingQuality' in targetCtx && prevQuality !== undefined) {
+        targetCtx.imageSmoothingQuality = prevQuality;
+      }
     } else {
       drawProceduralPet(targetCtx, x, y, PET_NB3_CELL_WIDTH * scale, pet, motion);
     }
@@ -852,6 +870,7 @@ export class IsoRenderer {
     if (!depthMap || !plate) return { drawn: false, fullyOccluded: false };
 
     const isPet = item.kind === 'pet';
+    const isPetNb3 = item.kind === 'pet' && this.petNb3Sheet(item.entity) !== null;
     const isPlayerNb3 = item.kind === 'player' && this.playerNb3Sheet(item.entity) !== null;
     const scratchW = isPet ? PET_NB3_CELL_WIDTH : isPlayerNb3 ? NB3_CELL_WIDTH : SCRATCH_SIZE;
     const scratchH = isPet ? PET_NB3_CELL_HEIGHT : isPlayerNb3 ? NB3_CELL_HEIGHT : SCRATCH_SIZE;
@@ -961,7 +980,15 @@ export class IsoRenderer {
     const drawW = scratchW * worldScale;
     const drawH = scratchH * worldScale;
     const prevSmooth = this.ctx.imageSmoothingEnabled;
-    if (isPet || isPlayerNb3) this.ctx.imageSmoothingEnabled = false;
+    const prevQuality = this.ctx.imageSmoothingQuality;
+    if (isPetNb3) {
+      this.ctx.imageSmoothingEnabled = true;
+      if ('imageSmoothingQuality' in this.ctx) {
+        this.ctx.imageSmoothingQuality = 'high';
+      }
+    } else if (isPet || isPlayerNb3) {
+      this.ctx.imageSmoothingEnabled = false;
+    }
     if (hasVisible) {
       visibleCtx.putImageData(visImg, 0, 0);
       this.ctx.drawImage(visible, drawX, drawY, drawW, drawH);
@@ -971,6 +998,9 @@ export class IsoRenderer {
       this.ctx.drawImage(occluded, drawX, drawY, drawW, drawH);
     }
     this.ctx.imageSmoothingEnabled = prevSmooth;
+    if ('imageSmoothingQuality' in this.ctx && prevQuality !== undefined) {
+      this.ctx.imageSmoothingQuality = prevQuality;
+    }
 
     const fullyOccluded =
       totalOpaquePixels > 0 && visiblePixels / totalOpaquePixels < PET_OCCLUDED_VISIBILITY_THRESHOLD;
@@ -1086,6 +1116,7 @@ export class IsoRenderer {
     if (item.kind === 'pet') {
       const pet = item.entity;
       const spec = PET_SPRITE_MANIFEST[pet.species];
+      const unitScale = spec.renderScale * PET_LEGACY_CELL_RATIO;
       const groundZ = pet.groundZ ?? pet.position.z;
       const arcOffsetZ = Math.max(0, pet.arcOffsetZ ?? 0);
       const depthBaseZ = pet.depthBaseZ ?? groundZ;
@@ -1099,7 +1130,7 @@ export class IsoRenderer {
       const depthRefPt = worldToScreen({ x: pet.position.x, y: pet.position.y, z: depthBaseZ }, logical);
       const strideLiftWorldPx = pet.isPerched || arcOffsetZ > 0 || isDying
         ? 0
-        : motion.strideLiftPx * spec.renderScale;
+        : motion.strideLiftPx * unitScale;
       const bodyX = this.snap(bodyPt.x);
       const bodyY = this.snap(bodyPt.y - strideLiftWorldPx);
       const shadowX = this.snap(shadowPt.x);
@@ -1125,20 +1156,20 @@ export class IsoRenderer {
       const fullyOccluded = depthResult.fullyOccluded;
       if (!isDying && !fullyOccluded) {
         if (pet.action === 'sleep') {
-          this.drawSleepZzz(bodyX, bodyY, timeSec, pet.animPhaseOffset, 44 * spec.renderScale);
+          this.drawSleepZzz(bodyX, bodyY, timeSec, pet.animPhaseOffset, 44 * unitScale);
         }
         if (pet.heartBurstAtMs !== undefined) {
           const elapsedSec = (frameNowMs - pet.heartBurstAtMs) / 1000;
           if (elapsedSec >= 0 && elapsedSec <= PET_HEART_BURST_DURATION_SEC) {
-            this.drawPetHeartBurst(bodyX, bodyY - 40 * spec.renderScale, elapsedSec);
+            this.drawPetHeartBurst(bodyX, bodyY - 40 * unitScale, elapsedSec);
           }
         }
       }
 
       // Record CSS-pixel hit-test boxes in exact painter's order.
-      const halfW = 24 * spec.renderScale;
-      const topH = 44 * spec.renderScale;
-      const botH = 4 * spec.renderScale;
+      const halfW = 24 * unitScale;
+      const topH = 44 * unitScale;
+      const botH = 4 * unitScale;
       const tight: ScreenBounds = {
         left: originX + (bodyPt.x - halfW) * zoom,
         right: originX + (bodyPt.x + halfW) * zoom,

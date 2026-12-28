@@ -3,7 +3,7 @@ import {
   CELL_SIZE, SHEET_COLS, SHEET_HEIGHT, SHEET_ROWS, SHEET_WIDTH, drawProceduralPet,
   drawProceduralStudio64, PaperDollCache, sheetCell, OUTLINE,
 } from '../paperDoll';
-import { PET_DEFAULT_PALETTES, PET_NB3_FOOT_X, PET_NB3_FOOT_Y } from '../petSprites';
+import { PET_DEFAULT_PALETTES, PET_NB3_CELL_WIDTH, PET_NB3_FOOT_X, PET_NB3_FOOT_Y } from '../petSprites';
 import type { Direction8, OutfitConfig, PetEntity, PetSpecies } from '../types';
 
 const outfit: OutfitConfig = {
@@ -106,14 +106,27 @@ describe('procedural companions', () => {
     ...overrides,
   });
 
-  it.each(['cat', 'dog', 'bunny', 'fox', 'shiba', 'owl'] as const)('draws a blinking %s within 64x64 integer bounds', species => {
+  it.each(['cat', 'dog', 'bunny', 'fox', 'shiba', 'owl'] as const)('draws a blinking %s within cell integer bounds (both 128px NB3 and 64px legacy cells)', species => {
     const { pixels, ctx } = recorder();
-    drawProceduralPet(ctx, PET_NB3_FOOT_X, PET_NB3_FOOT_Y, 64, makePet(species), {
+    drawProceduralPet(ctx, PET_NB3_FOOT_X, PET_NB3_FOOT_Y, PET_NB3_CELL_WIDTH, makePet(species), {
       walkFrameIndex: 0, breathOffsetPx: 0, isBlinking: true,
     });
-    expect(pixels.some(p => p.color === OUTLINE && p.coords[2] === 2 && p.coords[3] === 1)).toBe(true);
+    expect(pixels.some(p => p.color === OUTLINE && p.coords[2] === 4 && p.coords[3] === 2)).toBe(true);
     expect(pixels.every(p => p.coords.every(Number.isInteger))).toBe(true);
     for (const p of pixels) {
+      const [rx, ry, rw, rh] = p.coords;
+      expect(rx).toBeGreaterThanOrEqual(0);
+      expect(ry).toBeGreaterThanOrEqual(0);
+      expect(rx! + rw!).toBeLessThanOrEqual(PET_NB3_CELL_WIDTH);
+      expect(ry! + rh!).toBeLessThanOrEqual(PET_NB3_CELL_WIDTH);
+    }
+
+    const legacy = recorder();
+    drawProceduralPet(legacy.ctx, 32, 58, 64, makePet(species), {
+      walkFrameIndex: 0, breathOffsetPx: 0, isBlinking: true,
+    });
+    expect(legacy.pixels.some(p => p.color === OUTLINE && p.coords[2] === 2 && p.coords[3] === 1)).toBe(true);
+    for (const p of legacy.pixels) {
       const [rx, ry, rw, rh] = p.coords;
       expect(rx).toBeGreaterThanOrEqual(0);
       expect(ry).toBeGreaterThanOrEqual(0);
@@ -129,7 +142,7 @@ describe('procedural companions', () => {
     for (const species of speciesList) {
       for (const facing of dirs) {
         const { pixels, ctx } = recorder();
-        drawProceduralPet(ctx, PET_NB3_FOOT_X, PET_NB3_FOOT_Y, 64, makePet(species, { facing }), {
+        drawProceduralPet(ctx, PET_NB3_FOOT_X, PET_NB3_FOOT_Y, PET_NB3_CELL_WIDTH, makePet(species, { facing }), {
           walkFrameIndex: 1, breathOffsetPx: 0, isBlinking: false,
         });
         expect(pixels.length).toBeGreaterThan(10);
@@ -139,25 +152,25 @@ describe('procedural companions', () => {
 
     // Owl flutter spreads wings wider than perched idle
     const owlIdle = recorder();
-    drawProceduralPet(owlIdle.ctx, PET_NB3_FOOT_X, PET_NB3_FOOT_Y, 64, makePet('owl', { routineState: 'perch' }), {
+    drawProceduralPet(owlIdle.ctx, PET_NB3_FOOT_X, PET_NB3_FOOT_Y, PET_NB3_CELL_WIDTH, makePet('owl', { routineState: 'perch' }), {
       walkFrameIndex: 0, breathOffsetPx: 0, isBlinking: false,
     });
     const owlFlutter = recorder();
-    drawProceduralPet(owlFlutter.ctx, PET_NB3_FOOT_X, PET_NB3_FOOT_Y, 64, makePet('owl', { routineState: 'flutter', subAnimPhase: 0.2 }), {
+    drawProceduralPet(owlFlutter.ctx, PET_NB3_FOOT_X, PET_NB3_FOOT_Y, PET_NB3_CELL_WIDTH, makePet('owl', { routineState: 'flutter', subAnimPhase: 0.2 }), {
       walkFrameIndex: 0, breathOffsetPx: 0, isBlinking: false,
     });
     const span = (recs: { coords: number[] }[]) =>
       Math.max(...recs.map(r => r.coords[0]! + r.coords[2]!)) - Math.min(...recs.map(r => r.coords[0]!));
-    expect(span(owlFlutter.pixels)).toBeGreaterThan(span(owlIdle.pixels) + 12);
+    expect(span(owlFlutter.pixels)).toBeGreaterThan(span(owlIdle.pixels) + 24);
 
     // Cat nap uses closed eyes; custom coat palette colors are respected
     const catNap = recorder();
-    drawProceduralPet(catNap.ctx, PET_NB3_FOOT_X, PET_NB3_FOOT_Y, 64, makePet('cat', {
+    drawProceduralPet(catNap.ctx, PET_NB3_FOOT_X, PET_NB3_FOOT_Y, PET_NB3_CELL_WIDTH, makePet('cat', {
       routineState: 'nap',
       action: 'sleep',
       palette: { fur: '#123456', shade: '#112233', bib: '#fedcba', accent: '#654321' },
     }), { walkFrameIndex: 0, breathOffsetPx: 0, isBlinking: false });
     expect(catNap.pixels.some(p => p.color === '#123456')).toBe(true);
-    expect(catNap.pixels.some(p => p.color === OUTLINE && p.coords[2] === 2 && p.coords[3] === 1)).toBe(true);
+    expect(catNap.pixels.some(p => p.color === OUTLINE && p.coords[2] === 4 && p.coords[3] === 2)).toBe(true);
   });
 });

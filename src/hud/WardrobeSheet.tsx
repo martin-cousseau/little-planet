@@ -9,8 +9,10 @@ import {
   type AvatarTarget,
   type WardrobeSwatchItem,
 } from '@/store/worldStore';
+import { resolveNb3Presentation } from '@/engine/paperDoll';
 import { CheckIcon, PencilIcon } from './icons';
-import { findSwatch, PaperDoll } from './PaperDoll';
+import { Nb3CharacterPreview } from './Nb3CharacterPreview';
+import { findSwatch } from './PaperDoll';
 import { PartnerRenameForm } from './PartnerRename';
 
 type WardrobeTab = 'body-hair' | 'tops' | 'bottoms' | 'accessories' | 'sets';
@@ -319,7 +321,12 @@ export function WardrobeSheet({ onClose, onOutfitChange, onRenamePartner }: Ward
         {/* On a short screen the avatar in the world is the mirror. The pickers need the room. */}
         <div className="flex shrink-0 flex-col items-center px-5 pb-4 pt-3 [@media(max-height:600px)]:hidden">
           <div className="px-10 dark:bg-[radial-gradient(closest-side,rgba(245,237,228,0.17),transparent)]">
-            <PaperDoll outfit={outfit} />
+            <Nb3CharacterPreview
+              presentation={resolveNb3Presentation(outfit)}
+              variant="full"
+              ariaLabel="Live avatar outfit preview"
+              className="h-[156px] w-[104px] [@media(max-height:720px)]:h-[132px] [@media(max-height:720px)]:w-[88px]"
+            />
           </div>
           <p className="mt-1 max-w-full truncate text-[13px] text-[var(--lp-sheet-muted)]">
             {summary}

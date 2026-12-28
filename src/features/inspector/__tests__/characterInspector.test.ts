@@ -93,7 +93,9 @@ describe('self view model', () => {
   it('shows the latest own check-in, even one that is not shared', () => {
     const model = build();
     expect(model.status).toBe('ready');
-    expect(model.identity).toEqual({ target: 'self', displayName: 'Player A', roleLabel: 'You', online: null });
+    expect(model.identity).toEqual({
+      target: 'self', displayName: 'Player A', roleLabel: 'You', online: null, presentation: 'female',
+    });
     expect(model.checkin).toEqual({
       date: '2026-03-19', mood: 'radiant', moodLabel: 'Radiant', energy: 5, sleepHours: 7.5, note: 'my private note',
     });
@@ -379,6 +381,12 @@ describe('CharacterInspectorCard', () => {
     expect(node?.getAttribute('aria-label')).toBe('Player A profile');
     expect(node?.classList.contains('lp-glass-panel')).toBe(true);
     expect(document.querySelector('[data-testid="inspector-role"]')?.textContent).toBe('You');
+    const avatar = document.querySelector<HTMLElement>('[data-testid="inspector-avatar"]');
+    expect(avatar?.getAttribute('data-presentation')).toBe('female');
+    expect(avatar?.textContent?.trim()).toBe('');
+    const sprite = avatar?.querySelector<HTMLElement>('[data-nb3-character="female"]');
+    expect(sprite?.style.backgroundImage).toContain('/assets/characters/female_nb3_4x3.png');
+    expect(sprite?.className).not.toContain('pixelated');
     expect(section('Check-in')?.textContent).toContain('Radiant');
     expect(section('Check-in')?.textContent).toContain('my private note');
     expect(section('Goals and gym')?.textContent).toContain('2 active goals');
@@ -406,9 +414,13 @@ describe('CharacterInspectorCard', () => {
     expect(dialog()?.textContent).toContain('No gym sessions yet.');
   });
 
-  it('hides the cycle badge on a male own card', async () => {
+  it('hides the cycle badge on a male own card and renders the male NB3 avatar thumbnail', async () => {
     await render(build({ outfit: MALE }));
     expect(section('Cycle phase')).toBeNull();
+    const avatar = document.querySelector<HTMLElement>('[data-testid="inspector-avatar"]');
+    expect(avatar?.getAttribute('data-presentation')).toBe('male');
+    const sprite = avatar?.querySelector<HTMLElement>('[data-nb3-character="male"]');
+    expect(sprite?.style.backgroundImage).toContain('/assets/characters/male_nb3_4x3.png');
   });
 
   it('shows the loading and error states, and notes extra active goals', async () => {

@@ -41,6 +41,8 @@ export interface InspectorIdentity {
   roleLabel: 'You' | 'Partner';
   /** Null when presence is unknown, as in the local preview. */
   online: boolean | null;
+  /** Resolved NB3 sprite presentation derived from the subject's outfit (no private data). */
+  presentation: 'male' | 'female';
 }
 
 export interface InspectorCheckin {
@@ -164,10 +166,7 @@ export function isVisibleToViewer<Row extends Owned & { shared_with_partner: boo
 
 /** Whether the player's own card may show a cycle at all. */
 export function isCycleEligible(outfit: InspectorOutfit): boolean {
-  const normalized = outfit.hair === undefined && outfit.hairStyle !== undefined
-    ? { ...outfit, hair: outfit.hairStyle }
-    : outfit;
-  return resolveNb3Presentation(normalized) !== 'male';
+  return resolveNb3Presentation(outfit) !== 'male';
 }
 
 // --- Sections ---------------------------------------------------------------
@@ -248,8 +247,14 @@ function cycleFrom(
   return { source, cycleDay: summary.cycleDay, phase: summary.phase, averageCycleDays: summary.averageCycleDays };
 }
 
-function identityOf({ target, displayName, online = null }: InspectorSubject): InspectorIdentity {
-  return { target, displayName, roleLabel: target === 'self' ? 'You' : 'Partner', online };
+function identityOf({ target, displayName, online = null, outfit }: InspectorSubject): InspectorIdentity {
+  return {
+    target,
+    displayName,
+    roleLabel: target === 'self' ? 'You' : 'Partner',
+    online,
+    presentation: resolveNb3Presentation(outfit),
+  };
 }
 
 const EMPTY_GOALS: InspectorGoalsSummary = {
