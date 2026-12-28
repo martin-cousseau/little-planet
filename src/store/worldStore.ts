@@ -617,7 +617,10 @@ export const useWorldStore = create<WorldStore>()((set, get) => ({
   setEmoteWheelOpen: (open) =>
     set((state) => ({
       emoteWheelOpen: open,
-      activeSheet: open ? 'none' : state.activeSheet,
+      // The emote picker lives inside the open chat bar, so opening it keeps chat.
+      // Any other sheet still yields, as before.
+      activeSheet:
+        open && state.activeSheet !== 'chat' ? 'none' : state.activeSheet,
     })),
 
   setCurrentHub: (hubId) =>

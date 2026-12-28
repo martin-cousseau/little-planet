@@ -121,6 +121,12 @@ describe('useWorldStore', () => {
 
     store.setEmoteWheelOpen(true);
     expect(useWorldStore.getState().emoteWheelOpen).toBe(true);
+    // The picker is drawn inside the chat bar, so the chat sheet stays open (LIT-88).
+    expect(useWorldStore.getState().activeSheet).toBe('chat');
+
+    store.setActiveSheet('wardrobe');
+    expect(useWorldStore.getState().emoteWheelOpen).toBe(false);
+    store.setEmoteWheelOpen(true);
     expect(useWorldStore.getState().activeSheet).toBe('none');
   });
 

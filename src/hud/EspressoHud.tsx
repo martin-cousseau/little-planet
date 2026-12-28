@@ -77,10 +77,11 @@ function PresenceDot({ state }: { state: 'here' | 'connecting' | 'waiting' | 'of
 
 interface EmotePickerProps {
   onPick: (emote: EmoteId) => void;
+  onPointerDown?: (event: React.PointerEvent<HTMLElement>) => void;
   className: string;
 }
 
-function EmotePicker({ onPick, className }: EmotePickerProps) {
+function EmotePicker({ onPick, onPointerDown, className }: EmotePickerProps) {
   return (
     <div
       role="menu"
@@ -94,6 +95,7 @@ function EmotePicker({ onPick, className }: EmotePickerProps) {
             key={emoteId}
             type="button"
             role="menuitem"
+            onPointerDown={onPointerDown}
             onClick={() => onPick(emoteId)}
             title={meta.label}
             aria-label={`Emote: ${meta.label}`}
@@ -415,7 +417,11 @@ export function EspressoHud({
             ref={chatBarRef}
             onBlur={(event) => {
               const nextFocus = event.relatedTarget;
-              if (nextFocus instanceof Node && chatBarRef.current?.contains(nextFocus)) return;
+              // No relatedTarget means focus went to something that cannot hold it:
+              // a bar button on iOS, or the OS emoji keyboard. Never close for that;
+              // a tap outside the HUD still closes the bar on pointerup.
+              if (!(nextFocus instanceof Node)) return;
+              if (chatBarRef.current?.contains(nextFocus)) return;
               if (!chatDraft.trim() && !useWorldStore.getState().emoteWheelOpen) {
                 setActiveSheet('none');
               }
@@ -426,7 +432,11 @@ export function EspressoHud({
             className="lp-arrive pointer-events-auto relative z-30 w-full max-w-[420px] origin-bottom-right [touch-action:manipulation]"
           >
             {emotesAt === 'bar' && (
-              <EmotePicker onPick={handleTriggerEmote} className="bottom-full mb-2 origin-bottom-right" />
+              <EmotePicker
+                onPick={handleTriggerEmote}
+                onPointerDown={keepChatFocus}
+                className="pointer-events-auto bottom-full z-30 mb-2 origin-bottom-right"
+              />
             )}
             <form
               onSubmit={handleSubmitChat}
