@@ -26,7 +26,7 @@ export function AudioSettings() {
     <div>
       <Toggle
         label="Sound"
-        description="Chat pops, rewards, gym timers and pet moments."
+        description="Footsteps, build foley, pet chirps, chat pops and timers."
         checked={!prefs.muted}
         onChange={(on) => {
           audioEngine.setPrefs({ muted: !on });
@@ -34,6 +34,16 @@ export function AudioSettings() {
         }}
       />
       <div className={`mt-2 space-y-3 transition-opacity ${prefs.muted ? 'opacity-45' : ''}`}>
+        <Toggle
+          label="Conservatory ambience"
+          description="Soft sunlit room tone, gentle breeze and distant birdsong."
+          checked={prefs.ambienceEnabled}
+          disabled={prefs.muted}
+          onChange={(on) => {
+            audioEngine.setPrefs({ ambienceEnabled: on });
+            if (on) void audioEngine.unlock();
+          }}
+        />
         {SLIDERS.map(({ key, label, aria, preview: sound, bus }) => {
           const percent = Math.round(prefs[key] * 100);
           return (
@@ -58,8 +68,20 @@ export function AudioSettings() {
             </label>
           );
         })}
+        <button
+          type="button"
+          disabled={prefs.muted}
+          onClick={() => {
+            // Runs inside the tap so iOS grants the unlock, then plays a warm coin chime.
+            void audioEngine.unlock();
+            audioEngine.play('reward.coinCascade', { coins: 8 });
+          }}
+          className="lp-glass-pill flex min-h-11 w-full items-center justify-center rounded-full px-4 py-2 text-[13px] font-semibold text-[var(--lp-glass-ink)] transition-colors hover:bg-[var(--lp-glass-bg-hover)] disabled:cursor-default"
+        >
+          Test sound
+        </button>
         <p className={`text-xs leading-snug ${QUIET}`}>
-          Every sound is made on this device. Ambience beds arrive in a later update.
+          Every sound is synthesized on this device with zero audio downloads.
         </p>
       </div>
     </div>

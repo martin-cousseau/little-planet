@@ -5,6 +5,8 @@
  * stop for each source and disconnects every node once all of them have ended.
  * All automation values pass through `finite()` so no NaN ever reaches an AudioParam.
  */
+import { FOOTSTEP_RECIPES } from './footsteps';
+import { PET_SOUND_RECIPES } from './petSounds';
 import type { SoundId, SoundOptions, SourceBus } from './types';
 
 type NoiseKind = 'white' | 'pink' | 'brown';
@@ -519,6 +521,62 @@ const reaperPortalWhoosh: SynthRecipe = (v, at) => {
   v.tone({ type: 'sine', at: at + 1.6, freq: [[0, 90], [0.09, 50]], peak: 0.55, attack: 0.003, decay: 0.095, to: out });
 };
 
+// --- Build Mode foley (plan §2.2) ------------------------------------------
+
+const buildPlace: SynthRecipe = (v, at, options) => {
+  const out = v.output;
+  const p = v.jitter(0.03);
+  // Warm wood weight thud common to every furniture placement.
+  v.tone({ type: 'sine', at, freq: [[0, 140 * p], [0.07, 55 * p]], peak: 0.24, attack: 0.003, decay: 0.085, to: out });
+  v.noiseBurst({ kind: 'pink', at, filter: 'bandpass', freq: 360 * p, q: 2, peak: 0.13, attack: 0.003, decay: 0.055, to: out });
+
+  switch (options.category) {
+    case 'tables':
+      v.noiseBurst({ kind: 'pink', at, filter: 'bandpass', freq: 320 * p, q: 2.6, peak: 0.18, attack: 0.002, decay: 0.055, to: out });
+      v.tone({ type: 'triangle', at, freq: [[0, 190 * p], [0.04, 110 * p]], peak: 0.11, attack: 0.002, decay: 0.048, to: out });
+      break;
+    case 'seating':
+      v.noiseBurst({ kind: 'pink', at, filter: 'lowpass', freq: 260 * p, q: 0.7, peak: 0.18, attack: 0.012, decay: 0.082, to: out });
+      break;
+    case 'plants':
+      v.tone({ type: 'sine', at, freq: 920 * p, peak: 0.11, attack: 0.002, decay: 0.032, to: out });
+      v.noiseBurst({ kind: 'pink', at: at + 0.008, filter: 'bandpass', freq: 2400 * p, q: 1.6, peak: 0.08, attack: 0.008, decay: 0.078, to: out });
+      break;
+    case 'lighting':
+      v.tone({ type: 'sine', at, freq: 1480 * p, peak: 0.11, attack: 0.002, decay: 0.055, to: out });
+      v.tone({ type: 'sine', at, freq: 2960 * p, peak: 0.03, attack: 0.002, decay: 0.028, to: out });
+      break;
+    default:
+      v.noiseBurst({ kind: 'pink', at, filter: 'bandpass', freq: 480 * p, q: 2.2, peak: 0.15, attack: 0.003, decay: 0.05, to: out });
+      break;
+  }
+};
+
+const buildRotate: SynthRecipe = (v, at) => {
+  const out = v.output;
+  const p = v.jitter(0.025);
+  v.noiseBurst({ kind: 'pink', at, filter: 'bandpass', freq: 900 * p, q: 3, peak: 0.14, attack: 0.001, decay: 0.012, to: out });
+  v.noiseBurst({ kind: 'pink', at: at + 0.022, filter: 'bandpass', freq: 1250 * p, q: 3, peak: 0.15, attack: 0.001, decay: 0.014, to: out });
+  v.tone({ type: 'triangle', at: at + 0.01, freq: 440 * p, peak: 0.09, attack: 0.002, decay: 0.035, to: out });
+};
+
+const buildRemove: SynthRecipe = (v, at) => {
+  const out = v.output;
+  const p = v.jitter(0.025);
+  v.tone({ type: 'sine', at, freq: [[0, 460 * p], [0.095, 180 * p]], peak: 0.17, attack: 0.003, decay: 0.095, to: out });
+  v.noiseBurst({
+    kind: 'pink', at, filter: 'highpass', freq: [[0, 1200 * p], [0.09, 500 * p]], q: 0.8,
+    peak: 0.08, attack: 0.008, decay: 0.09, to: out,
+  });
+};
+
+const buildRefuse: SynthRecipe = (v, at) => {
+  const lp = v.filter('lowpass', 500, 0.8);
+  lp.connect(v.output);
+  v.tone({ type: 'triangle', at, freq: 190, peak: 0.15, attack: 0.002, decay: 0.038, to: lp });
+  v.tone({ type: 'triangle', at: at + 0.04, freq: 150, peak: 0.14, attack: 0.002, decay: 0.042, to: lp });
+};
+
 export const SOUND_DEFINITIONS: Record<SoundId, SoundDefinition> = {
   'ui.inspectorTap': { bus: 'ui', priority: 1, render: inspectorTap },
   'ui.drawerOpen': { bus: 'ui', priority: 1, render: drawerWhisper(380, 1150, 0.09) },
@@ -533,6 +591,22 @@ export const SOUND_DEFINITIONS: Record<SoundId, SoundDefinition> = {
   'reaper.stage1_lightning': { bus: 'sfx', priority: 4, render: reaperLightning },
   'reaper.stage2_bell_drone': { bus: 'sfx', priority: 4, render: reaperBellDrone },
   'reaper.stage3_portal_whoosh': { bus: 'sfx', priority: 4, render: reaperPortalWhoosh },
+  'step.wood': { bus: 'sfx', priority: 0, render: FOOTSTEP_RECIPES['step.wood'] },
+  'step.mezzanine_wood': { bus: 'sfx', priority: 0, render: FOOTSTEP_RECIPES['step.mezzanine_wood'] },
+  'step.stairs': { bus: 'sfx', priority: 0, render: FOOTSTEP_RECIPES['step.stairs'] },
+  'step.stone': { bus: 'sfx', priority: 0, render: FOOTSTEP_RECIPES['step.stone'] },
+  'step.rug': { bus: 'sfx', priority: 0, render: FOOTSTEP_RECIPES['step.rug'] },
+  'build.place': { bus: 'sfx', priority: 2, render: buildPlace },
+  'build.rotate': { bus: 'sfx', priority: 2, render: buildRotate },
+  'build.remove': { bus: 'sfx', priority: 2, render: buildRemove },
+  'build.refuse': { bus: 'ui', priority: 1, render: buildRefuse },
+  'pet.cat': { bus: 'sfx', priority: 2, render: PET_SOUND_RECIPES['pet.cat'] },
+  'pet.dog': { bus: 'sfx', priority: 2, render: PET_SOUND_RECIPES['pet.dog'] },
+  'pet.bunny': { bus: 'sfx', priority: 2, render: PET_SOUND_RECIPES['pet.bunny'] },
+  'pet.fox': { bus: 'sfx', priority: 2, render: PET_SOUND_RECIPES['pet.fox'] },
+  'pet.shiba': { bus: 'sfx', priority: 2, render: PET_SOUND_RECIPES['pet.shiba'] },
+  'pet.owl': { bus: 'sfx', priority: 2, render: PET_SOUND_RECIPES['pet.owl'] },
+  'pet.adopt': { bus: 'sfx', priority: 3, render: PET_SOUND_RECIPES['pet.adopt'] },
 };
 
 export const SOUND_IDS = Object.keys(SOUND_DEFINITIONS) as SoundId[];

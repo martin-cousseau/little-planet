@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { CheckIcon } from '@/hud/icons';
+import { audioEngine } from '@/lib/audio';
 import { MoveIcon, RotateIcon, TrashIcon, UndoIcon } from '../shared/icons';
 import { GlassDrawer, ICON_BUTTON, Notice, QUIET, QUIET_BUTTON, Tabs } from '../shared/ui';
 import { useBuildStore } from './buildStore';
@@ -85,7 +86,10 @@ export function BuildModeDrawer({ onClose }: { onClose: () => void }) {
               <button
                 key={option.id}
                 type="button"
-                onClick={() => setVariant(option.id)}
+                onClick={() => {
+                  audioEngine.play('ui.inspectorTap');
+                  setVariant(option.id);
+                }}
                 aria-pressed={option.id === variant.id}
                 aria-label={option.label}
                 title={option.label}
@@ -134,7 +138,10 @@ export function BuildModeDrawer({ onClose }: { onClose: () => void }) {
               <button
                 type="button"
                 aria-pressed={chosen}
-                onClick={() => selectCatalogItem(chosen ? null : entry.id)}
+                onClick={() => {
+                  audioEngine.play('ui.inspectorTap');
+                  selectCatalogItem(chosen ? null : entry.id);
+                }}
                 className={`flex w-[92px] flex-col items-center gap-1 rounded-2xl px-1.5 pb-2 pt-1.5 text-center text-[11px] font-medium leading-tight transition-colors ${
                   chosen
                     ? 'bg-[var(--lp-glass-ink)]/14 text-[var(--lp-glass-ink)]'

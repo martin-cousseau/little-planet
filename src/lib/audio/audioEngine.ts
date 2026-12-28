@@ -3,12 +3,17 @@
  *
  * - Never builds an AudioContext at import time or during SSR; only inside a user
  *   gesture or an explicit `unlock()` call.
- * - iOS Safari / standalone PWA first-gesture unlock (pointerdown, touchstart, keydown)
- *   with a 1-sample silent buffer kick and a coalesced, never-rejecting resume.
+ * - iOS Safari / standalone PWA first-gesture unlock (touchend, click, pointerdown, keydown;
+ *   WebKit only grants user activation on touchend/click) with a 1-sample silent buffer kick,
+ *   a coalesced, never-rejecting resume, the iOS 17+ audioSession playback hint and a silent
+ *   inline <audio> kick so the hardware mute switch does not silence Web Audio.
+ * - A gesture-triggered play() while the context is not running unlocks synchronously and
+ *   plays once resume settles (within a short staleness window) instead of being dropped.
  * - Suspends when the page is hidden, resumes when it comes back, and recovers from
  *   WebKit's non-standard `'interrupted'` state.
  * - Mixer: ambience / sfx / ui → duck → master → soft limiter → destination.
  */
+import { AmbienceController, type AmbienceControllerOptions } from './ambience';
 import {
   AUDIO_PREFS_STORAGE_KEY, applyPrefsPatch, clamp01, DEFAULT_AUDIO_PREFS, loadPrefs, prefsEqual, savePrefs,
 } from './prefs';
@@ -16,13 +21,16 @@ import { ReaperAudioController } from './reaper';
 import { computeSpatialGainPan, type SpatialResult } from './spatial';
 import { renderSound, SOUND_DEFINITIONS, type Voice } from './synthSfx';
 import type {
-  AudioEngineMode, AudioPrefs, AudioPrefsPatch, ExtendedAudioContextState, PlayingSound, SoundId, SoundOptions,
-  SourceBus, WorldPosition,
+  AmbiencePreset, AudioEngineMode, AudioPrefs, AudioPrefsPatch, ExtendedAudioContextState, PlayingSound,
+  SoundId, SoundOptions, SourceBus, WeatherLayer, WorldPosition,
 } from './types';
 
 export const MAX_CONCURRENT_VOICES = 16;
-export const UNLOCK_EVENTS = ['pointerdown', 'touchstart', 'keydown'] as const;
+export const UNLOCK_EVENTS = ['touchend', 'click', 'pointerdown', 'touchstart', 'keydown'] as const;
 export const LIMITER_SETTINGS = Object.freeze({ threshold: -3, knee: 6, ratio: 6, attack: 0.003, release: 0.12 });
+export const GYM_FANFARE_AMBIENCE_DUCK_TOKEN = 'gym-fanfare';
+export const GYM_FANFARE_AMBIENCE_DUCK_LEVEL = 0.35;
+export const GYM_FANFARE_DUCK_HOLD_MS = 2500;
 
 /** Default de-click ramp (setTargetAtTime time constant = seconds / 3). */
 const GAIN_RAMP_SECONDS = 0.045;
@@ -32,6 +40,11 @@ const SUSPEND_DELAY_MS = 30;
 /** A resume that has been pending this long (e.g. no user activation) is retried on the next gesture. */
 const RESUME_STALE_MS = 1500;
 const START_LOOKAHEAD = 0.005;
+/** A play() deferred until resume settles is dropped if the resume took longer than this. */
+const DEFERRED_PLAY_MAX_MS = 500;
+/** 1-sample silent PCM WAV; played through an inline <audio> to select iOS's playback route. */
+export const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 const MAX_DELAY_SECONDS = 4;
 
 const CAPTURE_PASSIVE: AddEventListenerOptions = { capture: true, passive: true };
@@ -89,6 +102,7 @@ interface MixerGraph {
   ambience: GainNode;
   sfx: GainNode;
   ui: GainNode;
+  ambienceDuck: GainNode;
   limiter: DynamicsCompressorNode | null;
 }
 
@@ -100,6 +114,7 @@ interface ActiveVoice {
 
 export interface AudioEngineOptions {
   random?: () => number;
+  ambience?: Omit<AmbienceControllerOptions, 'random'>;
 }
 
 export class AudioEngine {
@@ -117,18 +132,24 @@ export class AudioEngine {
   private suspendedByVisibility = false;
   private needsRecovery = false;
   private suspendTimer: ReturnType<typeof setTimeout> | null = null;
+  private gymFanfareDuckTimer: ReturnType<typeof setTimeout> | null = null;
   private voices: ActiveVoice[] = [];
   private voiceSeq = 0;
   private readonly duckLevels = new Map<string, number>();
+  private readonly ambienceDuckLevels = new Map<string, number>();
   private listenerState: { position: WorldPosition; zoom: number } | null = null;
+  private silentMedia: HTMLAudioElement | null = null;
   private readonly random: () => number;
 
   /** Per-pet 3-stage death audio. Feed it `onDeathStagesChange` snapshots via `sync()`. */
   readonly reaper: ReaperAudioController;
+  /** Opt-in procedural Sunlit Conservatory ambience bed routed through `ambienceDuck -> ambience`. */
+  readonly ambience: AmbienceController;
 
   constructor(options: AudioEngineOptions = {}) {
     this.random = options.random ?? Math.random;
     this.reaper = new ReaperAudioController(this);
+    this.ambience = new AmbienceController({ ...options.ambience, random: this.random });
   }
 
   // --- State -----------------------------------------------------------------------
@@ -181,6 +202,7 @@ export class AudioEngine {
     this.prefs = next;
     savePrefs(next);
     this.applyGains();
+    this.syncAmbience();
     this.emitPrefs();
     return next;
   }
@@ -202,6 +224,7 @@ export class AudioEngine {
     if (prefsEqual(current, next)) return;
     this.prefs = next;
     this.applyGains();
+    this.syncAmbience();
     this.emitPrefs();
   };
 
@@ -219,7 +242,9 @@ export class AudioEngine {
   unlock(): Promise<boolean> {
     const ctx = this.ensureContext();
     if (!ctx) return Promise.resolve(false);
+    this.applyPlaybackAudioSession();
     this.kickSilentBuffer(ctx);
+    this.kickSilentMediaElement();
     if (stateOf(ctx) === 'running') {
       this.onRunning();
       return Promise.resolve(true);
@@ -230,7 +255,11 @@ export class AudioEngine {
   private readonly handleGesture = (): void => {
     const ctx = this.ensureContext();
     if (!ctx) return;
+    // Everything below runs synchronously inside the gesture: iOS only honours
+    // resume()/start()/play() while the user activation is still on the stack.
+    this.applyPlaybackAudioSession();
     this.kickSilentBuffer(ctx);
+    this.kickSilentMediaElement();
     if (stateOf(ctx) === 'running') this.onRunning();
     else void this.safeResume(true);
   };
@@ -272,6 +301,7 @@ export class AudioEngine {
 
   private onHidden(immediate: boolean): void {
     this.clearSuspendTimer();
+    this.ambience.pause();
     const ctx = this.ctx;
     if (!ctx || stateOf(ctx) === 'closed') return;
     this.suspendedByVisibility = true;
@@ -307,6 +337,8 @@ export class AudioEngine {
       if (this.suspendedByVisibility || this.needsRecovery) this.onRunning();
       return;
     }
+    // iOS cannot resume an interrupted context without a fresh gesture: be ready for the next tap.
+    this.armGesture();
     if (this.suspendedByVisibility || state === 'suspended' || state === 'interrupted' || this.needsRecovery) {
       void this.safeResume(false);
     }
@@ -318,10 +350,9 @@ export class AudioEngine {
     const state = stateOf(ctx);
     if (state === 'running') {
       this.onRunning();
-    } else if (state === 'interrupted') {
-      this.needsRecovery = true;
-      this.armGesture();
-    } else if (state === 'suspended' && !this.suspendedByVisibility) {
+    } else if (state !== 'closed') {
+      if (state === 'interrupted') this.needsRecovery = true;
+      this.ambience.pause();
       this.armGesture();
     }
   };
@@ -374,6 +405,7 @@ export class AudioEngine {
     const restoring = this.suspendedByVisibility;
     this.suspendedByVisibility = false;
     this.applyGains(restoring ? RESTORE_FADE_SECONDS : GAIN_RAMP_SECONDS);
+    this.syncAmbience();
   }
 
   private kickSilentBuffer(ctx: AudioContext): void {
@@ -392,6 +424,43 @@ export class AudioEngine {
       source.start(0);
     } catch {
       // Some engines refuse before resume; the resume below still unlocks.
+    }
+  }
+
+  /** iOS 17+: route Web Audio through the playback session so the ringer/silent switch is ignored. */
+  private applyPlaybackAudioSession(): void {
+    try {
+      if (typeof navigator === 'undefined' || !('audioSession' in navigator)) return;
+      const session = (navigator as Navigator & { audioSession?: { type?: string } }).audioSession;
+      if (session && session.type !== 'playback') session.type = 'playback';
+    } catch {
+      // Unsupported or read-only; the silent <audio> kick below is the fallback.
+    }
+  }
+
+  /**
+   * Plays a 1-sample silent WAV through a hidden inline <audio>. On iOS standalone PWAs this
+   * moves the page onto the media playback route, which is audible even with the mute switch on.
+   */
+  private kickSilentMediaElement(): void {
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') return;
+    try {
+      let media = this.silentMedia;
+      if (!media) {
+        media = document.createElement('audio');
+        media.setAttribute('playsinline', '');
+        media.setAttribute('webkit-playsinline', '');
+        media.setAttribute('aria-hidden', 'true');
+        (media as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
+        media.preload = 'auto';
+        media.src = SILENT_WAV_DATA_URI;
+        media.style.display = 'none';
+        this.silentMedia = media;
+      }
+      const result = media.play() as Promise<void> | undefined;
+      if (result && typeof result.catch === 'function') result.catch(noop);
+    } catch {
+      // Non-browser / test environments without media playback.
     }
   }
 
@@ -454,6 +523,8 @@ export class AudioEngine {
     const ambience = gain(targets.ambience);
     const sfx = gain(targets.sfx);
     const ui = gain(targets.ui);
+    const ambienceDuck = gain(this.ambienceDuckTarget());
+    ambienceDuck.connect(ambience);
     ambience.connect(duck);
     sfx.connect(duck);
     ui.connect(duck);
@@ -471,7 +542,7 @@ export class AudioEngine {
     } else {
       master.connect(ctx.destination);
     }
-    return { master, duck, ambience, sfx, ui, limiter };
+    return { master, duck, ambience, sfx, ui, ambienceDuck, limiter };
   }
 
   // --- Mixer ---------------------------------------------------------------------------
@@ -507,6 +578,69 @@ export class AudioEngine {
     if (this.ctx && this.graph) rampParam(this.graph.duck.gain, this.duckTarget(), this.ctx.currentTime, 1.2);
   }
 
+  private ambienceDuckTarget(): number {
+    let level = 1;
+    for (const value of this.ambienceDuckLevels.values()) level = Math.min(level, value);
+    return level;
+  }
+
+  getAmbienceDuckLevel(): number {
+    return this.ambienceDuckTarget();
+  }
+
+  /** Ducks ONLY the ambience bed to `level` (0..1) while `token` is held. */
+  duckAmbience(token: string, level: number): void {
+    this.ambienceDuckLevels.set(token, clamp01(level));
+    if (this.ctx && this.graph) {
+      rampParam(this.graph.ambienceDuck.gain, this.ambienceDuckTarget(), this.ctx.currentTime, 0.25);
+    }
+  }
+
+  releaseAmbienceDuck(token: string): void {
+    if (!this.ambienceDuckLevels.delete(token)) return;
+    if (this.ctx && this.graph) {
+      rampParam(this.graph.ambienceDuck.gain, this.ambienceDuckTarget(), this.ctx.currentTime, 1.2);
+    }
+  }
+
+  /** Future hook for hub ambience presets. Safe no-op when ambience is off. */
+  setAmbiencePreset(preset: AmbiencePreset): void {
+    this.ambience.setPreset(preset);
+  }
+
+  /** Future hook for weather ambience layers. Safe no-op when ambience is off. */
+  setWeatherLayer(layer: WeatherLayer, intensity?: number): void {
+    this.ambience.setWeatherLayer(layer, intensity);
+  }
+
+  private syncAmbience(): void {
+    const prefs = this.getPrefs();
+    if (!prefs.ambienceEnabled || prefs.muted) {
+      this.ambience.stop();
+      return;
+    }
+    const ctx = this.ctx;
+    const graph = this.graph;
+    const canRun =
+      this.mode === 'ready' &&
+      ctx !== null &&
+      graph !== null &&
+      stateOf(ctx) === 'running' &&
+      !this.isHidden() &&
+      !this.suspendedByVisibility &&
+      !this.needsRecovery;
+    if (canRun) {
+      this.ambience.start(ctx, graph.ambienceDuck);
+    } else {
+      this.ambience.pause();
+    }
+  }
+
+  private clearGymFanfareDuckTimer(): void {
+    if (this.gymFanfareDuckTimer !== null) clearTimeout(this.gymFanfareDuckTimer);
+    this.gymFanfareDuckTimer = null;
+  }
+
   // --- Playback --------------------------------------------------------------------------
 
   /** Where the local listener stands, for `playSpatial` without an explicit listener. */
@@ -514,10 +648,44 @@ export class AudioEngine {
     this.listenerState = position ? { position: { ...position }, zoom } : null;
   }
 
-  /** Plays a one-shot. Returns null (and allocates nothing) when audio is not running. */
+  /**
+   * Plays a one-shot. Returns null when audio is muted, hidden or unsupported. When the context
+   * is missing or not running, unlocks synchronously (so a tap-triggered call counts as the
+   * gesture) and plays once the resume settles shortly afterwards.
+   */
   play(id: SoundId, options: SoundOptions = {}): PlayingSound | null {
+    if (!this.ensureRunningForPlay(() => this.playNow(id, options, null))) return null;
+    return this.playNow(id, options, null);
+  }
+
+  private playNow(id: SoundId, options: SoundOptions, spatial: SpatialResult | null): PlayingSound | null {
     const target = this.prepare(id, options);
-    return target ? this.startVoice(id, target.bus, options, null) : null;
+    return target ? this.startVoice(id, target.bus, options, spatial) : null;
+  }
+
+  /**
+   * Returns true when playback can start now. Otherwise kicks a synchronous unlock and replays
+   * the sound via replay() once the context is running within the staleness window.
+   */
+  private ensureRunningForPlay(replay: () => void): boolean {
+    if (this.mode === 'unsupported' || typeof window === 'undefined') return false;
+    if (this.ctx && stateOf(this.ctx) === 'running') return true;
+    const requestedAt = Date.now();
+    const pending = this.unlock();
+    if (this.ctx && stateOf(this.ctx) === 'running') return true;
+    if (!this.ctx || this.isHidden()) return false;
+    if (computeBusTargets(this.getPrefs()).master <= 0) return false;
+    void pending.then((running) => {
+      if (!running || Date.now() - requestedAt > DEFERRED_PLAY_MAX_MS) return;
+      if (!this.ctx || stateOf(this.ctx) !== 'running' || this.isHidden()) return;
+      if (computeBusTargets(this.getPrefs()).master <= 0) return;
+      try {
+        replay();
+      } catch {
+        // Never let a deferred replay surface as an error.
+      }
+    }, noop);
+    return false;
   }
 
   /** Plays a one-shot at a world position, attenuated and panned from the listener. */
@@ -534,8 +702,8 @@ export class AudioEngine {
       spatialEnabled: this.getPrefs().spatialEnabled,
     });
     if (!spatial.audible) return null;
-    const target = this.prepare(id, options);
-    return target ? this.startVoice(id, target.bus, options, spatial) : null;
+    if (!this.ensureRunningForPlay(() => this.playNow(id, options, spatial))) return null;
+    return this.playNow(id, options, spatial);
   }
 
   private prepare(id: SoundId, options: SoundOptions): { bus: GainNode } | null {
@@ -585,6 +753,14 @@ export class AudioEngine {
     }
 
     const delay = Math.min(MAX_DELAY_SECONDS, Math.max(0, Number.isFinite(options.delay) ? options.delay! : 0));
+    if (id === 'gym.workoutFanfare') {
+      this.duckAmbience(GYM_FANFARE_AMBIENCE_DUCK_TOKEN, GYM_FANFARE_AMBIENCE_DUCK_LEVEL);
+      this.clearGymFanfareDuckTimer();
+      this.gymFanfareDuckTimer = setTimeout(() => {
+        this.gymFanfareDuckTimer = null;
+        this.releaseAmbienceDuck(GYM_FANFARE_AMBIENCE_DUCK_TOKEN);
+      }, GYM_FANFARE_DUCK_HOLD_MS);
+    }
     const voice = renderSound(ctx, destination, id, ctx.currentTime + START_LOOKAHEAD + delay, options, this.random);
     for (const node of chain) voice.adopt(node);
     if (voice.ended) {
@@ -630,6 +806,8 @@ export class AudioEngine {
   /** Stops everything and forgets the context. Mainly for tests and hot reloads. */
   dispose(): void {
     this.reaper.stopAll(0.01);
+    this.clearGymFanfareDuckTimer();
+    this.ambience.dispose();
     for (const item of this.voices) item.voice.dispose();
     this.voices = [];
     this.disarmGesture();
@@ -654,7 +832,9 @@ export class AudioEngine {
     this.resumeStartedAt = 0;
     this.suspendedByVisibility = false;
     this.needsRecovery = false;
+    this.silentMedia = null;
     this.duckLevels.clear();
+    this.ambienceDuckLevels.clear();
     this.listenerState = null;
     this.mode = 'idle';
     if (ctx) {

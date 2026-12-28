@@ -39,7 +39,7 @@ import { Phase23Layer } from '@/features/Phase23Layer';
 import { EspressoHud } from '@/hud/EspressoHud';
 import { SpeechBubbleOverlay } from '@/hud/SpeechBubbleOverlay';
 import { createCoupleSync } from '@/lib/coupleSync';
-import { audioEngine } from '@/lib/audio';
+import { audioEngine, FootstepDriver, PetSoundController } from '@/lib/audio';
 import { deviceTimeZone, localDateInTimeZone } from '@/lib/localDate';
 import { toEngineOutfit } from '@/lib/outfitAdapter';
 import { toEngineAction, toEngineFacing, toRealtimeDirection } from '@/lib/poseAdapter';
@@ -393,6 +393,8 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       reducedMotion = event.matches;
     };
     reducedMotionQuery?.addEventListener?.('change', onReducedMotionChange);
+    const footsteps = new FootstepDriver(audioEngine);
+    const petSounds = new PetSoundController(audioEngine);
 
     const initialPetStore = usePetStore.getState();
     const petSim = new PetSimulationController({
@@ -405,6 +407,7 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
         deathOverlayRef.current?.setDeathStages(stages);
         audioEngine.reaper.sync(stages);
       },
+      onPetSound: (event) => petSounds.handleCareEvent(event, local.position, rendererRef.current?.camera.zoom),
       initialCallId: initialPetStore.call?.id,
       initialReaperId: initialPetStore.reaperTrigger?.id,
     });
@@ -610,6 +613,10 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
         reaperTrigger: petStoreState.reaperTrigger,
       });
 
+      audioEngine.setListener(local.position, renderer.camera.zoom);
+      footsteps.update({ grid: world.grid, placements, actors: players, nowMs: now, zoom: renderer.camera.zoom });
+      petSounds.updateAmbient({ pets, listener: local.position, nowMs: now, zoom: renderer.camera.zoom });
+
       renderer.setScene({
         ...world.scene,
         furniture,
@@ -645,6 +652,9 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       kiss.reset();
       kissControllerRef.current = null;
       offlinePartnerRef.current = null;
+      footsteps.reset();
+      petSounds.reset();
+      audioEngine.setListener(null);
       audioEngine.reaper.stopAll();
       localRef.current = null;
       playersRef.current = [];

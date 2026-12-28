@@ -1,10 +1,11 @@
 import { create } from 'zustand';
 import type { WalkGrid } from '@/engine/pathfinding';
+import { audioEngine } from '@/lib/audio';
 import type { WorldPlacement } from '@/lib/supabase/client';
 import { placementsApi, type FeatureScope } from '@/lib/supabase/features';
 import { createSyncQueue, LOCAL_OWNER, newId, patchRow, revertRow, syncMessage } from '../shared/sync';
-import { findCatalogItem, findVariant, type Rotation } from './catalog';
-import { checkPlacement, isCarrying, PLACEMENT_REASONS } from './placement';
+import { findCatalogItem, findVariant, type CatalogItem, type Rotation } from './catalog';
+import { checkPlacement, isCarrying, PLACEMENT_REASONS, rotatedSize } from './placement';
 
 type Edit = Partial<
   Pick<WorldPlacement, 'tile_x' | 'tile_y' | 'elevation' | 'rotation' | 'variant'>
@@ -137,9 +138,45 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
 
   const selected = () => get().placements.find((row) => row.id === get().selectedPlacementId);
   const remember = (step: UndoStep) => set((state) => ({ undoStack: [...state.undoStack, step] }));
+  function centerOf(
+    placement: Pick<WorldPlacement, 'tile_x' | 'tile_y' | 'elevation' | 'rotation'>,
+    item: CatalogItem | undefined,
+  ) {
+    if (!item) return { x: placement.tile_x + 0.5, y: placement.tile_y + 0.5, z: placement.elevation };
+    const { width, depth } = rotatedSize(item, placement.rotation);
+    return { x: placement.tile_x + width / 2, y: placement.tile_y + depth / 2, z: placement.elevation };
+  }
   function refuse(notice: string) {
     set({ notice });
+    audioEngine.play('build.refuse');
     return false;
+  }
+
+  function popUndo(): { x: number; y: number; z: number } | null {
+    for (;;) {
+      const step = get().undoStack.at(-1);
+      if (!step) return null;
+      set((state) => ({ undoStack: state.undoStack.slice(0, -1), moving: false, hiddenPlacementId: null, notice: null }));
+      const id = step.kind === 'remove' ? step.placement.id : step.id;
+      const current = get().placements.find((row) => row.id === id);
+      // Skips a step that no longer applies, because it was never saved or
+      // because the partner has removed the item since.
+      let target: WorldPlacement;
+      if (step.kind === 'remove') {
+        if (current) continue;
+        insert(step.placement);
+        target = step.placement;
+      } else {
+        if (!current) continue;
+        target = current;
+        if (step.kind === 'place') remove(current);
+        else edit(current, step.before);
+      }
+      if (!get().placements.some((row) => row.id === get().selectedPlacementId)) {
+        set({ selectedPlacementId: null });
+      }
+      return centerOf(target, findCatalogItem(target.catalog_item_id));
+    }
   }
 
   /** Edits the selected item and notes how to take it back. */
@@ -198,7 +235,9 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
       }),
 
     cancel() {
-      while (get().undo()) { /* newest first */ }
+      let undone = false;
+      while (popUndo()) undone = true;
+      if (undone) audioEngine.play('build.remove', { gain: 0.85 });
       get().done();
     },
 
@@ -276,6 +315,7 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
       remember({ kind: 'place', id: placement.id });
       // It stays selected, so that it can be turned or moved right away.
       get().selectPlacement(placement.id);
+      audioEngine.playSpatial('build.place', centerOf(placement, item), undefined, { category: item.category });
       return placement;
     },
 
@@ -291,6 +331,12 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
         editSelected(placement, { tile_x: x, tile_y: y, elevation: check.elevation });
       }
       set({ moving: false, hiddenPlacementId: null, notice: null });
+      audioEngine.playSpatial(
+        'build.place',
+        centerOf({ ...placement, tile_x: x, tile_y: y, elevation: check.elevation }, item),
+        undefined,
+        { category: item.category },
+      );
       return true;
     },
 
@@ -298,6 +344,7 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
       const { grid, placements, selectedCatalogItemId, rotation } = get();
       if (selectedCatalogItemId) {
         set({ rotation: ((rotation + 1) % 4) as Rotation });
+        audioEngine.play('build.rotate');
         return true;
       }
       const placement = selected();
@@ -312,6 +359,10 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
         if (!check.ok) continue;
         editSelected(placement, { rotation: next, elevation: check.elevation });
         set({ notice: null });
+        audioEngine.playSpatial(
+          'build.rotate',
+          centerOf({ ...placement, rotation: next, elevation: check.elevation }, item),
+        );
         return true;
       }
       return refuse('There’s no room to turn it here.');
@@ -321,34 +372,19 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
       const placement = selected();
       if (!placement) return false;
       if (isCarrying(get().placements, placement.id)) return refuse(CARRYING);
+      const item = findCatalogItem(placement.catalog_item_id);
       remove(placement);
       remember({ kind: 'remove', placement });
       set({ selectedPlacementId: null, moving: false, hiddenPlacementId: null, notice: null });
+      audioEngine.playSpatial('build.remove', centerOf(placement, item));
       return true;
     },
 
     undo() {
-      for (;;) {
-        const step = get().undoStack.at(-1);
-        if (!step) return false;
-        set((state) => ({ undoStack: state.undoStack.slice(0, -1), moving: false, hiddenPlacementId: null, notice: null }));
-        const id = step.kind === 'remove' ? step.placement.id : step.id;
-        const current = get().placements.find((row) => row.id === id);
-        // Skips a step that no longer applies, because it was never saved or
-        // because the partner has removed the item since.
-        if (step.kind === 'remove') {
-          if (current) continue;
-          insert(step.placement);
-        } else {
-          if (!current) continue;
-          if (step.kind === 'place') remove(current);
-          else edit(current, step.before);
-        }
-        if (!get().placements.some((row) => row.id === get().selectedPlacementId)) {
-          set({ selectedPlacementId: null });
-        }
-        return true;
-      }
+      const pos = popUndo();
+      if (!pos) return false;
+      audioEngine.playSpatial('build.remove', pos, undefined, { gain: 0.85 });
+      return true;
     },
 
     setNotice: (notice) => set({ notice }),

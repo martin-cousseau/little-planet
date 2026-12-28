@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { CheckIcon, PencilIcon } from '@/hud/icons';
+import { audioEngine } from '@/lib/audio';
 import type { Pet, PetSpecies } from '@/lib/supabase/client';
 import { useWorldStore } from '@/store/worldStore';
 import { HeartIcon } from '../shared/icons';
@@ -227,7 +228,10 @@ function AdoptForm({ onAdopted }: { onAdopted: () => void }) {
     const { x, y } = useWorldStore.getState().localPlayer;
     const pet = await usePetStore.getState().adoptPet({ species, variant: coat, name, x: x + 1, y: y + 1 });
     setBusy(false);
-    if (pet) onAdopted();
+    if (pet) {
+      audioEngine.play('pet.adopt', { species: pet.species });
+      onAdopted();
+    }
   }
 
   return (

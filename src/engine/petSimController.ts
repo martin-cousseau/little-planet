@@ -17,7 +17,7 @@ import {
   type PetAiState,
   type PetPlayerRef,
 } from './petAi';
-import type { PetDeathStage, PetEntity, PetMood, PetPalette } from './types';
+import type { PetDeathStage, PetEntity, PetMood, PetPalette, PetSpecies } from './types';
 
 /** How often drifting energy is synced back to Zustand (for PetsDrawer). */
 export const VITALS_SYNC_INTERVAL_MS = 5000;
@@ -31,6 +31,16 @@ interface PetRuntime {
   lastVitalsSyncMs: number;
 }
 
+export type PetSoundEventKind = 'pet' | 'call';
+
+export interface PetSoundEvent {
+  petId: string;
+  species: PetSpecies;
+  kind: PetSoundEventKind;
+  position: WorldPoint;
+  nowMs: number;
+}
+
 export interface PetSimulationOptions {
   baseGrid: WalkGrid;
   onRemovePet: (petId: string) => void;
@@ -40,6 +50,8 @@ export interface PetSimulationOptions {
   onClaimNeglect?: (petId: string, position: WorldPoint) => void;
   onSyncVitals: (petId: string, vitals: { mood: PetMood; energy: number }) => void;
   onDeathStagesChange?: (stages: Record<string, PetDeathStage>) => void;
+  /** Optional audio hook for care events (pat / call-over); keeps engine audio-free. */
+  onPetSound?: (event: PetSoundEvent) => void;
   initialCallId?: number;
   initialReaperId?: number;
 }
@@ -299,12 +311,26 @@ export class PetSimulationController {
         if (pet.last_petted_at && pet.last_petted_at !== runtime.lastPettedAt) {
           runtime.state = applyPetPat(runtime.state, pet.energy);
           runtime.heartBurstAtMs = nowMs;
+          this.options.onPetSound?.({
+            petId: pet.id,
+            species: pet.species,
+            kind: 'pet',
+            position: { ...runtime.state.position },
+            nowMs,
+          });
         }
         runtime.lastPettedAt = pet.last_petted_at;
 
         // React to call-over command.
         if (call && call.id !== this.handledCallId && call.petId === pet.id) {
           runtime.state = applyPetCall(runtime.state, this.effectiveGrid, { x: call.x, y: call.y });
+          this.options.onPetSound?.({
+            petId: pet.id,
+            species: pet.species,
+            kind: 'call',
+            position: { ...runtime.state.position },
+            nowMs,
+          });
         }
 
         // Advance species-specific deterministic state machine.
