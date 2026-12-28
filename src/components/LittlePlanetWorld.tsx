@@ -4,7 +4,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AtriumArt } from '@/engine/atriumWorld';
 import { AuthGate } from '@/hud/AuthGate';
 import { loadCoupleSession } from '@/lib/coupleSession';
-import { getCurrentUser, isNotConfigured, onAuthChange } from '@/lib/supabase/client';
+import {
+  consumeMagicLinkHash,
+  getCurrentUser,
+  isNotConfigured,
+  onAuthChange,
+} from '@/lib/supabase/client';
 import { useWorldStore } from '@/store/worldStore';
 import { WorldStage } from './WorldStage';
 
@@ -25,6 +30,9 @@ export function LittlePlanetWorld({ art }: LittlePlanetWorldProps) {
     const run = ++latestRun.current;
     let next: Phase;
     try {
+      // A sign-in email link can land straight on / with the session in the
+      // fragment. Store it before asking who is signed in.
+      await consumeMagicLinkHash().catch(() => false);
       if (await getCurrentUser()) {
         const { session, outfitRev } = await loadCoupleSession();
         if (run !== latestRun.current) return;

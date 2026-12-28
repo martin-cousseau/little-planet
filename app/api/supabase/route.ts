@@ -145,6 +145,20 @@ const email = z.email().max(254);
 const requestSchema = z.union([
   z.strictObject({ action: z.literal('send_otp'), email }),
   z.strictObject({ action: z.literal('verify_otp'), email, code: z.string().regex(/^\d{6}$/) }),
+  // Tokens handed back in the fragment of a magic-link redirect. Never trusted
+  // until Supabase Auth confirms the access token.
+  z.strictObject({
+    action: z.literal('exchange_session'),
+    access_token: z.string().min(20).max(4096),
+    refresh_token: z.string().min(10).max(512),
+    expires_in: z.number().int().positive().max(86400).optional(),
+  }),
+  // Used when an email template links with ?token_hash=...&type=... instead.
+  z.strictObject({
+    action: z.literal('verify_token_hash'),
+    token_hash: z.string().min(10).max(512),
+    type: z.enum(['magiclink', 'email', 'signup', 'invite']).default('magiclink'),
+  }),
   z.strictObject({ action: z.literal('session') }),
   z.strictObject({ action: z.literal('sign_out') }),
   z.strictObject({ action: z.literal('realtime_token') }),
@@ -226,6 +240,51 @@ async function verifyOtp(address: string, code: string): Promise<NextResponse> {
   return response;
 }
 
+/**
+ * Turns the tokens from a magic-link redirect into HttpOnly cookies. The
+ * browser supplies them, so the access token is checked live with Supabase
+ * Auth before anything is stored.
+ */
+async function exchangeSession(input: {
+  access_token: string;
+  refresh_token: string;
+  expires_in?: number;
+}): Promise<NextResponse> {
+  let user;
+  try {
+    user = await requireUser(input.access_token);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      return fail(401, 'That sign-in link did not work.');
+    }
+    throw error;
+  }
+  const response = reply({ ok: true, user });
+  writeSession(response, {
+    access_token: input.access_token,
+    refresh_token: input.refresh_token,
+    expires_in: input.expires_in ?? 3600,
+  });
+  return response;
+}
+
+async function verifyTokenHash(tokenHash: string, type: string): Promise<NextResponse> {
+  let data: unknown;
+  try {
+    data = await supabase('/auth/v1/verify', { body: { type, token_hash: tokenHash } });
+  } catch (error) {
+    if (error instanceof ApiError && [400, 401, 403, 404, 410, 422].includes(error.status)) {
+      return fail(401, 'That sign-in link did not work.');
+    }
+    throw error;
+  }
+  const session = verifiedSchema.safeParse(data);
+  if (!session.success) return fail(401, 'That sign-in link did not work.');
+  const response = reply({ ok: true, user: parseUser(session.data.user) });
+  writeSession(response, session.data);
+  return response;
+}
+
 async function realtimeToken(token: string | undefined): Promise<NextResponse> {
   const user = await requireUser(token);
   const config = supabaseConfig();
@@ -281,6 +340,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       return sendOtp(input.email).catch(onError);
     case 'verify_otp':
       return verifyOtp(input.email, input.code).catch(onError);
+    case 'exchange_session':
+      return exchangeSession(input).catch(onError);
+    case 'verify_token_hash':
+      return verifyTokenHash(input.token_hash, input.type).catch(onError);
     case 'session':
       return withAuth(
         request,

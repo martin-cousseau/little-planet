@@ -226,8 +226,9 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
     title = 'Check your email';
     intro = (
       <>
-        If <span className="font-semibold break-words text-[var(--lp-sheet-ink)]">{email}</span> has
-        an invitation, a 6-digit code is on its way.
+        Check your email — click the sign-in link, or enter the 6-digit code below. We sent it to{' '}
+        <span className="font-semibold break-words text-[var(--lp-sheet-ink)]">{email}</span> if it
+        has an invitation.
       </>
     );
     body = (
@@ -302,7 +303,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
             />
           </label>
           <button className={login.options ? SECONDARY : PRIMARY} disabled={busy}>
-            {busy ? 'One moment…' : 'Email me a code'}
+            {busy ? 'One moment…' : 'Send sign-in email'}
           </button>
         </form>
       </>

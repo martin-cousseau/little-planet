@@ -191,6 +191,79 @@ export async function verifyEmailOtp(email: string, code: string): Promise<User>
   return (await call<{ user: User }>('verify_otp', { email: email.trim(), code })).user;
 }
 
+/**
+ * Finishes a magic-link sign-in. Supabase's default email link lands on the
+ * Site URL with the session in the URL fragment
+ * (`#access_token=...&refresh_token=...&expires_in=...&type=magiclink`), or on
+ * `/auth/callback?token_hash=...&type=...` when a template uses token hashes.
+ * Tokens are removed from the address bar and history before anything else,
+ * then handed to the proxy, which verifies them and sets HttpOnly cookies.
+ * Resolves to true only when a session was stored.
+ */
+export function consumeMagicLinkHash(): Promise<boolean> {
+  if (typeof window === 'undefined') return Promise.resolve(false);
+  // React Strict Mode runs mount effects twice. Both runs must see the same
+  // answer, even though the first one already removed the tokens from the URL.
+  consuming ??= consumeLink();
+  return consuming;
+}
+
+let consuming: Promise<boolean> | null = null;
+
+async function consumeLink(): Promise<boolean> {
+  const { location, history } = window;
+  const fragment = new URLSearchParams(location.hash.replace(/^#/, ''));
+  const query = new URLSearchParams(location.search);
+  const clean = (search: string) => location.pathname + search;
+
+  const accessToken = fragment.get('access_token');
+  const refreshToken = fragment.get('refresh_token');
+  if (accessToken && refreshToken) {
+    history.replaceState(null, '', clean(location.search));
+    const expiresIn = Number(fragment.get('expires_in'));
+    const body: Record<string, unknown> = {
+      action: 'exchange_session',
+      access_token: accessToken,
+      refresh_token: refreshToken,
+    };
+    if (Number.isInteger(expiresIn) && expiresIn > 0 && expiresIn <= 86400) {
+      body.expires_in = expiresIn;
+    }
+    return exchange(body);
+  }
+
+  // An expired or already used link comes back as #error=...&error_code=...
+  if (fragment.has('error') || fragment.has('error_code')) {
+    history.replaceState(null, '', clean(location.search));
+    return false;
+  }
+
+  const tokenHash = query.get('token_hash');
+  if (tokenHash) {
+    const type = query.get('type');
+    query.delete('token_hash');
+    query.delete('type');
+    const search = query.toString();
+    history.replaceState(null, '', clean(search ? `?${search}` : '') + location.hash);
+    return exchange({
+      action: 'verify_token_hash',
+      token_hash: tokenHash,
+      ...(type && ['magiclink', 'email', 'signup', 'invite'].includes(type) ? { type } : {}),
+    });
+  }
+  return false;
+}
+
+async function exchange(body: Record<string, unknown>): Promise<boolean> {
+  try {
+    await postJson('/api/supabase', body);
+  } catch {
+    return false;
+  }
+  notifyAuthChange();
+  return true;
+}
+
 export async function signOut(): Promise<void> {
   await call('sign_out');
   notifyAuthChange();
