@@ -31,8 +31,14 @@ describe('couple controls', () => {
     expect(html).not.toContain('<canvas');
     expect(html).not.toContain('pixelated');
 
-    // Resolves female NB3 sheet for store outfits with wavy-long hair, pleated-skirt, or explicit presentation.
-    const femalePres = resolveNb3Presentation({ hairStyle: 'wavy-long', bottom: 'charcoal-trousers' });
+    // Resolves female NB3 sheet for store outfits with explicit female presentation or pleated-skirt;
+    // picking wavy-long hair alone never switches a male/unset avatar to female.
+    expect(resolveNb3Presentation({ hairStyle: 'wavy-long', bottom: 'charcoal-trousers' })).toBe('male');
+    const femalePres = resolveNb3Presentation({
+      presentation: 'female',
+      hairStyle: 'wavy-long',
+      bottom: 'charcoal-trousers',
+    });
     expect(femalePres).toBe('female');
     expect(resolveNb3Presentation({ hairStyle: 'soft-bob', bottom: 'pleated-skirt' })).toBe('female');
     const femaleHtml = renderToStaticMarkup(

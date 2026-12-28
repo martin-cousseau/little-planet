@@ -4,11 +4,11 @@ import { useEffect, useState, type CSSProperties } from 'react';
 import {
   getNb3PreviewDataUrl,
   nb3OutfitCacheKey,
+  peekNb3FallbackPreviewDataUrl,
   peekNb3PreviewDataUrl,
+  resolveNb3BaseSheetUrl,
 } from '@/engine/nb3OutfitRecolor';
 import {
-  NB3_FEMALE_SHEET_URL,
-  NB3_MALE_SHEET_URL,
   NB3_SHEET_COLS,
   NB3_SHEET_ROWS,
 } from '@/engine/paperDoll';
@@ -30,8 +30,11 @@ export interface Nb3CharacterPreviewProps {
   className?: string;
 }
 
-export function nb3CharacterSheetUrl(presentation: Nb3Presentation): string {
-  return presentation === 'female' ? NB3_FEMALE_SHEET_URL : NB3_MALE_SHEET_URL;
+export function nb3CharacterSheetUrl(
+  presentation: Nb3Presentation,
+  hairStyle?: string | null,
+): string {
+  return resolveNb3BaseSheetUrl(presentation, hairStyle);
 }
 
 /**
@@ -45,7 +48,7 @@ export function Nb3CharacterPreview({
   ariaLabel,
   className = '',
 }: Nb3CharacterPreviewProps) {
-  const sheetUrl = nb3CharacterSheetUrl(presentation);
+  const sheetUrl = nb3CharacterSheetUrl(presentation, outfit?.hairStyle);
   const outfitKey = outfit ? nb3OutfitCacheKey(outfit, presentation) : undefined;
   const cachedUrl = outfit ? peekNb3PreviewDataUrl(outfit, presentation) : null;
 
@@ -64,12 +67,17 @@ export function Nb3CharacterPreview({
     };
   }, [cachedUrl, outfit, outfitKey, presentation]);
 
+  const fallbackDataUrl =
+    outfit && outfitKey && !cachedUrl && resolved?.key !== outfitKey
+      ? peekNb3FallbackPreviewDataUrl(outfit, presentation)
+      : null;
+
   const activeDataUrl =
     outfitKey && cachedUrl
       ? cachedUrl
       : outfitKey && resolved?.key === outfitKey
         ? resolved.url
-        : null;
+        : fallbackDataUrl;
 
   // When a recolored 96x144 cell (0, 0) data URL is available:
   // - full: 100% 100% at 0% 0%

@@ -113,15 +113,21 @@ describe('self view model', () => {
 
   it('works out the cycle day and phase from own logs for a non-male presentation', () => {
     expect(build().cycle).toEqual({ source: 'own-logs', cycleDay: 3, phase: 'Menstrual', averageCycleDays: 28 });
-    // Inferred from either engine outfit (`hair`) or store outfit (`hairStyle`, `bottom`).
-    expect(build({ outfit: { hair: 'wavy-long' } }).cycle?.phase).toBe('Menstrual');
-    expect(build({ outfit: { hairStyle: 'wavy-long', bottom: 'charcoal-trousers' } }).cycle?.phase).toBe('Menstrual');
+    // Explicit female presentation (engine or store outfit shape) or pleated-skirt inference.
+    expect(build({ outfit: { presentation: 'female', hair: 'wavy-long' } }).cycle?.phase).toBe('Menstrual');
+    expect(
+      build({ outfit: { presentation: 'female', hairStyle: 'wavy-long', bottom: 'charcoal-trousers' } }).cycle?.phase,
+    ).toBe('Menstrual');
     expect(build({ outfit: { bottom: 'pleated-skirt' } }).cycle?.phase).toBe('Menstrual');
+    expect(build({ outfit: { pants: 'pleated-skirt' } }).cycle?.phase).toBe('Menstrual');
   });
 
   it('has no cycle section for a male presentation, logs or not', () => {
     expect(build({ outfit: MALE }).cycle).toBeNull();
     expect(build({ outfit: { presentation: 'male', hairStyle: 'wavy-long' } }).cycle).toBeNull();
+    // Wavy-long hair alone does not switch an unset presentation to female.
+    expect(build({ outfit: { hair: 'wavy-long' } }).cycle).toBeNull();
+    expect(build({ outfit: { hairStyle: 'wavy-long', bottom: 'charcoal-trousers' } }).cycle).toBeNull();
     expect(build({ outfit: {} }).cycle).toBeNull();
   });
 

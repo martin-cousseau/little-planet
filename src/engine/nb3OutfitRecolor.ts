@@ -7,6 +7,7 @@
 
 import {
   createCanvas,
+  isValidNb3Sheet,
   loadImage,
   NB3_CELL_HEIGHT,
   NB3_CELL_WIDTH,
@@ -23,6 +24,49 @@ import {
 import type { AvatarPresentation, OutfitConfig as EngineOutfit } from './types';
 
 export type Nb3Region = 'none' | 'skin' | 'hair' | 'top' | 'bottom';
+
+export const NB3_HAIR_STYLES = [
+  'soft-bob',
+  'wavy-long',
+  'messy-crop',
+  'high-bun',
+  'curly-puff',
+  'side-part',
+] as const;
+
+export type Nb3HairStyle = (typeof NB3_HAIR_STYLES)[number];
+
+const FEMALE_HAIR_SHEET_URLS: Readonly<Record<Nb3HairStyle, string>> = {
+  'soft-bob': NB3_FEMALE_SHEET_URL,
+  'wavy-long': '/assets/characters/hair/female_wavy_long_nb3_4x3.png',
+  'messy-crop': '/assets/characters/hair/female_messy_crop_nb3_4x3.png',
+  'high-bun': '/assets/characters/hair/female_high_bun_nb3_4x3.png',
+  'curly-puff': '/assets/characters/hair/female_curly_puff_nb3_4x3.png',
+  'side-part': '/assets/characters/hair/female_side_part_nb3_4x3.png',
+};
+
+const MALE_HAIR_SHEET_URLS: Readonly<Record<Nb3HairStyle, string>> = {
+  'messy-crop': NB3_MALE_SHEET_URL,
+  'soft-bob': '/assets/characters/hair/male_soft_bob_nb3_4x3.png',
+  'wavy-long': '/assets/characters/hair/male_wavy_long_nb3_4x3.png',
+  'high-bun': '/assets/characters/hair/male_high_bun_nb3_4x3.png',
+  'curly-puff': '/assets/characters/hair/male_curly_puff_nb3_4x3.png',
+  'side-part': '/assets/characters/hair/male_side_part_nb3_4x3.png',
+};
+
+/**
+ * Resolves the NB3 4x3 sprite-sheet URL for a presentation + hair style.
+ * Falls back to the presentation's base sheet when the hair style is missing or unknown.
+ */
+export function resolveNb3BaseSheetUrl(
+  presentation: AvatarPresentation,
+  hairStyle?: string | null,
+): string {
+  const baseUrl = presentation === 'female' ? NB3_FEMALE_SHEET_URL : NB3_MALE_SHEET_URL;
+  if (!hairStyle) return baseUrl;
+  const table = presentation === 'female' ? FEMALE_HAIR_SHEET_URLS : MALE_HAIR_SHEET_URLS;
+  return Object.hasOwn(table, hairStyle) ? table[hairStyle as Nb3HairStyle] : baseUrl;
+}
 
 /** Accepts either a store `OutfitConfig` or an engine `OutfitConfig`. */
 export interface Nb3RecolorOutfit {
@@ -123,7 +167,9 @@ export function resolveNb3RecolorPalette(
   const presentation = presentationOverride ?? resolveNb3Presentation(src);
   const palette = src.palette;
   const skinId = src.skinTone ?? src.skin;
-  const hairStyle = src.hairStyle ?? src.hair ?? 'soft-bob';
+  const defaultHairStyle = presentation === 'female' ? 'soft-bob' : 'messy-crop';
+  const rawHairStyle = src.hairStyle ?? src.hair;
+  const hairStyle = rawHairStyle && rawHairStyle.length > 0 ? rawHairStyle : defaultHairStyle;
   const topId = src.top;
   const bottomId = src.bottom ?? src.pants;
   const accessoryId = src.hat === 'beret' ? 'beret' : (src.accessory ?? 'none');
@@ -320,11 +366,22 @@ function classifyMalePixel(
     }
   }
 
-  // Hair: warm brown crown & temples (never below y=42 on front views, never inside front face).
-  const hairMaxY = isFront ? 42 : 54;
-  if (ly >= 10 && ly <= hairMaxY && !inFrontFace) {
+  // Hair: warm brown crown, high buns/puffs (y >= 2), and shoulder-length styles
+  // (never inside front face or center neck shadow).
+  const hairMaxY = isFront ? 66 : 71;
+  const inFrontNeck = isFront && ly >= 50 && lx >= 40 && lx <= 56;
+  if (ly >= 2 && ly <= hairMaxY && !inFrontFace && !inFrontNeck) {
     if (hueIn(h, 330, 32) && s >= 0.18 && l >= 0.19 && l <= 0.56) {
-      return 'hair';
+      // Preserve warm lower-ear edge highlights on short-haired front views.
+      const isEarEdge =
+        isFront &&
+        ly >= 43 &&
+        ly <= 49 &&
+        l > 0.48 &&
+        (row === 0 ? lx >= 35 && lx <= 39 : lx >= 57 && lx <= 61);
+      if (!isEarEdge) {
+        return 'hair';
+      }
     }
   }
 
@@ -398,9 +455,9 @@ function classifyFemalePixel(
     }
   }
 
-  // Hair: flows down back shoulders to y=74 and sides of front torso to y=66.
+  // Hair: high buns/puffs (y >= 2), flows down back shoulders to y=74 and sides of front torso to y=66.
   const hairMaxY = isBack ? 74 : 66;
-  if (ly >= 10 && ly <= hairMaxY && !inFrontFace) {
+  if (ly >= 2 && ly <= hairMaxY && !inFrontFace) {
     if (hueIn(h, 338, 25) && s >= 0.24 && l >= 0.185 && l <= 0.55) {
       // Avoid cardigan shaded creases in front chest center.
       const inFrontChest = !isBack && ly >= 52 && lx >= 35 && lx <= 61 && h >= 20 && s < 0.32;
@@ -660,31 +717,6 @@ function drawRoundedRect(
   ctx.lineTo(x, y + rad);
   ctx.quadraticCurveTo(x, y, x + rad, y);
   ctx.closePath();
-}
-
-function drawHighBun(ctx: PixelContext, a: CellAnchors, hairHex: string): void {
-  const bx = a.headCx;
-  const by = a.topY + 1.5;
-  ctx.save();
-  // Hair tie resting directly on the crown
-  ctx.fillStyle = OUTLINE;
-  ctx.beginPath();
-  ctx.ellipse(bx, by + 3.8, 6.2, 2.2, 0, 0, Math.PI * 2);
-  ctx.fill();
-  // Bun silhouette with crisp NB3 outline
-  ctx.beginPath();
-  ctx.ellipse(bx, by, 7.2, 5.6, 0, 0, Math.PI * 2);
-  ctx.fillStyle = hairHex;
-  ctx.fill();
-  ctx.lineWidth = 1.8;
-  ctx.strokeStyle = OUTLINE;
-  ctx.stroke();
-  // Top highlight crescent
-  ctx.beginPath();
-  ctx.ellipse(bx - 1.2, by - 1.8, 3.8, 2.0, -0.15, 0, Math.PI * 2);
-  ctx.fillStyle = tintHex(hairHex, 0.26);
-  ctx.fill();
-  ctx.restore();
 }
 
 function drawRoundGlasses(ctx: PixelContext, a: CellAnchors, row: number, frameHex: string): void {
@@ -957,8 +989,8 @@ function drawCoffeeCup(
 }
 
 /**
- * Draws crisp NB3-scale accessory overlays (and optional `high-bun` topknot) onto
- * a canvas containing `cols × rows` cells of `96 × 144`.
+ * Draws crisp NB3-scale accessory overlays onto a canvas containing
+ * `cols × rows` cells of `96 × 144`.
  */
 export function drawNb3Accessories(
   ctx: PixelContext,
@@ -966,9 +998,7 @@ export function drawNb3Accessories(
   cols = NB3_SHEET_COLS,
   rows = NB3_SHEET_ROWS,
 ): void {
-  const needsBun = palette.hairStyle === 'high-bun' && palette.accessory !== 'beret';
-  const hasAccessory = palette.accessory !== 'none';
-  if (!needsBun && !hasAccessory) return;
+  if (palette.accessory === 'none') return;
 
   ctx.save();
   ctx.imageSmoothingEnabled = true;
@@ -977,9 +1007,6 @@ export function drawNb3Accessories(
       ctx.save();
       ctx.translate(col * NB3_CELL_WIDTH, row * NB3_CELL_HEIGHT);
       const a = cellAnchors(palette.presentation, row, col);
-      if (needsBun) {
-        drawHighBun(ctx, a, palette.hairHex);
-      }
       switch (palette.accessory) {
         case 'round-glasses':
           drawRoundGlasses(ctx, a, row, palette.accessoryHex);
@@ -1008,6 +1035,7 @@ export function drawNb3Accessories(
 // --- LRU Caches -------------------------------------------------------------
 
 const DEFAULT_CACHE_LIMIT = 16;
+const PREVIEW_CACHE_LIMIT = 32;
 
 type CachedCanvas = HTMLCanvasElement | OffscreenCanvas;
 
@@ -1023,11 +1051,14 @@ function setLru<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
 
 /**
  * Per-renderer LRU cache of full `288 × 576` immutable NB3 sprite sheets.
- * Each unique outfit gets its own immutable offscreen canvas so local player and
- * partner never collide on a shared scratch canvas under Safari / WebKit GPU queueing.
+ * Keyed on both the outfit cache key AND the source sheet object identity so a
+ * temporary fallback base-sheet render is never cached under a decoded hairstyle sheet,
+ * and each unique outfit gets its own immutable offscreen canvas for Safari / WebKit safety.
  */
 export class Nb3OutfitSheetCache {
   private readonly entries = new Map<string, { source: SpriteImage; sheet: CachedCanvas }>();
+  private readonly sourceIds = new WeakMap<object, number>();
+  private nextSourceId = 1;
   private readonly canvasFactory: typeof createCanvas;
   private readonly maxEntries: number;
 
@@ -1036,9 +1067,18 @@ export class Nb3OutfitSheetCache {
     this.maxEntries = options.maxEntries ?? DEFAULT_CACHE_LIMIT;
   }
 
+  private sourceId(source: SpriteImage): number {
+    let id = this.sourceIds.get(source);
+    if (id === undefined) {
+      id = this.nextSourceId++;
+      this.sourceIds.set(source, id);
+    }
+    return id;
+  }
+
   getSheet(baseSheet: SpriteImage, outfit: Nb3RecolorOutfit | EngineOutfit): SpriteImage {
     const palette = resolveNb3RecolorPalette(outfit);
-    const key = nb3OutfitCacheKey(outfit, palette.presentation);
+    const key = `${nb3OutfitCacheKey(outfit, palette.presentation)}|src:${this.sourceId(baseSheet)}`;
     const existing = this.entries.get(key);
     if (existing && existing.source === baseSheet) {
       // Touch for LRU recency.
@@ -1079,20 +1119,37 @@ export class Nb3OutfitSheetCache {
 // --- Preview 96x144 Data-URL Cache (for Nb3CharacterPreview) ----------------
 
 const previewUrlCache = new Map<string, string>();
-const baseImageCache = new Map<AvatarPresentation, Promise<SpriteImage | null>>();
+const fallbackPreviewCache = new Map<string, string>();
+const sheetPromiseCache = new Map<string, Promise<SpriteImage | null>>();
+const sheetLoadedCache = new Map<string, SpriteImage>();
+let cacheEpoch = 0;
 
-function loadBaseSheet(
-  presentation: AvatarPresentation,
+function loadSheetByUrl(
+  url: string,
   loader: ImageLoader = loadImage,
 ): Promise<SpriteImage | null> {
-  const existing = baseImageCache.get(presentation);
+  const loaded = sheetLoadedCache.get(url);
+  if (loaded) return Promise.resolve(loaded);
+  const existing = sheetPromiseCache.get(url);
   if (existing) return existing;
-  const url = presentation === 'female' ? NB3_FEMALE_SHEET_URL : NB3_MALE_SHEET_URL;
-  const pending = loader(url).catch(() => {
-    baseImageCache.delete(presentation);
-    return null;
-  });
-  baseImageCache.set(presentation, pending);
+  const epoch = cacheEpoch;
+  const pending = loader(url)
+    .then((img) => {
+      if (epoch !== cacheEpoch) return null;
+      if (!isValidNb3Sheet(img)) {
+        if (sheetPromiseCache.get(url) === pending) sheetPromiseCache.delete(url);
+        return null;
+      }
+      sheetLoadedCache.set(url, img);
+      return img;
+    })
+    .catch(() => {
+      if (epoch === cacheEpoch && sheetPromiseCache.get(url) === pending) {
+        sheetPromiseCache.delete(url);
+      }
+      return null;
+    });
+  sheetPromiseCache.set(url, pending);
   return pending;
 }
 
@@ -1135,18 +1192,57 @@ function renderCellDataUrl(baseSheet: SpriteImage, palette: Nb3RecolorPalette): 
   }
 }
 
-/** Synchronous cache peek so tab switches (`Me` <-> `Partner`) show the recolored preview immediately. */
+/**
+ * Synchronous cache peek so tab switches (`Me` <-> `Partner`) and color edits on
+ * already-decoded hairstyle sheets show the recolored preview immediately.
+ * Never returns or caches a render produced from a fallback base sheet.
+ */
 export function peekNb3PreviewDataUrl(
   outfit: Nb3RecolorOutfit,
   presentation?: AvatarPresentation,
 ): string | null {
-  const key = nb3OutfitCacheKey(outfit, presentation);
+  const palette = resolveNb3RecolorPalette(outfit, presentation);
+  const key = nb3OutfitCacheKey(outfit, palette.presentation);
   const hit = previewUrlCache.get(key);
   if (hit) {
-    setLru(previewUrlCache, key, hit, DEFAULT_CACHE_LIMIT);
+    setLru(previewUrlCache, key, hit, PREVIEW_CACHE_LIMIT);
     return hit;
   }
-  return null;
+  const sheetUrl = resolveNb3BaseSheetUrl(palette.presentation, palette.hairStyle);
+  const loadedSheet = sheetLoadedCache.get(sheetUrl);
+  if (!loadedSheet) return null;
+  const dataUrl = renderCellDataUrl(loadedSheet, palette);
+  if (!dataUrl) return null;
+  setLru(previewUrlCache, key, dataUrl, PREVIEW_CACHE_LIMIT);
+  return dataUrl;
+}
+
+/**
+ * Returns a temporary recolored preview from an already-decoded presentation base
+ * sheet while a hairstyle-specific sheet is still loading. Never writes into
+ * `previewUrlCache` under the hairstyle's outfit key.
+ */
+export function peekNb3FallbackPreviewDataUrl(
+  outfit: Nb3RecolorOutfit,
+  presentation?: AvatarPresentation,
+): string | null {
+  const palette = resolveNb3RecolorPalette(outfit, presentation);
+  const sheetUrl = resolveNb3BaseSheetUrl(palette.presentation, palette.hairStyle);
+  if (sheetLoadedCache.has(sheetUrl)) return null;
+  const baseUrl = palette.presentation === 'female' ? NB3_FEMALE_SHEET_URL : NB3_MALE_SHEET_URL;
+  if (sheetUrl === baseUrl) return null;
+  const baseSheet = sheetLoadedCache.get(baseUrl);
+  if (!baseSheet) return null;
+  const fallbackKey = `${baseUrl}|${nb3OutfitCacheKey(outfit, palette.presentation)}`;
+  const hit = fallbackPreviewCache.get(fallbackKey);
+  if (hit) {
+    setLru(fallbackPreviewCache, fallbackKey, hit, DEFAULT_CACHE_LIMIT);
+    return hit;
+  }
+  const dataUrl = renderCellDataUrl(baseSheet, palette);
+  if (!dataUrl) return null;
+  setLru(fallbackPreviewCache, fallbackKey, dataUrl, DEFAULT_CACHE_LIMIT);
+  return dataUrl;
 }
 
 /** Renders (or returns cached) 96×144 cell `(0,0)` PNG data URL for `Nb3CharacterPreview`. */
@@ -1159,20 +1255,38 @@ export async function getNb3PreviewDataUrl(
   const key = nb3OutfitCacheKey(outfit, palette.presentation);
   const cached = previewUrlCache.get(key);
   if (cached) {
-    setLru(previewUrlCache, key, cached, DEFAULT_CACHE_LIMIT);
+    setLru(previewUrlCache, key, cached, PREVIEW_CACHE_LIMIT);
     return cached;
   }
 
-  const baseSheet = await loadBaseSheet(palette.presentation, loader);
-  if (!baseSheet) return null;
-  const dataUrl = renderCellDataUrl(baseSheet, palette);
+  const epoch = cacheEpoch;
+  const sheetUrl = resolveNb3BaseSheetUrl(palette.presentation, palette.hairStyle);
+  const baseUrl = palette.presentation === 'female' ? NB3_FEMALE_SHEET_URL : NB3_MALE_SHEET_URL;
+
+  let usedFallback = false;
+  let sheet = await loadSheetByUrl(sheetUrl, loader);
+  if (!sheet && sheetUrl !== baseUrl) {
+    usedFallback = true;
+    sheet = await loadSheetByUrl(baseUrl, loader);
+  }
+  if (!sheet) return null;
+
+  const dataUrl = renderCellDataUrl(sheet, palette);
   if (!dataUrl) return null;
-  setLru(previewUrlCache, key, dataUrl, DEFAULT_CACHE_LIMIT);
+
+  // Never cache a fallback base-sheet render under the hairstyle outfit key so
+  // the preview always upgrades once the real hairstyle sheet can be loaded.
+  if (epoch === cacheEpoch && !usedFallback) {
+    setLru(previewUrlCache, key, dataUrl, PREVIEW_CACHE_LIMIT);
+  }
   return dataUrl;
 }
 
-/** Clears the preview data-URL cache (used by tests). */
+/** Clears the preview data-URL and decoded sheet caches (used by tests). */
 export function clearNb3PreviewCache(): void {
+  cacheEpoch += 1;
   previewUrlCache.clear();
-  baseImageCache.clear();
+  fallbackPreviewCache.clear();
+  sheetPromiseCache.clear();
+  sheetLoadedCache.clear();
 }

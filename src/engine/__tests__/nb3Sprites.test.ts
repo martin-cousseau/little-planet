@@ -35,8 +35,11 @@ describe('NB3 4x3 character sprite selection & mapping', () => {
     expect(nb3SheetUrl({ ...baseMaleOutfit, presentation: 'female' })).toBe(NB3_FEMALE_SHEET_URL);
 
     expect(resolveNb3Presentation({ ...baseMaleOutfit, pants: 'pleated-skirt' })).toBe('female');
-    expect(resolveNb3Presentation({ ...baseMaleOutfit, hair: 'wavy-long' })).toBe('female');
+    // Wavy-long hair alone never switches a male or unset avatar to female.
+    expect(resolveNb3Presentation({ ...baseMaleOutfit, hair: 'wavy-long' })).toBe('male');
+    expect(resolveNb3Presentation({ ...baseMaleOutfit, presentation: 'female', hair: 'wavy-long' })).toBe('female');
     // Explicit male presentation takes precedence over outfit slot heuristics.
+    expect(resolveNb3Presentation({ ...baseMaleOutfit, presentation: 'male', pants: 'pleated-skirt' })).toBe('male');
     expect(resolveNb3Presentation({ ...baseMaleOutfit, presentation: 'male', hair: 'wavy-long' })).toBe('male');
   });
 

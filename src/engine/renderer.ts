@@ -12,13 +12,13 @@ import {
   projectAABBToScreenBounds, screenToWorld, TILE_HEIGHT, TILE_WIDTH, worldToScreen,
   type CameraState, type ScreenPoint, type WorldPoint,
 } from './isoMath';
-import { Nb3OutfitSheetCache } from './nb3OutfitRecolor';
+import { Nb3OutfitSheetCache, resolveNb3BaseSheetUrl } from './nb3OutfitRecolor';
 import {
   AVATAR_SCALE, CELL_SIZE, createCanvas, drawProceduralPet,
   drawProceduralStudio64, isValidNb3Sheet, loadImage, NB3_CELL_HEIGHT,
   NB3_CELL_WIDTH, NB3_FEMALE_SHEET_URL, NB3_FOOT_X, NB3_FOOT_Y,
   NB3_MALE_SHEET_URL, NB3_RENDER_SCALE, nb3SheetCell, nb3SheetUrl,
-  PaperDollCache, sheetCell, SPRITE_FOOT, SPRITE_HEIGHT, SPRITE_WIDTH,
+  PaperDollCache, resolveNb3Presentation, sheetCell, SPRITE_FOOT, SPRITE_HEIGHT, SPRITE_WIDTH,
   type ImageLoader, type PixelContext, type SpriteImage,
 } from './paperDoll';
 import { advanceWalkCycle, sampleLivingMotion, type WalkCycle } from './pathfinding';
@@ -652,9 +652,20 @@ export class IsoRenderer {
   }
 
   private playerNb3Sheet(player: PlayerEntity): SpriteImage | null {
-    const sheet = this.image(nb3SheetUrl(player.outfit));
-    if (!isValidNb3Sheet(sheet)) return null;
-    return this.nb3Cache.getSheet(sheet, player.outfit);
+    const presentation = resolveNb3Presentation(player.outfit);
+    const preferredUrl = resolveNb3BaseSheetUrl(presentation, player.outfit.hair);
+    const preferred = this.image(preferredUrl);
+    if (isValidNb3Sheet(preferred)) {
+      return this.nb3Cache.getSheet(preferred, player.outfit);
+    }
+    const baseUrl = nb3SheetUrl(player.outfit);
+    if (preferredUrl !== baseUrl) {
+      const fallback = this.image(baseUrl);
+      if (isValidNb3Sheet(fallback)) {
+        return this.nb3Cache.getSheet(fallback, player.outfit);
+      }
+    }
+    return null;
   }
 
   private petNb3Sheet(pet: PetEntity): SpriteImage | null {

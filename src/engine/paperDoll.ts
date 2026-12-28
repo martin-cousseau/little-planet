@@ -64,8 +64,7 @@ export function resolveNb3Presentation(
   if (outfit.presentation === 'female') return 'female';
   if (outfit.presentation === 'male') return 'male';
   const lower = outfit.pants ?? outfit.bottom;
-  const hair = outfit.hair ?? outfit.hairStyle;
-  if (lower === 'pleated-skirt' || hair === 'wavy-long') return 'female';
+  if (lower === 'pleated-skirt') return 'female';
   return 'male';
 }
 
