@@ -1,7 +1,10 @@
 'use client';
 
-import { PencilIcon } from '@/hud/icons';
+import { useEffect } from 'react';
+import { CloseIcon, PencilIcon } from '@/hud/icons';
 import { useWorldStore } from '@/store/worldStore';
+import { DAILY_CHECKIN_COIN_REWARD, usePlanetRewardsStore } from '../rewards/checkinRewards';
+import { PlanetBalanceBadge, SunlitCoinIcon } from '../rewards/PlanetBalanceBadge';
 import { TrashIcon } from '../shared/icons';
 import {
   DeleteButton, Empty, Field, Group, ICON_BUTTON, NumberInput, PRIMARY_BUTTON, QUIET, SectionTitle,
@@ -52,14 +55,25 @@ export function CheckInPanel() {
   const checkins = useLifeStore((state) => state.checkins);
   const ownerId = useLifeStore((state) => state.ownerId);
   const partner = useWorldStore((state) => state.partnerNickname);
+  const planetBalance = usePlanetRewardsStore((state) => state.balance);
+  const rewardToast = usePlanetRewardsStore((state) => state.toast);
   const { draft, open, close } = useDraft<CheckinInput>('checkin');
   const { saving, save } = useSave(close);
+
+  useEffect(() => {
+    if (!rewardToast) return;
+    const timer = window.setTimeout(() => {
+      usePlanetRewardsStore.getState().dismissToast();
+    }, 4500);
+    return () => window.clearTimeout(timer);
+  }, [rewardToast]);
 
   const mine = checkins.filter((row) => row.user_id === ownerId);
   const theirs = checkins.filter((row) => row.user_id !== ownerId);
   const on = (day: string) => mine.find((row) => row.checkin_date === day);
 
   const day = today();
+  const checkedInToday = Boolean(on(day));
   const saved = on(draft?.checkin_date ?? day);
   const form: CheckinInput = draft ?? (saved ? inputOf(saved) : {
     checkin_date: day, mood: 'good', energy: 3, sleep_hours: null, note: null, shared_with_partner: true,
@@ -68,6 +82,42 @@ export function CheckInPanel() {
 
   return (
     <>
+      <section
+        aria-label="Shared Planet Balance"
+        className="lp-card mb-4 flex items-center justify-between gap-3 px-4 py-3"
+      >
+        <div className="min-w-0">
+          <p className={`text-[11px] font-semibold uppercase tracking-[0.06em] ${QUIET}`}>
+            Shared Planet Balance
+          </p>
+          <p className={`mt-0.5 text-xs ${QUIET}`}>
+            {checkedInToday
+              ? `Shared with ${partner}`
+              : `+${DAILY_CHECKIN_COIN_REWARD} Sunlit Coins on first check-in today`}
+          </p>
+        </div>
+        <PlanetBalanceBadge balance={planetBalance} />
+      </section>
+
+      {rewardToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="lp-arrive mb-4 flex items-center gap-2.5 rounded-2xl border border-[var(--lp-accent-honey)]/55 bg-[var(--lp-accent-honey)]/18 py-2 pl-3.5 pr-1.5 text-[13px] font-medium text-[var(--lp-cream)]"
+        >
+          <SunlitCoinIcon size={18} />
+          <span className="min-w-0 flex-1">{rewardToast.message}</span>
+          <button
+            type="button"
+            onClick={() => usePlanetRewardsStore.getState().dismissToast()}
+            aria-label="Dismiss reward notice"
+            className={ICON_BUTTON}
+          >
+            <CloseIcon size={14} />
+          </button>
+        </div>
+      )}
+
       <form
         className="space-y-5"
         onSubmit={(event) => {

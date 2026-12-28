@@ -1,5 +1,7 @@
 'use client';
 
+import { DAILY_CHECKIN_COIN_REWARD, usePlanetRewardsStore } from '../rewards/checkinRewards';
+import { PlanetBalanceBadge } from '../rewards/PlanetBalanceBadge';
 import { formatDay, plural } from './format';
 import { CoinIcon, GiftArt } from './icons';
 import { BASE_COINS, COINS_PER_PR, COINS_PER_SET, GIFT_MILESTONES } from './rewards';
@@ -7,20 +9,33 @@ import type { GymState } from './types';
 import { CARD, MUTED } from './ui';
 
 export function RewardsView({ gym }: { gym: GymState }) {
+  const planetBalance = usePlanetRewardsStore((state) => state.balance);
+  const planetMode = usePlanetRewardsStore((state) => state.mode);
+  const planetSpaceId = usePlanetRewardsStore((state) => state.spaceId);
+  const displayBalance =
+    !gym.spaceId && planetMode === 'local'
+      ? gym.coinBalance + planetBalance
+      : gym.spaceId && planetMode === 'remote' && planetSpaceId === gym.spaceId
+        ? Math.max(gym.coinBalance, planetBalance)
+        : gym.coinBalance;
   const mine = gym.gifts.filter((gift) => gift.mine);
   const next = GIFT_MILESTONES.find((gift) => !mine.some((item) => item.key === gift.key));
   const left = next ? Math.max(1, next.sessions - gym.totalWorkouts) : 0;
   return (
     <div className="space-y-5">
       <section aria-label="Sunlit Coins" className="px-1">
-        <h2 className="text-2xl font-bold tracking-tight">Sunlit Coins</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-2xl font-bold tracking-tight">Sunlit Coins</h2>
+          <PlanetBalanceBadge balance={displayBalance} compact />
+        </div>
         <p className="mt-2 flex items-center gap-3 font-mono text-5xl font-semibold tabular-nums text-[#F59E0B]">
           <CoinIcon size={38} />
-          {gym.coinBalance.toLocaleString('en-US')}
+          {displayBalance.toLocaleString('en-US')}
         </p>
         <p className={`mt-3 text-[15px] ${MUTED}`}>
-          Each workout earns {BASE_COINS}, plus {COINS_PER_SET} per set and {COINS_PER_PR} per
-          personal record.{gym.spaceId && ' You and your partner share the balance.'}
+          Your first daily check-in earns {DAILY_CHECKIN_COIN_REWARD} Sunlit Coins. Each workout
+          earns {BASE_COINS}, plus {COINS_PER_SET} per set and {COINS_PER_PR} per personal
+          record.{gym.spaceId && ' You and your partner share the balance.'}
         </p>
       </section>
 
