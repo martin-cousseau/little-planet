@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
+import { audioEngine } from '@/lib/audio';
 import { formatVolume, plural } from './format';
 import { prefersReducedMotion, useCountUp } from './hooks';
 import { CoinIcon, GiftArt } from './icons';
@@ -135,6 +136,15 @@ export function CelebrationOverlay({
   const sets = useCountUp(summary.completedSets);
   const volume = useCountUp(summary.totalVolumeKg);
   const { newGift, personalRecords } = summary;
+  // Fanfare, then the coins land, then the gift sparkles (once per overlay).
+  const playedRef = useRef(false);
+  useEffect(() => {
+    if (playedRef.current) return;
+    playedRef.current = true;
+    audioEngine.play('gym.workoutFanfare');
+    audioEngine.play('reward.coinCascade', { coins: summary.coinsAwarded, delay: 0.22 });
+    if (summary.newGift) audioEngine.play('reward.giftSparkle', { delay: 0.62 });
+  }, [summary]);
   return (
     <div
       role="dialog"

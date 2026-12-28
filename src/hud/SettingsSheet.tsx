@@ -3,9 +3,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { FeedbackModal } from '@/features/feedback';
 import { ICON_BUTTON, QUIET, QUIET_BUTTON, SectionTitle } from '@/features/shared/ui';
+import { audioEngine } from '@/lib/audio';
 import type { ConnectionStatus } from '@/lib/realtime/presence';
 import { signOut } from '@/lib/supabase/client';
 import { useWorldStore } from '@/store/worldStore';
+import { AudioSettings } from './AudioSettings';
 import { CloseIcon } from './icons';
 import { PasskeySettings } from './PasskeySettings';
 
@@ -77,6 +79,12 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
     };
   }, [opener]);
 
+  // A soft drawer whisper as the sheet opens and closes.
+  useEffect(() => {
+    audioEngine.play('ui.drawerOpen');
+    return () => void audioEngine.play('ui.drawerClose');
+  }, []);
+
   useEffect(() => {
     if (feedbackOpen) return;
     function onKeyDown(event: KeyboardEvent) {
@@ -135,6 +143,10 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
             <section>
               <SectionTitle>Face ID and passkeys</SectionTitle>
               <PasskeySettings signedIn={signedIn} />
+            </section>
+            <section>
+              <SectionTitle>Sound</SectionTitle>
+              <AudioSettings />
             </section>
             <section>
               <SectionTitle>Feedback &amp; Bug Report</SectionTitle>

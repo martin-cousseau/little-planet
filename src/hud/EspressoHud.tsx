@@ -6,6 +6,7 @@ import type {
   OutfitConfig,
   PlayerActivity,
 } from '@/lib/realtime/interpolation';
+import { audioEngine } from '@/lib/audio';
 import { CHAT_MAX_LENGTH } from '@/lib/realtime/presence';
 import {
   EMOTE_META,
@@ -191,6 +192,7 @@ export function EspressoHud({
       text: bounded,
     });
     onSendChat?.(bounded);
+    audioEngine.play('ui.chatSend');
     setChatDraft('');
     setActiveSheet('none');
   };

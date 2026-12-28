@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { playChime } from './chime';
+import { playChime, playRestTick } from './chime';
 import type { RestTimerState } from './types';
 import { keepScreenAwake } from './wakeLock';
 
@@ -33,16 +33,32 @@ export function useNow(intervalMs: number): number {
 
 /** How late a chime still makes sense, after the phone was locked for example. */
 const CHIME_GRACE_MS = 2000;
+/** A countdown tick that is later than this (the page slept) is skipped, never replayed. */
+const TICK_GRACE_MS = 350;
+const COUNTDOWN_SECONDS = [3, 2, 1];
 
 export function useRestChime(timer: RestTimerState | null): void {
   const endTimeMs = timer?.endTimeMs ?? null;
   useEffect(() => {
     if (endTimeMs === null) return;
+    const now = Date.now();
+    const ticks = COUNTDOWN_SECONDS.flatMap((secondsLeft) => {
+      const at = endTimeMs - secondsLeft * 1000;
+      if (at < now) return [];
+      // Foreground only: a tick that fires late after a background wake stays silent.
+      const tick = () => {
+        if (document.visibilityState === 'visible' && Date.now() - at < TICK_GRACE_MS) playRestTick(secondsLeft);
+      };
+      return [window.setTimeout(tick, at - now)];
+    });
     const ring = () => {
       if (Date.now() - endTimeMs < CHIME_GRACE_MS) playChime();
     };
-    const timeout = window.setTimeout(ring, Math.max(0, endTimeMs - Date.now()));
-    return () => window.clearTimeout(timeout);
+    const timeout = window.setTimeout(ring, Math.max(0, endTimeMs - now));
+    return () => {
+      window.clearTimeout(timeout);
+      ticks.forEach((id) => window.clearTimeout(id));
+    };
   }, [endTimeMs]);
 }
 

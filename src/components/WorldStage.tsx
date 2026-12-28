@@ -28,6 +28,7 @@ import { Phase23Layer } from '@/features/Phase23Layer';
 import { EspressoHud } from '@/hud/EspressoHud';
 import { SpeechBubbleOverlay } from '@/hud/SpeechBubbleOverlay';
 import { createCoupleSync } from '@/lib/coupleSync';
+import { audioEngine } from '@/lib/audio';
 import { toEngineOutfit } from '@/lib/outfitAdapter';
 import { toEngineAction, toEngineFacing, toRealtimeDirection } from '@/lib/poseAdapter';
 import type { EmoteId, PlayerAction } from '@/lib/realtime/interpolation';
@@ -117,6 +118,9 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
     return () => clearTimeout(timer);
   }, [notice]);
 
+  // Audio starts on the first tap or key press (iOS needs a gesture to unlock it).
+  useEffect(() => audioEngine.installUnlockListeners(), []);
+
   // A key held down while a text field takes focus would keep the avatar walking.
   useEffect(() => {
     function onFocusIn(event: FocusEvent) {
@@ -151,7 +155,10 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       baseGrid: world.grid,
       onRemovePet: (id) => usePetStore.getState().removePet(id),
       onSyncVitals: (id, vitals) => usePetStore.getState().setVitals(id, vitals),
-      onDeathStagesChange: (stages) => deathOverlayRef.current?.setDeathStages(stages),
+      onDeathStagesChange: (stages) => {
+        deathOverlayRef.current?.setDeathStages(stages);
+        audioEngine.reaper.sync(stages);
+      },
       initialCallId: initialPetStore.call?.id,
       initialReaperId: initialPetStore.reaperTrigger?.id,
     });
@@ -314,6 +321,7 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       rendererRef.current = null;
       petSim.destroy();
       petSimRef.current = null;
+      audioEngine.reaper.stopAll();
       localRef.current = null;
       playersRef.current = [];
       partnerPosRef.current = null;
@@ -380,6 +388,7 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
         // Then the characters: a tap on an avatar opens its profile instead of walking.
         const hitPlayer = pickPlayerAtScreenPoint({ x, y }, playersRef.current, renderer.camera);
         if (hitPlayer) {
+          audioEngine.play('ui.inspectorTap');
           openInspector(hitPlayer);
           return;
         }
