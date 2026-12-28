@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CloseIcon } from '@/hud/icons';
 import { useVisualViewportInset } from '@/hud/useVisualViewportInset';
-import { ICON_BUTTON, PRIMARY_BUTTON, QUIET, QUIET_BUTTON } from '@/features/shared/ui';
+import { ICON_BUTTON, PRIMARY_BUTTON, QUIET_BUTTON } from '@/features/shared/ui';
 import { useWorldStore } from '@/store/worldStore';
 import {
   containsOnlyValidEmojis,
@@ -23,7 +23,7 @@ export interface EphemeralMoodPickerProps {
  * - 12 curated cozy presets (4x3 grid, >= 44x44 touch targets)
  * - Validated single-emoji custom input (16px font to prevent iOS Safari zoom,
  *   smart replace-on-pick when tapping another emoji, iOS emoji-keyboard blur guard)
- * - Active kiss-streak countdown banner & Clear button
+ * - Clear button
  * - Responsive frosted popover on desktop, keyboard-lifted bottom sheet on mobile
  */
 export function EphemeralMoodPicker({ onClose }: EphemeralMoodPickerProps) {
@@ -45,9 +45,6 @@ export function EphemeralMoodPicker({ onClose }: EphemeralMoodPickerProps) {
   const keyboardInset = useVisualViewportInset();
 
   const activeEmoji = ownMood?.emoji ?? null;
-  // Daily kiss count: accumulates all day and resets at local midnight.
-  const activeStreak =
-    ownMood?.source === 'kiss_streak' && ownMood.kissStreak > 0 ? ownMood : null;
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -159,12 +156,7 @@ export function EphemeralMoodPicker({ onClose }: EphemeralMoodPickerProps) {
           >
             {activeEmoji ?? '✨'}
           </span>
-          <div className="min-w-0 flex-1">
-            <h2 className="text-[15px] font-semibold tracking-[-0.01em]">Right now</h2>
-            <p className={`truncate text-[11px] ${QUIET}`}>
-              {activeEmoji ? 'Floating above your avatar today' : 'Pick any emoji for today'}
-            </p>
-          </div>
+          <h2 className="min-w-0 flex-1 text-[15px] font-semibold tracking-[-0.01em]">Right now</h2>
           <button
             type="button"
             onClick={onClose}
@@ -182,31 +174,6 @@ export function EphemeralMoodPicker({ onClose }: EphemeralMoodPickerProps) {
               keyboardInset > 0 ? '14px' : 'calc(var(--safe-bottom) + 16px)',
           }}
         >
-          {activeStreak && (
-            <p
-              data-testid="mood-picker-streak-banner"
-              className="rounded-2xl border border-[#f5a7b3]/40 bg-[#f06a7e]/15 px-3 py-2 text-[12px] leading-snug text-[#ffd7df]"
-            >
-              Kisses today {activeStreak.kissStreak}× · resets at midnight — a picked mood stays
-              until the next kiss
-            </p>
-          )}
-
-          {!activeStreak && ownMood?.source === 'kiss_locked' && activeEmoji && (
-            <p
-              data-testid="mood-picker-locked-banner"
-              className={`rounded-2xl bg-[var(--lp-glass-wash)] px-3 py-2 text-[12px] leading-snug ${QUIET}`}
-            >
-              From today&apos;s kisses · pick a mood or kiss again to change
-            </p>
-          )}
-
-          {!activeStreak && ownMood?.source === 'pet_lift' && activeEmoji && (
-            <p className={`rounded-2xl bg-[var(--lp-glass-wash)] px-3 py-2 text-[12px] leading-snug ${QUIET}`}>
-              Lifted after petting 3× today
-            </p>
-          )}
-
           <div
             role="group"
             aria-label="Mood presets"
@@ -285,8 +252,7 @@ export function EphemeralMoodPicker({ onClose }: EphemeralMoodPickerProps) {
             )}
           </form>
 
-          <div className="flex items-center justify-between gap-2 pt-0.5">
-            <span className={`text-[11px] ${QUIET}`}>Resets automatically at midnight</span>
+          <div className="flex items-center justify-end pt-0.5">
             <button
               type="button"
               disabled={saving || activeEmoji === null}

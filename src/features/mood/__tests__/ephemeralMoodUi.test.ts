@@ -97,15 +97,65 @@ describe('EphemeralMoodPicker, CharacterInspectorCard & EspressoHud integration'
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('shows daily kiss-count banner inside the picker', async () => {
+  it('opens the mood picker without helper, tip, or midnight explainer copy', async () => {
     await useMoodStore.getState().recordKiss('partner', 'kiss-ui-1');
     const onClose = vi.fn();
     view = await mount(createElement(EphemeralMoodPicker, { onClose }));
 
-    const banner = document.querySelector('[data-testid="mood-picker-streak-banner"]');
-    expect(banner).not.toBeNull();
-    expect(banner?.textContent).toContain('Kisses today 1×');
-    expect(banner?.textContent).toContain('resets at midnight');
+    const picker = document.querySelector('[data-testid="ephemeral-mood-picker"]');
+    expect(picker).not.toBeNull();
+    expect(picker?.textContent).toContain('Right now');
+    expect(picker?.querySelector('[aria-label="Mood presets"]')).not.toBeNull();
+    expect(byLabel('Custom mood emoji')).not.toBeNull();
+    expect(button('Set')).not.toBeNull();
+    expect(button('Clear')).not.toBeNull();
+
+    expect(document.querySelector('[data-testid="mood-picker-streak-banner"]')).toBeNull();
+    expect(document.querySelector('[data-testid="mood-picker-locked-banner"]')).toBeNull();
+    const text = picker?.textContent ?? '';
+    expect(text.toLowerCase()).not.toContain('midnight');
+    expect(text).not.toContain('Floating above your avatar today');
+    expect(text).not.toContain('Pick any emoji for today');
+    expect(text).not.toContain('Kisses today');
+    expect(text).not.toContain('a picked mood stays');
+    expect(text).not.toContain("From today's kisses");
+    expect(text).not.toContain('Lifted after petting');
+    expect(text).not.toContain('Resets automatically');
+  });
+
+  it('keeps the picker free of kiss-locked and pet-lift explainer tips', async () => {
+    const onClose = vi.fn();
+    await useMoodStore.getState().setOwnMood('🥰');
+    useMoodStore.setState((state) => {
+      const current = state.moodsByUser['local-player'];
+      if (!current) return state;
+      return {
+        moodsByUser: {
+          ...state.moodsByUser,
+          'local-player': { ...current, source: 'kiss_locked', emoji: '🥰' },
+        },
+      };
+    });
+    view = await mount(createElement(EphemeralMoodPicker, { onClose }));
+    let picker = document.querySelector('[data-testid="ephemeral-mood-picker"]');
+    expect(picker?.textContent).not.toContain("From today's kisses");
+    expect(picker?.textContent?.toLowerCase()).not.toContain('midnight');
+    await view.unmount();
+
+    useMoodStore.setState((state) => {
+      const current = state.moodsByUser['local-player'];
+      if (!current) return state;
+      return {
+        moodsByUser: {
+          ...state.moodsByUser,
+          'local-player': { ...current, source: 'pet_lift', emoji: '🐾' },
+        },
+      };
+    });
+    view = await mount(createElement(EphemeralMoodPicker, { onClose }));
+    picker = document.querySelector('[data-testid="ephemeral-mood-picker"]');
+    expect(picker?.textContent).not.toContain('Lifted after petting');
+    expect(picker?.textContent?.toLowerCase()).not.toContain('midnight');
   });
 
   it('renders Quick Mood button in EspressoHud, reflects active emoji + streak dot, opens picker, and hides when chat opens', async () => {
