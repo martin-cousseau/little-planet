@@ -70,8 +70,11 @@ describe('EspressoHud last connected display', () => {
       const compactEl = document.querySelector<HTMLElement>(
         '[data-testid="hud-partner-last-connected-compact"]',
       );
-      expect(compactEl?.textContent).toBe('3h34 ago');
+      expect(compactEl?.textContent).toBe('Seen 3h34 ago');
       expect(compactEl?.getAttribute('aria-hidden')).toBe('true');
+      expect(compactEl?.className).toContain('text-[11px]');
+      expect(compactEl?.className).toContain('leading-[1.2]');
+      expect(compactEl?.className).not.toContain('/75');
 
       const partnerBtn = byLabel('Star: Offline, last connected 3h34 ago');
       expect(partnerBtn).not.toBeNull();
@@ -81,14 +84,14 @@ describe('EspressoHud last connected display', () => {
         vi.advanceTimersByTime(MIN);
       });
       expect(lastConnectedEl?.textContent).toBe('3h35 ago');
-      expect(compactEl?.textContent).toBe('3h35 ago');
+      expect(compactEl?.textContent).toBe('Seen 3h35 ago');
       expect(byLabel('Star: Offline, last connected 3h35 ago')).not.toBeNull();
     } finally {
       await view.unmount();
     }
   });
 
-  it('uses "1 day and a half ago" in the wide cue and "1½ days ago" in the compact narrow sub-cue', async () => {
+  it('uses "1 day and a half ago" in the wide cue and "Seen 1½ days ago" in the compact narrow sub-cue', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(BASE_NOW);
 
@@ -104,14 +107,14 @@ describe('EspressoHud last connected display', () => {
       ).toBe('1 day and a half ago');
       expect(
         document.querySelector('[data-testid="hud-partner-last-connected-compact"]')?.textContent,
-      ).toBe('1½ days ago');
+      ).toBe('Seen 1½ days ago');
       expect(byLabel('Star: Offline, last connected 1 day and a half ago')).not.toBeNull();
     } finally {
       await view.unmount();
     }
   });
 
-  it('hides last connected when online, connecting, in Local demo, or when timestamp is missing/zero', async () => {
+  it('hides last connected timestamp while still rendering labelled compact status when online, connecting, in Local demo, or when timestamp is missing/zero', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(BASE_NOW);
 
@@ -125,6 +128,12 @@ describe('EspressoHud last connected display', () => {
       expect(
         document.querySelector('[data-testid="hud-partner-last-connected-compact"]'),
       ).toBeNull();
+      const compactStatus = () =>
+        document.querySelector<HTMLElement>('[data-testid="hud-partner-status-compact"]');
+      expect(compactStatus()?.textContent).toBe('Local demo');
+      expect(compactStatus()?.getAttribute('aria-hidden')).toBe('true');
+      expect(compactStatus()?.className).toContain('text-[11px]');
+      expect(compactStatus()?.className).not.toContain('/75');
       expect(byLabel('Partner: Local demo')).not.toBeNull();
 
       // 2. Signed in + Connecting.
@@ -133,6 +142,10 @@ describe('EspressoHud last connected display', () => {
         useWorldStore.getState().setConnectionStatus('connecting');
       });
       expect(document.querySelector('[data-testid="hud-partner-last-connected"]')).toBeNull();
+      expect(
+        document.querySelector('[data-testid="hud-partner-last-connected-compact"]'),
+      ).toBeNull();
+      expect(compactStatus()?.textContent).toBe('Connecting');
       expect(byLabel('Star: Connecting')).not.toBeNull();
 
       // 3. Signed in + Online.
@@ -141,6 +154,10 @@ describe('EspressoHud last connected display', () => {
         useWorldStore.getState().setPartnerPresence({ online: true, activity: 'studying' });
       });
       expect(document.querySelector('[data-testid="hud-partner-last-connected"]')).toBeNull();
+      expect(
+        document.querySelector('[data-testid="hud-partner-last-connected-compact"]'),
+      ).toBeNull();
+      expect(compactStatus()?.textContent).toBe('Studying');
       expect(byLabel('Star is online (Studying). Walk over.')).not.toBeNull();
 
       // 4. Signed in + Offline with null timestamp.
@@ -149,6 +166,10 @@ describe('EspressoHud last connected display', () => {
         useWorldStore.getState().setConnectionStatus('connected');
       });
       expect(document.querySelector('[data-testid="hud-partner-last-connected"]')).toBeNull();
+      expect(
+        document.querySelector('[data-testid="hud-partner-last-connected-compact"]'),
+      ).toBeNull();
+      expect(compactStatus()?.textContent).toBe('Offline');
       expect(byLabel('Star: Offline')).not.toBeNull();
 
       // 5. Epoch 0 never renders "56 years ago".
@@ -158,17 +179,22 @@ describe('EspressoHud last connected display', () => {
         }));
       });
       expect(document.querySelector('[data-testid="hud-partner-last-connected"]')).toBeNull();
+      expect(
+        document.querySelector('[data-testid="hud-partner-last-connected-compact"]'),
+      ).toBeNull();
+      expect(compactStatus()?.textContent).toBe('Offline');
       expect(document.body.textContent).not.toContain('56 years ago');
     } finally {
       await view.unmount();
     }
   });
 
-  it('keeps responsive container rules for wide cue and narrow sub-cue in globals.css', () => {
+  it('keeps responsive container rules for wide cue, narrow sub-cue, and compact nickname leading in globals.css', () => {
     const css = readFileSync(path.resolve(process.cwd(), 'app/globals.css'), 'utf8');
     expect(css).toContain('.lp-hud-partner-subcue {\n    display: block;\n  }');
+    expect(css).toContain('.lp-hud-nickname {\n    line-height: 1.15;\n  }');
     expect(css).toMatch(
-      /@container identity \(min-width: 520px\)\s*\{[\s\S]*\.lp-hud-partner-cue\s*\{\s*display:\s*block;\s*\}[\s\S]*\.lp-hud-partner-subcue\s*\{\s*display:\s*none;\s*\}/,
+      /@container identity \(min-width: 520px\)\s*\{[\s\S]*\.lp-hud-partner-cue\s*\{\s*display:\s*block;\s*\}[\s\S]*\.lp-hud-partner-subcue\s*\{\s*display:\s*none;\s*\}[\s\S]*\.lp-hud-nickname\s*\{\s*line-height:\s*inherit;\s*\}/,
     );
   });
 });
@@ -201,8 +227,13 @@ describe('CharacterInspectorCard last connected display', () => {
     try {
       const dialog = document.querySelector('[role="dialog"]');
       expect(dialog?.textContent).toContain('Offline');
-      const lastConnected = dialog?.querySelector('[data-testid="inspector-last-connected"]');
+      const lastConnected = dialog?.querySelector<HTMLElement>(
+        '[data-testid="inspector-last-connected"]',
+      );
       expect(lastConnected?.textContent).toBe('3h34 ago');
+      expect(lastConnected?.className).toContain('text-[11px]');
+      expect(lastConnected?.className).not.toContain('text-[10px]');
+      expect(lastConnected?.className).not.toContain('/75');
       expect(byLabel('Offline, last connected 3h34 ago')).not.toBeNull();
 
       await act(async () => {

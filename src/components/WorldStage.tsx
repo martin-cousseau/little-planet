@@ -947,6 +947,14 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
     );
   }, [controller, world]);
 
+  const handleInspectPartner = useCallback(() => {
+    setPartnerMenu(null);
+    if (useWorldStore.getState().activeSheet !== 'none') {
+      useWorldStore.getState().setActiveSheet('none');
+    }
+    openInspector('partner');
+  }, [openInspector]);
+
   const handleEmote = useCallback(
     (emote: EmoteId) => {
       if (localRef.current) {
@@ -1007,6 +1015,7 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
         onOutfitChange={sync.outfitChanged}
         onRenamePartner={sync.partnerRenamed}
         onFocusPartner={handleFocusPartner}
+        onInspectPartner={handleInspectPartner}
       />
       {(notice || !signedIn) && (
         <p

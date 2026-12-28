@@ -236,6 +236,10 @@ body {
     display: block;
   }
 
+  .lp-hud-nickname {
+    line-height: 1.15;
+  }
+
   @container hud (min-width: 344px) {
     .lp-hud-row {
       --lp-coin-icon-size: 30px;
@@ -287,6 +291,10 @@ body {
 
     .lp-hud-partner-subcue {
       display: none;
+    }
+
+    .lp-hud-nickname {
+      line-height: inherit;
     }
   }
 

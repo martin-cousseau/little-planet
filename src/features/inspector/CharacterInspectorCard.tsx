@@ -76,7 +76,7 @@ function Header({ identity, onClose }: { identity: InspectorIdentity; onClose: (
         />
       </div>
       <div className="min-w-0 flex-1">
-        <h2 className="truncate text-[17px] font-semibold tracking-[-0.015em]">
+        <h2 className="break-words text-[17px] font-semibold leading-snug tracking-[-0.015em]">
           {identity.displayName}
         </h2>
         <div className="mt-1 flex items-center gap-2 text-[11px] font-semibold">
@@ -111,7 +111,7 @@ function Header({ identity, onClose }: { identity: InspectorIdentity; onClose: (
               {lastConnected && (
                 <span
                   data-testid="inspector-last-connected"
-                  className="lp-tabular pl-2.5 text-[10px] font-normal text-[var(--lp-glass-muted)]/75"
+                  className="lp-tabular pl-2.5 text-[11px] font-normal leading-[1.2] text-[var(--lp-glass-muted)]"
                 >
                   {lastConnected}
                 </span>

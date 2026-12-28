@@ -56,6 +56,7 @@ export interface EspressoHudProps {
   onRenamePartner?: () => void;
   onSelectHub?: (hubId: string) => void;
   onFocusPartner?: () => void;
+  onInspectPartner?: () => void;
 }
 
 const ACTIVITY_LABELS: Record<PlayerActivity, string> = {
@@ -139,6 +140,7 @@ export function EspressoHud({
   onRenamePartner,
   onSelectHub,
   onFocusPartner,
+  onInspectPartner,
 }: EspressoHudProps) {
   const connectionStatus = useWorldStore((state) => state.connectionStatus);
   const currentHubId = useWorldStore((state) => state.currentHubId);
@@ -371,6 +373,25 @@ export function EspressoHud({
   const compactLastConnected = hasPartnerLastSeen
     ? formatLastConnectedCompact(partnerLastSeenAt, now)
     : null;
+  const compactPartnerStatus = compactLastConnected
+    ? `Seen ${compactLastConnected}`
+    : partnerCue;
+  const canInspectOffline = !partnerOnline && Boolean(onInspectPartner);
+  const offlineAriaBase = lastConnected
+    ? `${partnerNickname}: ${partnerCue}, last connected ${lastConnected}`
+    : `${partnerNickname}: ${partnerCue}`;
+  const partnerAriaLabel = partnerOnline
+    ? `${partnerNickname} is online (${partnerCue}). Walk over.`
+    : canInspectOffline
+      ? `${offlineAriaBase}. View profile.`
+      : offlineAriaBase;
+  const partnerTitle = partnerOnline
+    ? partnerNickname
+    : lastConnected
+      ? `${partnerNickname} · ${partnerCue} (last connected ${lastConnected})${canInspectOffline ? ' — View profile' : ''}`
+      : canInspectOffline
+        ? `${partnerNickname} · ${partnerCue} — View profile`
+        : partnerNickname;
   const presence = partnerOnline
     ? 'here'
     : connecting
@@ -433,41 +454,30 @@ export function EspressoHud({
                     type="button"
                     onClick={() => {
                       if (partnerOnline) onFocusPartner?.();
+                      else onInspectPartner?.();
                     }}
-                    title={
-                      lastConnected
-                        ? `${partnerNickname} · ${partnerCue} (last connected ${lastConnected})`
-                        : partnerNickname
-                    }
-                    aria-label={
-                      partnerOnline
-                        ? `${partnerNickname} is online (${partnerCue}). Walk over.`
-                        : lastConnected
-                          ? `${partnerNickname}: ${partnerCue}, last connected ${lastConnected}`
-                          : `${partnerNickname}: ${partnerCue}`
-                    }
+                    title={partnerTitle}
+                    aria-label={partnerAriaLabel}
                     className={`relative flex h-full min-w-0 flex-auto items-center gap-1.5 rounded-full px-2 text-left font-medium after:absolute after:-inset-y-2 after:inset-x-0 ${
-                      partnerOnline ? '' : 'cursor-default'
+                      partnerOnline || canInspectOffline ? '' : 'cursor-default'
                     }`}
                   >
                     <PresenceDot state={presence} />
                     <span className="flex min-w-0 flex-initial flex-col justify-center">
-                      <span
-                        className={`lp-hud-nickname min-w-0 max-w-[24rem] flex-initial truncate ${
-                          compactLastConnected ? 'leading-[1.1]' : ''
-                        }`}
-                      >
+                      <span className="lp-hud-nickname min-w-0 max-w-[24rem] flex-initial truncate">
                         {partnerNickname}
                       </span>
-                      {compactLastConnected && (
-                        <span
-                          aria-hidden="true"
-                          data-testid="hud-partner-last-connected-compact"
-                          className="lp-hud-partner-subcue lp-tabular min-w-0 truncate text-[10px] font-normal leading-[1.05] text-[var(--lp-glass-muted)]/75"
-                        >
-                          {compactLastConnected}
-                        </span>
-                      )}
+                      <span
+                        aria-hidden="true"
+                        data-testid={
+                          compactLastConnected
+                            ? 'hud-partner-last-connected-compact'
+                            : 'hud-partner-status-compact'
+                        }
+                        className="lp-hud-partner-subcue lp-tabular min-w-0 truncate text-[11px] font-normal leading-[1.2] text-[var(--lp-glass-muted)]"
+                      >
+                        {compactPartnerStatus}
+                      </span>
                     </span>
                     <span className="lp-hud-partner-cue shrink-0 text-left font-normal text-[var(--lp-glass-muted)]">
                       {lastConnected ? (

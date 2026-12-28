@@ -111,29 +111,47 @@ describe('responsive top-bar partner nickname and HUD layout (LIT-99)', () => {
     }
   });
 
-  it('preserves online tap-to-walk, offline no-op, and Wardrobe-only partner renaming', async () => {
+  it('opens partner inspector on offline tap, preserves online tap-to-walk, and keeps Wardrobe-only partner renaming', async () => {
     const onFocusPartner = vi.fn();
+    const onInspectPartner = vi.fn();
     const onRenamePartner = vi.fn();
     const view = await mount(
-      createElement(EspressoHud, { onFocusPartner, onRenamePartner }),
+      createElement(EspressoHud, { onFocusPartner, onInspectPartner, onRenamePartner }),
     );
     try {
-      // Offline partner tap does not call onFocusPartner.
-      const offlineBtn = byLabel('Partner: Local demo');
-      expect(offlineBtn).not.toBeNull();
-      await click(offlineBtn);
+      // Offline / Local demo partner tap opens the partner inspector instead of no-oping.
+      const localDemoBtn = byLabel('Partner: Local demo. View profile.');
+      expect(localDemoBtn).not.toBeNull();
+      expect(localDemoBtn!.classList.contains('cursor-default')).toBe(false);
+      expect(localDemoBtn!.getAttribute('title')).toBe('Partner · Local demo — View profile');
+      await click(localDemoBtn);
+      expect(onInspectPartner).toHaveBeenCalledTimes(1);
       expect(onFocusPartner).not.toHaveBeenCalled();
 
-      // Online partner tap invokes onFocusPartner.
+      // Connecting partner tap also opens the partner inspector.
+      await act(async () => {
+        useWorldStore.getState().setConnectionStatus('connecting');
+      });
+      const connectingBtn = byLabel('Partner: Connecting. View profile.');
+      expect(connectingBtn).not.toBeNull();
+      expect(connectingBtn!.classList.contains('cursor-default')).toBe(false);
+      await click(connectingBtn);
+      expect(onInspectPartner).toHaveBeenCalledTimes(2);
+      expect(onFocusPartner).not.toHaveBeenCalled();
+
+      // Online partner tap invokes onFocusPartner (walk over) and not onInspectPartner.
       await act(async () => {
         useWorldStore.setState((state) => ({
+          connectionStatus: 'connected',
           partner: { ...state.partner, online: true, activity: 'studying' },
         }));
       });
       const onlineBtn = byLabel('Partner is online (Studying). Walk over.');
       expect(onlineBtn).not.toBeNull();
+      expect(onlineBtn!.classList.contains('cursor-default')).toBe(false);
       await click(onlineBtn);
       expect(onFocusPartner).toHaveBeenCalledTimes(1);
+      expect(onInspectPartner).toHaveBeenCalledTimes(2);
 
       // Wardrobe rename updates the top-bar nickname cleanly.
       await click(byLabel('Open wardrobe'));
@@ -251,6 +269,11 @@ describe('responsive top-bar partner nickname and HUD layout (LIT-99)', () => {
     expect(css).toContain('@container identity (min-width: 210px)');
     expect(css).toContain('@container identity (min-width: 400px)');
     expect(css).toContain('@container identity (min-width: 520px)');
+    expect(css).toContain('.lp-hud-partner-subcue {\n    display: block;\n  }');
+    expect(css).toContain('.lp-hud-nickname {\n    line-height: 1.15;\n  }');
+    expect(css).toMatch(
+      /@container identity \(min-width: 520px\)\s*\{[\s\S]*\.lp-hud-partner-cue\s*\{\s*display:\s*block;\s*\}[\s\S]*\.lp-hud-partner-subcue\s*\{\s*display:\s*none;\s*\}[\s\S]*\.lp-hud-nickname\s*\{\s*line-height:\s*inherit;\s*\}/,
+    );
 
     // Coin pill is borderless and never repaints a glass surface on hover/expanded/celebrating.
     expect(css).not.toMatch(/\.lp-coin-pill:hover\s*\{/);
