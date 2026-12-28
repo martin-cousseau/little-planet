@@ -9,8 +9,9 @@ import { ICON_BUTTON } from '../shared/ui';
 import { deriveCamera, useCameraTransform, type WorldView } from '../shared/worldView';
 import { useBuildStore } from './buildStore';
 import { findCatalogItem, type CatalogItem, type Rotation } from './catalog';
-import { footprintPath, furnitureArt, WORLD_PIXELS } from './furnitureArt';
+import { footprintPath, WORLD_PIXELS } from './furnitureArt';
 import { FurnitureSprite } from './FurnitureSprite';
+import { furnitureSpriteLayout } from './nb3Furniture';
 import { checkPlacement, depthOrder, originForTile, pickPlacementTile, rotatedSize } from './placement';
 
 const TAP_MAX_PX = 10;
@@ -37,7 +38,7 @@ function Standing({
   item, variant, rotation, x, y, elevation, zIndex, ring, ghost, label, onSelect,
 }: StandingProps) {
   const origin = worldToScreen({ x, y, z: elevation }, WORLD_PIXELS);
-  const { bounds } = furnitureArt(item, item.variants[0], rotation);
+  const layout = furnitureSpriteLayout(item, rotation);
   const { width, depth } = rotatedSize(item, rotation);
   return (
     <div
@@ -63,7 +64,7 @@ function Standing({
           />
         </svg>
       )}
-      <div className="absolute" style={{ left: bounds.left, top: bounds.top, opacity: ghost ? 0.85 : 1 }}>
+      <div className="absolute" style={{ left: layout.left, top: layout.top, opacity: ghost ? 0.85 : 1 }}>
         <FurnitureSprite item={item} variant={variant} rotation={rotation} hittable={!!onSelect} />
       </div>
     </div>
