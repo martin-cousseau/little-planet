@@ -1,0 +1,215 @@
+// @vitest-environment happy-dom
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { act, createElement } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { usePlanetRewardsStore } from '@/features/rewards/checkinRewards';
+import { byLabel, click, mount, press } from '@/features/shared/__tests__/dom';
+import { useFeatureUi } from '@/features/shared/featureUi';
+import { EspressoHud } from '@/hud/EspressoHud';
+import { audioEngine } from '@/lib/audio/audioEngine';
+import { useWorldStore } from '@/store/worldStore';
+import { useTasksStore } from '@/stores/useTasksStore';
+import { formatLocalDate, STREAK_PITCH_LADDER } from '../helpers';
+
+async function typeInto(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+  await act(async () => {
+    setter?.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+async function submitForm(input: HTMLInputElement) {
+  const form = input.closest('form');
+  if (!form) throw new Error('Input has no parent form');
+  await act(async () => {
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  });
+}
+
+describe('DailyTasksHudButton + QuickTasksSheet interactive HUD flow', () => {
+  let view: Awaited<ReturnType<typeof mount>> | null = null;
+
+  beforeEach(() => {
+    useWorldStore.getState().resetStore();
+    usePlanetRewardsStore.getState().reset();
+    useFeatureUi.getState().close();
+    useTasksStore.getState().reset();
+  });
+
+  afterEach(async () => {
+    await view?.unmount();
+    view = null;
+    audioEngine.dispose();
+    useTasksStore.getState().reset();
+    useWorldStore.getState().resetStore();
+    useFeatureUi.getState().close();
+    vi.restoreAllMocks();
+  });
+
+  it('toggles QuickTasksSheet with the T shortcut, ignores T inside inputs, and restores focus on Escape', async () => {
+    view = await mount(createElement(EspressoHud));
+
+    const hudBtn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="daily-tasks-hud-button"]',
+    );
+    expect(hudBtn).not.toBeNull();
+    expect(hudBtn!.getAttribute('aria-expanded')).toBe('false');
+    expect(document.querySelector('[data-testid="quick-tasks-sheet"]')).toBeNull();
+
+    // Press 't' on window -> opens sheet and auto-focuses 1-line input.
+    await press('t');
+    expect(useTasksStore.getState().isQuickAddOpen).toBe(true);
+    expect(hudBtn!.getAttribute('aria-expanded')).toBe('true');
+
+    const input = byLabel('Add a task for today') as HTMLInputElement | null;
+    expect(input).not.toBeNull();
+    expect(document.activeElement).toBe(input);
+
+    // Pressing 't' while the input is focused must NOT close the sheet.
+    await act(async () => {
+      input!.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true }));
+    });
+    expect(useTasksStore.getState().isQuickAddOpen).toBe(true);
+
+    // Press Escape -> closes sheet and returns focus to the HUD trigger button.
+    await press('Escape');
+    expect(useTasksStore.getState().isQuickAddOpen).toBe(false);
+    expect(document.querySelector('[data-testid="quick-tasks-sheet"]')).toBeNull();
+    expect(document.activeElement).toBe(hudBtn);
+  });
+
+  it('creates tasks on Enter, keeps focus, plays quickAddPop once, enforces 1 open tray, and locks sharing to Goal', async () => {
+    const playSpy = vi.spyOn(audioEngine, 'play').mockReturnValue(null);
+
+    const sharedGoal = await useTasksStore.getState().createGoal({
+      title: 'Kyoto Adventure',
+      shared_with_partner: true,
+      color_token: 'sage',
+      emoji: '✈️',
+    });
+    expect(sharedGoal).not.toBeNull();
+
+    view = await mount(createElement(EspressoHud));
+    await click(document.querySelector('[data-testid="daily-tasks-hud-button"]'));
+
+    const input = byLabel('Add a task for today') as HTMLInputElement;
+    await typeInto(input, 'Buy fresh coffee beans');
+    await submitForm(input);
+
+    // Created for local today, Solo default, played quickAddPop exactly once, cleared & kept focus.
+    const tasksAfterFirst = Object.values(useTasksStore.getState().tasksById);
+    expect(tasksAfterFirst).toHaveLength(1);
+    expect(tasksAfterFirst[0]).toMatchObject({
+      title: 'Buy fresh coffee beans',
+      scheduled_date: formatLocalDate(),
+      shared_with_partner: false,
+      goal_id: null,
+    });
+    expect(input.value).toBe('');
+    expect(document.activeElement).toBe(input);
+    expect(playSpy.mock.calls.filter(([id]) => id === 'tasks.quickAddPop')).toHaveLength(1);
+
+    // Progressive-disclosure pills: only one tray open at a time.
+    await click(document.querySelector('[data-testid="quick-add-goal-pill"]'));
+    expect(document.querySelector('[data-testid="quick-add-goal-tray"]')).not.toBeNull();
+
+    await click(document.querySelector('[data-testid="quick-add-emoji-pill"]'));
+    expect(document.querySelector('[data-testid="quick-add-goal-tray"]')).toBeNull();
+    expect(document.querySelector('[data-testid="quick-add-emoji-tray"]')).not.toBeNull();
+
+    // Pick emoji -> closes tray.
+    await click(byLabel('Emoji 🛒'));
+    expect(document.querySelector('[data-testid="quick-add-emoji-tray"]')).toBeNull();
+
+    // Pick shared goal -> locks Solo/Shared pill and inherits goal color.
+    await click(document.querySelector('[data-testid="quick-add-goal-pill"]'));
+    const goalChip = [...document.querySelectorAll('[data-testid="quick-add-goal-tray"] button')].find(
+      (btn) => btn.textContent?.includes('Kyoto Adventure'),
+    );
+    expect(goalChip).toBeDefined();
+    await click(goalChip as HTMLElement);
+
+    const sharingPill = document.querySelector<HTMLButtonElement>(
+      '[data-testid="quick-add-sharing-pill"]',
+    );
+    expect(sharingPill?.disabled).toBe(true);
+    expect(sharingPill?.getAttribute('data-locked')).toBe('true');
+    expect(sharingPill?.textContent).toContain('Shared');
+
+    // Submit linked task.
+    await typeInto(input, 'Book ryokan');
+    await submitForm(input);
+
+    const linkedTask = Object.values(useTasksStore.getState().tasksById).find(
+      (task) => task.title === 'Book ryokan',
+    );
+    expect(linkedTask).toMatchObject({
+      goal_id: sharedGoal!.id,
+      emoji: '🛒',
+      color_token: 'sage',
+      shared_with_partner: true,
+      scheduled_date: formatLocalDate(),
+    });
+  });
+
+  it('plays ascending streak checkChime, coinCling, allClearSparkle, uncheckTick, and opens Goals tab from footer', async () => {
+    const playSpy = vi.spyOn(audioEngine, 'play').mockReturnValue(null);
+    const today = formatLocalDate();
+
+    await useTasksStore.getState().addTask({ title: 'First win', scheduled_date: today });
+    await useTasksStore.getState().addTask({ title: 'Second win', scheduled_date: today });
+    await useTasksStore.getState().addTask({ title: 'Third win', scheduled_date: today });
+    playSpy.mockClear();
+
+    view = await mount(createElement(EspressoHud));
+    await click(document.querySelector('[data-testid="daily-tasks-hud-button"]'));
+
+    // Check off #1 -> checkChime pitch 1.0 + coinCling + +3 coin float + polite announcement.
+    await click(byLabel('Mark First win complete'));
+    expect(playSpy).toHaveBeenCalledWith('tasks.checkChime', { pitch: STREAK_PITCH_LADDER[0] });
+    expect(playSpy).toHaveBeenCalledWith('reward.coinCling', { delay: 0.09, gain: 0.65 });
+    expect(document.querySelector('[data-testid="task-coin-float"]')?.textContent).toContain('+3');
+    expect(
+      document.querySelector('[data-testid="quick-tasks-live-region"]')?.textContent,
+    ).toContain('Completed First win.');
+
+    // Check off #2 -> ascending streak pitch step 1.
+    playSpy.mockClear();
+    await click(byLabel('Mark Second win complete'));
+    expect(playSpy).toHaveBeenCalledWith('tasks.checkChime', { pitch: STREAK_PITCH_LADDER[1] });
+
+    // Check off #3 -> ascending streak pitch step 2 + All Clear sparkle + coinCascade (+10).
+    playSpy.mockClear();
+    await click(byLabel('Mark Third win complete'));
+    expect(playSpy).toHaveBeenCalledWith('tasks.checkChime', { pitch: STREAK_PITCH_LADDER[2] });
+    expect(playSpy).toHaveBeenCalledWith('tasks.allClearSparkle', undefined);
+    expect(playSpy).toHaveBeenCalledWith('reward.coinCascade', { coins: 4, delay: 0.2 });
+    expect(document.querySelector('[data-testid="quick-tasks-empty-all-clear"]')).not.toBeNull();
+
+    // Expand Completed today (3) and uncheck one -> plays tasks.uncheckTick.
+    playSpy.mockClear();
+    await click(document.querySelector('[data-testid="quick-tasks-completed-toggle"]'));
+    await click(byLabel('Mark First win incomplete'));
+    expect(playSpy).toHaveBeenCalledWith('tasks.uncheckTick', undefined);
+
+    // Footer link closes QuickTasksSheet and opens Life drawer -> Goals tab.
+    await click(document.querySelector('[data-testid="open-goals-tasks-link"]'));
+    expect(useTasksStore.getState().isQuickAddOpen).toBe(false);
+    expect(useFeatureUi.getState()).toMatchObject({ panel: 'life', lifeTab: 'goals' });
+  });
+
+  it('declares HUD positioning, short-landscape shift, responsive sheet, and reduced-motion rules in globals.css', () => {
+    const css = readFileSync(path.resolve(process.cwd(), 'app/globals.css'), 'utf8');
+    expect(css).toContain('.lp-tasks-hud-btn');
+    expect(css).toContain('top: calc(var(--safe-top, 0px) + 58px);');
+    expect(css).toContain('@media (max-height: 520px)');
+    expect(css).toContain('left: calc(var(--safe-left, 0px) + 112px);');
+    expect(css).toContain('.lp-quick-tasks-sheet');
+    expect(css).toContain('max-height: 76dvh;');
+    expect(css).toContain('max-height: min(540px, calc(100dvh - 130px));');
+    expect(css).toContain('.lp-tasks-badge-pulse');
+    expect(css).toContain('.lp-tasks-allclear-ring');
+  });
+});

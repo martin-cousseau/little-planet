@@ -43,7 +43,13 @@ export type SoundId =
   | 'build.refuse'
   | 'pin.unwrap'
   | PetSpeciesSoundId
-  | 'pet.adopt';
+  | 'pet.adopt'
+  | 'tasks.quickAddPop'
+  | 'tasks.checkChime'
+  | 'tasks.uncheckTick'
+  | 'tasks.goalProgressTick'
+  | 'tasks.goalCompleteFanfare'
+  | 'tasks.allClearSparkle';
 
 export interface SoundOptions {
   /** Coin count for `reward.coinCascade` (more coins, more clinks). */
@@ -60,6 +66,8 @@ export interface SoundOptions {
   foot?: FootSide;
   /** Optional pitch multiplier override (clamped to 0.5..2.0). */
   pitch?: number;
+  /** Optional 0..100 goal completion percentage for `tasks.goalProgressTick`. */
+  progressPct?: number;
   /** Furniture category accent for `build.place`. */
   category?: BuildFoleyCategory;
   /** Species micro-sound chained onto `pet.adopt`. */

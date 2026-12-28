@@ -697,7 +697,121 @@ const pinUnwrap: SynthRecipe = (v, at) => {
     to: out,
   });
 };
+// --- Goals & Daily Tasks SFX (LIT-115 §3.3) ------------------------------------
 
+const clampPitch = (pitch: number | undefined): number =>
+  Math.min(2.0, Math.max(0.5, finite(pitch ?? 1, 1)));
+
+/** Warm marimba pop on Quick-Add or inline goal task submit (~65ms, 1 voice). */
+const tasksQuickAddPop: SynthRecipe = (v, at) => {
+  const osc = v.osc('sine', 420);
+  v.glide(osc.frequency, at, [[0, 420], [0.055, 680]]);
+  const amp = v.gain(0);
+  amp.gain.setValueAtTime(0, at);
+  amp.gain.linearRampToValueAtTime(0.18, at + 0.003);
+  amp.gain.exponentialRampToValueAtTime(0.001, at + 0.065);
+  osc.connect(amp);
+  amp.connect(v.output);
+  v.play(osc, at, at + 0.07);
+};
+
+/** Warm marimba fifth dyad on task check-off with pitch-escalation streak (~220ms, 2 voices). */
+const tasksCheckChime: SynthRecipe = (v, at, options) => {
+  const pitch = clampPitch(options.pitch);
+  const lp = v.filter('lowpass', 2400, 1.2);
+  lp.connect(v.output);
+  v.tone({
+    type: 'triangle',
+    at,
+    freq: 587.33 * pitch,
+    peak: 0.22,
+    attack: 0.004,
+    decay: 0.2,
+    to: lp,
+  });
+  v.tone({
+    type: 'sine',
+    at: at + 0.018,
+    freq: 880 * pitch,
+    peak: 0.14,
+    attack: 0.004,
+    decay: 0.2,
+    to: lp,
+  });
+};
+
+/** Soft non-punitive tactile tick on task uncheck (~50ms, 1 voice). */
+const tasksUncheckTick: SynthRecipe = (v, at) => {
+  const lp = v.filter('lowpass', 900);
+  lp.connect(v.output);
+  v.tone({
+    type: 'triangle',
+    at,
+    freq: [[0, 360], [0.045, 240]],
+    peak: 0.11,
+    attack: 0.002,
+    decay: 0.048,
+    to: lp,
+  });
+};
+
+/** Kalimba harmonic pluck scaling from C5 toward G5 as goal progress fills (~95ms, 1 voice). */
+const tasksGoalProgressTick: SynthRecipe = (v, at, options) => {
+  const scale =
+    options.progressPct !== undefined
+      ? 1 + Math.min(100, Math.max(0, finite(options.progressPct, 0))) / 200
+      : clampPitch(options.pitch);
+  v.tone({
+    type: 'sine',
+    at,
+    freq: NOTE.C5 * scale,
+    peak: 0.13,
+    attack: 0.003,
+    decay: 0.09,
+    to: v.output,
+  });
+};
+
+/** Warm celesta Major-9th arpeggio when a goal reaches 100% / done (~780ms). */
+const tasksGoalCompleteFanfare: SynthRecipe = (v, at) => {
+  const lp = v.filter('lowpass', 3200);
+  lp.connect(v.output);
+  const notes: ReadonlyArray<readonly [number, number, number]> = [
+    [NOTE.C5, 0, 0.18],
+    [NOTE.E5, 0.07, 0.2],
+    [NOTE.G5, 0.14, 0.24],
+    [NOTE.D6, 0.22, 0.55],
+  ];
+  for (const [hz, offset, decay] of notes) {
+    const when = at + offset;
+    v.tone({ type: 'triangle', at: when, freq: hz, peak: 0.15, attack: 0.005, decay, to: lp });
+    v.tone({ type: 'sine', at: when, freq: hz, peak: 0.09, attack: 0.005, decay: decay * 0.9, to: lp });
+  }
+};
+
+/** Sunlit wind-chime triad when Today hits All Clear (~520ms, 3 voices). */
+const tasksAllClearSparkle: SynthRecipe = (v, at) => {
+  const air = v.filter('highshelf', 3200);
+  air.gain.value = 3;
+  air.connect(v.output);
+  const notes: ReadonlyArray<readonly [number, number]> = [
+    [NOTE.C6, 0],
+    [NOTE.E6, 0.055],
+    [NOTE.G6, 0.11],
+  ];
+  for (const [hz, offset] of notes) {
+    v.tone({
+      type: 'sine',
+      at: at + offset,
+      freq: hz,
+      peak: 0.18,
+      attack: 0.005,
+      decay: 0.4,
+      to: air,
+    });
+  }
+
+};
 export const SOUND_DEFINITIONS: Record<SoundId, SoundDefinition> = {
   'ui.inspectorTap': { bus: 'ui', priority: 1, render: inspectorTap },
   'ui.drawerOpen': { bus: 'ui', priority: 1, render: drawerWhisper(380, 1150, 0.09) },
@@ -726,6 +840,12 @@ export const SOUND_DEFINITIONS: Record<SoundId, SoundDefinition> = {
   'pet.shiba': { bus: 'sfx', priority: 2, render: PET_SOUND_RECIPES['pet.shiba'] },
   'pet.owl': { bus: 'sfx', priority: 2, render: PET_SOUND_RECIPES['pet.owl'] },
   'pet.adopt': { bus: 'sfx', priority: 3, render: PET_SOUND_RECIPES['pet.adopt'] },
+  'tasks.quickAddPop': { bus: 'ui', priority: 2, render: tasksQuickAddPop },
+  'tasks.checkChime': { bus: 'sfx', priority: 2, render: tasksCheckChime },
+  'tasks.uncheckTick': { bus: 'ui', priority: 1, render: tasksUncheckTick },
+  'tasks.goalProgressTick': { bus: 'ui', priority: 2, render: tasksGoalProgressTick },
+  'tasks.goalCompleteFanfare': { bus: 'sfx', priority: 3, render: tasksGoalCompleteFanfare },
+  'tasks.allClearSparkle': { bus: 'sfx', priority: 3, render: tasksAllClearSparkle },
 };
 
 export const SOUND_IDS = Object.keys(SOUND_DEFINITIONS) as SoundId[];

@@ -1,12 +1,16 @@
 'use client';
 
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { EphemeralMoodPicker } from '@/features/mood/EphemeralMoodPicker';
 import { LOCAL_PREVIEW_USER_ID, useMoodStore } from '@/features/mood/moodStore';
 import { CoinHudPill } from '@/features/rewards/CoinHudPill';
 import { RewardsPopover } from '@/features/rewards/RewardsPopover';
 import { useFeatureUi } from '@/features/shared/featureUi';
+import { DailyTasksHudButton } from '@/features/tasks/DailyTasksHudButton';
+import { QuickTasksSheet } from '@/features/tasks/QuickTasksSheet';
+import { useTasksSnapshot } from '@/features/tasks/useTasksSnapshot';
+import { useTasksStore } from '@/stores/useTasksStore';
 import type {
   EmoteId,
   OutfitConfig,
@@ -161,11 +165,17 @@ export function EspressoHud({
   const [switcherLeft, setSwitcherLeft] = useState<number | null>(null);
   const hudRef = useRef<HTMLDivElement | null>(null);
   const coinTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const tasksTriggerRef = useRef<HTMLButtonElement | null>(null);
   const identityWrapperRef = useRef<HTMLDivElement | null>(null);
   const hubTriggerRef = useRef<HTMLButtonElement | null>(null);
   const chatBarRef = useRef<HTMLDivElement | null>(null);
   const chatInputRef = useRef<HTMLInputElement | null>(null);
   const rewardsPanelId = useId();
+  const quickTasksPanelId = useId();
+
+  const isQuickTasksOpen = useTasksSnapshot((state) => state.isQuickAddOpen);
+  const setQuickAddOpen = useTasksStore((state) => state.setQuickAddOpen);
+  const featurePanel = useFeatureUi((state) => state.panel);
 
   const currentHub = hubs.find((hub) => hub.id === currentHubId) ?? hubs[0];
   const hubName = currentHub?.name ?? 'Sunlit Conservatory';
@@ -272,6 +282,19 @@ export function EspressoHud({
       observer?.disconnect();
     };
   }, [isHubSwitcherOpen]);
+
+  useEffect(() => {
+    if (activeSheet !== 'none') setQuickAddOpen(false);
+  }, [activeSheet, setQuickAddOpen]);
+
+  useEffect(() => {
+    if (featurePanel !== 'none') setQuickAddOpen(false);
+  }, [featurePanel, setQuickAddOpen]);
+
+  const handleBeforeOpenQuickTasks = useCallback(() => {
+    if (useWorldStore.getState().activeSheet !== 'none') setActiveSheet('none');
+    if (useFeatureUi.getState().panel !== 'none') useFeatureUi.getState().close();
+  }, [setActiveSheet]);
 
   const handleToggleRewards = () => {
     const opening = useWorldStore.getState().activeSheet !== 'rewards';
@@ -483,6 +506,25 @@ export function EspressoHud({
           </div>
         </div>
       </header>
+
+      {/* Dedicated Daily Tasks HUD trigger below the top-left Coin pill */}
+      <div inert={isModalOpen}>
+        <DailyTasksHudButton
+          ref={tasksTriggerRef}
+          controlsId={quickTasksPanelId}
+          shortcutBlocked={isModalOpen || isChatOpen}
+          onBeforeOpen={handleBeforeOpenQuickTasks}
+        />
+      </div>
+
+      {/* 1-Tap Quick-Add popover (desktop) / keyboard-aware bottom sheet (mobile) */}
+      {isQuickTasksOpen && (
+        <QuickTasksSheet
+          id={quickTasksPanelId}
+          triggerRef={tasksTriggerRef}
+          onClose={() => setQuickAddOpen(false)}
+        />
+      )}
 
       {/* Shared Sunlit Coin rewards card, dropping from the top-left coin pill */}
       {isRewardsOpen && (

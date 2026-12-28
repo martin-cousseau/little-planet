@@ -14,14 +14,22 @@ import {
   DAILY_TASKS_CLEAR_MIN_COMPLETED,
   EMOJI_MAX_LENGTH,
   formatLocalDate,
+  getTodayIncompleteCount,
   GOAL_CATEGORY_MAX_LENGTH,
   GOAL_COMPLETED_MIN_AGE_MS,
   GOAL_COMPLETED_MIN_TASKS,
   GOAL_TITLE_MAX_LENGTH,
   isRowVisibleToUser,
   resolveTaskSharing,
+  selectTodayCompletedTasks,
   TASK_TITLE_MAX_LENGTH,
 } from '@/features/tasks/helpers';
+import {
+  decideAddTaskSounds,
+  decideToggleFollowupSounds,
+  decideToggleImmediateSounds,
+  playTaskSounds,
+} from '@/features/tasks/taskSounds';
 import {
   DEFAULT_GOAL_COLOR_TOKEN,
   DEFAULT_GOAL_EMOJI,
@@ -755,6 +763,8 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
         notice: null,
       });
 
+      playTaskSounds(decideAddTaskSounds(true));
+
       if (!isLiveScope(target)) {
         return task;
       }
@@ -801,11 +811,18 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
       if (!prevTask) return null;
 
       const nextCompleted = completed ?? !prevTask.is_completed;
+      const wasCompleted = prevTask.is_completed;
+      const stateChanged = nextCompleted !== wasCompleted;
       const resolvedLocalDate = localDate ?? formatLocalDate();
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
       const actorId = state.ownerId;
       const prevGoal = prevTask.goal_id ? state.goalsById[prevTask.goal_id] ?? null : null;
+      const prevGoalProgressPct = prevGoal ? prevGoal.progress_pct : null;
+      const prevTodayRemaining = getTodayIncompleteCount(
+        Object.values(state.tasksById).filter((item) => isRowVisibleToUser(item, actorId)),
+        resolvedLocalDate,
+      );
 
       let nextStreakCount = state.streakCount;
       let nextLastCheckAtMs = state.lastCheckAtMs;
@@ -853,8 +870,47 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
         notice: null,
       });
 
+      if (stateChanged) {
+        playTaskSounds(
+          decideToggleImmediateSounds({
+            wasCompleted,
+            nextCompleted,
+            streakPitch,
+          }),
+        );
+      }
+
+      const fireCheckFollowupSounds = (toggleResult: ToggleDailyTaskResult) => {
+        if (!stateChanged || !nextCompleted) return;
+        const curr = get();
+        const visibleTasks = Object.values(curr.tasksById).filter((item) =>
+          isRowVisibleToUser(item, actorId),
+        );
+        const nextTodayRemaining = getTodayIncompleteCount(visibleTasks, resolvedLocalDate);
+        const nextTodayCompleted = selectTodayCompletedTasks(
+          visibleTasks,
+          resolvedLocalDate,
+        ).length;
+        const becameAllClear =
+          prevTodayRemaining > 0 &&
+          nextTodayRemaining === 0 &&
+          nextTodayCompleted >= DAILY_TASKS_CLEAR_MIN_COMPLETED;
+
+        playTaskSounds(
+          decideToggleFollowupSounds({
+            taskCoins: toggleResult.rewards.task_coins,
+            goalCoins: toggleResult.rewards.goal_coins,
+            allClearCoins: toggleResult.rewards.all_clear_coins,
+            prevGoalProgressPct,
+            nextGoalProgressPct: toggleResult.goal ? toggleResult.goal.progress_pct : null,
+            goalJustCompleted: Boolean(toggleResult.goal?.just_completed),
+            becameAllClear,
+          }),
+        );
+      };
+
       if (!isLiveScope(target)) {
-        return applyLocalToggleRewards({
+        const localResult = applyLocalToggleRewards({
           task: optimisticTask,
           goal: optimisticGoal,
           goalJustCompleted,
@@ -863,6 +919,8 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
           nowIso,
           streakPitch,
         });
+        fireCheckFollowupSounds(localResult);
+        return localResult;
       }
 
       retainPendingTasks([taskId]);
@@ -874,7 +932,7 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
 
         // Supabase not configured: cleanly fall back to local preview reward engine.
         if (!result) {
-          return applyLocalToggleRewards({
+          const fallbackResult = applyLocalToggleRewards({
             task: optimisticTask,
             goal: optimisticGoal,
             goalJustCompleted,
@@ -883,6 +941,8 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
             nowIso,
             streakPitch,
           });
+          fireCheckFollowupSounds(fallbackResult);
+          return fallbackResult;
         }
 
         // Reconcile server-authoritative task, goal, and rewards.
@@ -951,6 +1011,8 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
           localDate: resolvedLocalDate,
           mode: 'remote',
         });
+
+        fireCheckFollowupSounds(result);
 
         return result;
       } catch (error) {

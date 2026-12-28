@@ -444,6 +444,73 @@ body {
       left: calc(var(--safe-left) + 72px);
     }
   }
+
+  /* Dedicated Daily Tasks HUD trigger (10px below CoinHudPill; shifts inline on short landscape). */
+  .lp-tasks-hud-btn {
+    position: fixed;
+    left: calc(var(--safe-left, 0px) + 14px);
+    top: calc(var(--safe-top, 0px) + 58px);
+    touch-action: manipulation;
+  }
+
+  @media (max-height: 520px) {
+    .lp-tasks-hud-btn {
+      top: calc(var(--safe-top, 0px) + 12px);
+      left: calc(var(--safe-left, 0px) + 112px);
+    }
+  }
+
+  .lp-tasks-hud-btn[data-badge-state='all_clear'] {
+    border-color: rgba(217, 138, 43, 0.45);
+    box-shadow:
+      var(--lp-glass-shadow),
+      0 0 14px rgba(217, 138, 43, 0.22),
+      inset 0 0 0 1px rgba(91, 140, 106, 0.28);
+  }
+
+  .lp-tasks-badge-pulse {
+    animation: lp-tasks-badge-pulse 220ms var(--lp-ease-spring);
+  }
+
+  .lp-tasks-allclear-ring {
+    pointer-events: none;
+    position: absolute;
+    inset: -2px;
+    border-radius: inherit;
+    border: 2px solid rgba(217, 138, 43, 0.85);
+    animation: lp-tasks-allclear-ring 360ms ease-out forwards;
+  }
+
+  .lp-tasks-coin-float {
+    animation: lp-tasks-coin-float 850ms var(--lp-ease-spring) forwards;
+  }
+
+  /* Quick-Add sheet: keyboard-aware bottom sheet on mobile, anchored glass popover on desktop. */
+  .lp-quick-tasks-sheet {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    max-height: 76dvh;
+    border-radius: 26px 26px 0 0;
+    padding-bottom: calc(max(var(--safe-bottom, 0px), var(--vv-inset-bottom, 0px)) + 12px);
+    transform-origin: bottom center;
+  }
+
+  @media (min-width: 640px) {
+    .lp-quick-tasks-sheet {
+      left: var(--lp-tasks-popover-left, calc(var(--safe-left, 0px) + 14px));
+      right: auto;
+      top: var(--lp-tasks-popover-top, calc(var(--safe-top, 0px) + 106px));
+      bottom: auto;
+      width: min(384px, calc(100vw - var(--safe-left, 0px) - var(--safe-right, 0px) - 28px));
+      max-height: min(540px, calc(100dvh - 130px));
+      border-radius: 22px;
+      padding-bottom: 0;
+      transform-origin: top left;
+    }
+  }
 }
 
 @keyframes lp-arrive {
@@ -486,6 +553,49 @@ body {
   }
 }
 
+@keyframes lp-tasks-badge-pulse {
+  0% {
+    transform: scale(1);
+  }
+
+  45% {
+    transform: scale(1.22);
+  }
+
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes lp-tasks-allclear-ring {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.96);
+  }
+
+  100% {
+    opacity: 0;
+    transform: scale(1.32);
+  }
+}
+
+@keyframes lp-tasks-coin-float {
+  0% {
+    opacity: 0;
+    transform: translateY(4px) scale(0.9);
+  }
+
+  20% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1);
+  }
+
+  100% {
+    opacity: 0;
+    transform: translateY(-16px) scale(0.96);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .lp-arrive,
   .lp-connecting,
@@ -496,7 +606,12 @@ body {
   .lp-reward-toast,
   .lp-rewards-popover,
   .lp-mood-picker,
-  .lp-mood-streak-dot {
+  .lp-mood-streak-dot,
+  .lp-tasks-hud-btn,
+  .lp-tasks-badge-pulse,
+  .lp-tasks-allclear-ring,
+  .lp-tasks-coin-float,
+  .lp-quick-tasks-sheet {
     animation: none !important;
     transition: none !important;
   }
