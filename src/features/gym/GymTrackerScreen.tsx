@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useStore } from 'zustand';
+import { audioEngine } from '@/lib/audio';
 import { onAuthChange } from '@/lib/supabase/client';
 import { onReconnect } from '@/lib/supabase/gym';
 import { CelebrationOverlay } from './CelebrationOverlay';
@@ -116,6 +117,8 @@ function GymTracker({ onClose, userId, spaceId }: GymTrackerScreenProps) {
   const { gym, draft, status, pending, rejected } = useStore(store.state);
   const [tab, setTab] = useState<Tab>('train');
   const [celebration, setCelebration] = useState<RewardSummary | null>(null);
+
+  useEffect(() => audioEngine.installUnlockListeners(), []);
 
   useEffect(() => {
     const sync = () => void store.sync();

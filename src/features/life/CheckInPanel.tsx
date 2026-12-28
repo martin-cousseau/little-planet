@@ -3,6 +3,7 @@
 import { useEffect } from 'react';
 import { CloseIcon, PencilIcon } from '@/hud/icons';
 import { useWorldStore } from '@/store/worldStore';
+import { audioEngine } from '@/lib/audio';
 import { DAILY_CHECKIN_COIN_REWARD, usePlanetRewardsStore } from '../rewards/checkinRewards';
 import { PlanetBalanceBadge, SunlitCoinIcon } from '../rewards/PlanetBalanceBadge';
 import { TrashIcon } from '../shared/icons';
@@ -15,6 +16,18 @@ import { formatDay, MoodFace, Tag, today, useDraft, useSave } from './panelKit';
 import { CHECKIN_MOODS, LIMITS, type CheckinInput, type DailyCheckin } from './types';
 
 const RECENT = 7;
+
+/**
+ * Saves the check-in and plays the coin cascade only when coins were actually awarded.
+ * The rewards store raises a fresh toast for an award and clears it for same-day edits.
+ */
+async function saveWithCoinSound(form: CheckinInput): Promise<boolean> {
+  const before = usePlanetRewardsStore.getState().toast?.id ?? null;
+  const saved = await useLifeStore.getState().saveCheckin(form);
+  const toast = usePlanetRewardsStore.getState().toast;
+  if (saved && toast && toast.id !== before) audioEngine.play('reward.coinCascade', { coins: toast.amount });
+  return saved;
+}
 
 function inputOf(row: DailyCheckin): CheckinInput {
   const { checkin_date, mood, energy, sleep_hours, note, shared_with_partner } = row;
@@ -122,7 +135,7 @@ export function CheckInPanel() {
         className="space-y-5"
         onSubmit={(event) => {
           event.preventDefault();
-          void save(() => useLifeStore.getState().saveCheckin(form));
+          void save(() => saveWithCoinSound(form));
         }}
       >
         <div role="group" aria-label="How are you?" className="grid grid-cols-6 gap-1">

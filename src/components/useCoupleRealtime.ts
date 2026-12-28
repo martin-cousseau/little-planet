@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, type RefObject } from 'react';
+import { audioEngine } from '@/lib/audio';
 import { loadPartner } from '@/lib/coupleSession';
 import { parseEquipped } from '@/lib/outfitAdapter';
 import { PartnerMotion } from '@/lib/realtime/partnerMotion';
@@ -81,7 +82,9 @@ export function useCoupleRealtime(outfitRev: number, onSessionExpired?: () => vo
       },
       // The manager also echoes our own messages, which the HUD already shows.
       onChat: ({ id, userId: sender, text }) => {
-        if (sender === store().partnerUserId) store().pushChatBubble({ id, playerId: sender, text });
+        if (sender !== store().partnerUserId) return;
+        store().pushChatBubble({ id, playerId: sender, text });
+        audioEngine.play('ui.chatReceive');
       },
       onEmote: ({ id, userId: sender, emote }) => {
         if (sender === store().partnerUserId) store().pushEmoteBubble({ id, playerId: sender, emote });
