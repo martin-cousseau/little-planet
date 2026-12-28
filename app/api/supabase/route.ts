@@ -31,7 +31,6 @@ const TABLES = {
   worlds: ['select', 'insert', 'update', 'delete'],
   world_placements: ['select', 'insert', 'update', 'delete'],
   pets: ['select', 'insert', 'update', 'delete'],
-  room_messages: ['select', 'insert', 'delete'],
   coin_ledger: ['select'],
   daily_checkins: ['select', 'insert', 'update', 'delete'],
   gym_sessions: ['select', 'insert', 'update', 'delete'],

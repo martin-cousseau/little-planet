@@ -64,6 +64,7 @@ export interface ChatBroadcastPayload {
   id: string;
   userId: string;
   displayName: string;
+  worldId?: string;
   text: string;
   createdAt: number;
   expiresAt: number;
@@ -126,8 +127,8 @@ function isMoveUnchanged(a: MoveBroadcastInput | null, b: MoveBroadcastInput): b
   );
 }
 
-function makeEphemeralId(prefix: string, timestamp: number, counter: number): string {
-  return `${prefix}-${timestamp}-${counter}`;
+function makeEphemeralId(prefix: string, userId: string, timestamp: number, counter: number): string {
+  return `${prefix}-${userId}-${timestamp}-${counter}`;
 }
 
 function isPresencePayload(value: unknown): value is PresenceStatePayload {
@@ -349,18 +350,26 @@ export class CoupleRealtimeManager {
     channel.on('broadcast', { event: 'chat' }, ({ payload }) => {
       const chat = payload as Partial<ChatBroadcastPayload> | undefined;
       if (!chat || chat.userId === this.userId) return;
+      if (chat.worldId !== undefined && (typeof chat.worldId !== 'string' || chat.worldId !== this.worldId)) {
+        return;
+      }
       if (
         typeof chat.id === 'string' &&
+        chat.id.length > 0 &&
         typeof chat.userId === 'string' &&
+        chat.userId.length > 0 &&
         typeof chat.displayName === 'string' &&
         typeof chat.text === 'string' &&
         typeof chat.createdAt === 'number' &&
-        typeof chat.expiresAt === 'number'
+        Number.isFinite(chat.createdAt) &&
+        typeof chat.expiresAt === 'number' &&
+        Number.isFinite(chat.expiresAt)
       ) {
         this.callbacks.onChat?.({
           id: chat.id,
           userId: chat.userId,
           displayName: chat.displayName,
+          ...(chat.worldId !== undefined ? { worldId: chat.worldId } : {}),
           text: chat.text.slice(0, CHAT_MAX_LENGTH),
           createdAt: chat.createdAt,
           expiresAt: chat.expiresAt,
@@ -605,9 +614,10 @@ export class CoupleRealtimeManager {
     const createdAt = this.now();
     this.messageCounter += 1;
     const payload: ChatBroadcastPayload = {
-      id: makeEphemeralId('chat', createdAt, this.messageCounter),
+      id: makeEphemeralId('chat', this.userId, createdAt, this.messageCounter),
       userId: this.userId,
       displayName: this.localPresence.displayName,
+      worldId: this.worldId,
       text: trimmed.slice(0, CHAT_MAX_LENGTH),
       createdAt,
       expiresAt: createdAt + EPHEMERAL_TTL_MS,
@@ -633,7 +643,7 @@ export class CoupleRealtimeManager {
     const createdAt = this.now();
     this.messageCounter += 1;
     const payload: EmoteBroadcastPayload = {
-      id: makeEphemeralId('emote', createdAt, this.messageCounter),
+      id: makeEphemeralId('emote', this.userId, createdAt, this.messageCounter),
       userId: this.userId,
       displayName: this.localPresence.displayName,
       emote,

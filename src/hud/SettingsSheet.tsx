@@ -29,6 +29,7 @@ function AccountSettings({ signedIn }: { signedIn: boolean }) {
     try {
       // Announces the change, and the app goes back to the sign-in screen.
       await signOut();
+      useWorldStore.getState().clearBubbles();
     } catch {
       setFailed(true);
     } finally {

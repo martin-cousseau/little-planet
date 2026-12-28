@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, type CSSProperties } from 'react';
+import { useMemo, type CSSProperties } from 'react';
 import {
   worldToScreen,
   type CameraState,
@@ -25,7 +25,6 @@ export interface SpeechBubbleOverlayProps {
   avatarHeadOffsetPx?: number;
 }
 
-const PRUNE_INTERVAL_MS = 250;
 const DEFAULT_HEAD_OFFSET_PX = 42;
 
 interface AnchorResolution {
@@ -171,22 +170,8 @@ export function SpeechBubbleOverlay({
   const localPlayer = useWorldStore((state) => state.localPlayer);
   const partner = useWorldStore((state) => state.partner);
   const partnerNickname = useWorldStore((state) => state.partnerNickname);
-  const pruneExpiredBubbles = useWorldStore((state) => state.pruneExpiredBubbles);
 
   const hasBubbles = bubbles.length > 0;
-
-  // Only run periodic pruning while at least one bubble is active (zero idle timers).
-  useEffect(() => {
-    if (!hasBubbles) return;
-
-    const timer = window.setInterval(() => {
-      pruneExpiredBubbles(Date.now());
-    }, PRUNE_INTERVAL_MS);
-
-    return () => {
-      window.clearInterval(timer);
-    };
-  }, [hasBubbles, pruneExpiredBubbles]);
 
   const { localBubbles, partnerBubbles } = useMemo(() => {
     const local: SpeechBubble[] = [];

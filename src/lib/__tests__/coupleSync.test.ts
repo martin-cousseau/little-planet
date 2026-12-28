@@ -157,18 +157,14 @@ describe('createCoupleSync', () => {
     expect(onError).toHaveBeenCalledOnce();
   });
 
-  it('sends and stores chat and emotes', async () => {
+  it('broadcasts chat and emotes without persisting to Supabase', async () => {
     const { sync } = await signIn();
     sync.chatSent('coffee?');
     sync.emoteSent('heart');
     await settle();
     expect(channel.sendChat).toHaveBeenCalledWith('coffee?');
     expect(channel.sendEmote).toHaveBeenCalledWith('heart');
-    const row = { space_id: 'space', world_id: 'world', sender_id: me };
-    expect(calls.map((call) => call.values)).toEqual([
-      { ...row, body: 'coffee?', emote_id: null },
-      { ...row, body: '💛', emote_id: 'heart' },
-    ]);
+    expect(calls).toEqual([]);
   });
 
   it('makes no request in the local preview', async () => {

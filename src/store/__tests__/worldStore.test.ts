@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   BUBBLE_TTL_MS,
-  CHAT_HISTORY_LIMIT,
   DEFAULT_OUTFIT,
   useWorldStore,
   WARDROBE_CATALOG,
@@ -68,12 +67,13 @@ describe('useWorldStore', () => {
     expect(useWorldStore.getState().partner.online).toBe(false);
   });
 
-  it('prunes speech bubbles after 6s TTL and caps chat history at 50 messages', () => {
+  it('prunes speech bubbles after 6s TTL without keeping chat history and deduplicates by id', () => {
     const baseTime = 100_000;
 
-    // Push 55 messages spaced 100ms apart
-    for (let i = 1; i <= 55; i++) {
+    // Push 10 messages spaced 100ms apart
+    for (let i = 1; i <= 10; i++) {
       useWorldStore.getState().pushChatBubble({
+        id: `msg-${i}`,
         playerId: 'local-player',
         displayName: 'Player 1',
         text: `Message ${i}`,
@@ -81,11 +81,16 @@ describe('useWorldStore', () => {
       });
     }
 
-    // History capped strictly at 50 most recent messages
-    const history = useWorldStore.getState().chatHistory;
-    expect(history).toHaveLength(CHAT_HISTORY_LIMIT);
-    expect(history[0]?.text).toBe('Message 6');
-    expect(history[history.length - 1]?.text).toBe('Message 55');
+    // Duplicate message id is ignored
+    const duplicate = useWorldStore.getState().pushChatBubble({
+      id: 'msg-10',
+      playerId: 'local-player',
+      text: 'Message 10',
+      createdAt: baseTime + 1100,
+    });
+    expect(duplicate).toBeNull();
+    expect(useWorldStore.getState().bubbles).toHaveLength(10);
+    expect('chatHistory' in useWorldStore.getState()).toBe(false);
 
     // Add an emote bubble at baseTime + 5600
     useWorldStore.getState().pushEmoteBubble({
@@ -124,12 +129,16 @@ describe('useWorldStore', () => {
     expect(useWorldStore.getState().activeSheet).toBe('none');
   });
 
-  it('switches hubs only for valid hub IDs and updates connection status', () => {
+  it('switches hubs only for valid hub IDs, clears bubbles on switch, and updates connection status', () => {
     const store = useWorldStore.getState();
     expect(store.currentHubId).toBe('university-atrium');
 
+    store.pushChatBubble({ playerId: 'local-player', text: 'in atrium' });
+    expect(useWorldStore.getState().bubbles).toHaveLength(1);
+
     store.setCurrentHub('our-loft');
     expect(useWorldStore.getState().currentHubId).toBe('our-loft');
+    expect(useWorldStore.getState().bubbles).toEqual([]);
 
     store.setCurrentHub('nonexistent-hub');
     expect(useWorldStore.getState().currentHubId).toBe('our-loft');

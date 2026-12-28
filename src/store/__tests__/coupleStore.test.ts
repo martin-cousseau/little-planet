@@ -42,13 +42,6 @@ describe('partnerNickname', () => {
     store().setPartnerPresence({ online: true, displayName: 'Someone' });
     expect(store().partnerNickname).toBe('Baby');
   });
-
-  it('labels chat history from this player’s point of view', () => {
-    store().hydrateSession(session);
-    store().pushChatBubble({ playerId: 'me-id', text: 'hi' });
-    store().pushChatBubble({ playerId: 'partner-id', text: 'hey' });
-    expect(store().chatHistory.map((entry) => entry.displayName)).toEqual(['Me', 'Baby']);
-  });
 });
 
 describe('dressing either avatar', () => {
@@ -90,11 +83,12 @@ describe('hydrateSession', () => {
   it('drops everything from the previous player', () => {
     store().hydrateSession(session);
     store().pushChatBubble({ playerId: 'me-id', text: 'secret' });
+    expect(store().bubbles).toHaveLength(1);
     store().hydrateSession({ ...session, userId: 'other', partnerNickname: null });
-    expect(store().chatHistory).toEqual([]);
+    expect(store().bubbles).toEqual([]);
     expect(store().partnerNickname).toBe('Partner');
     store().resetStore();
-    expect(store()).toMatchObject({ spaceId: null, partnerUserId: null, wardrobes: {} });
+    expect(store()).toMatchObject({ spaceId: null, partnerUserId: null, wardrobes: {}, bubbles: [] });
   });
 
   it('links a partner who joins later', () => {

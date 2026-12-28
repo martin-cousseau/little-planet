@@ -81,10 +81,14 @@ export function useCoupleRealtime(outfitRev: number, onSessionExpired?: () => vo
         }
       },
       // The manager also echoes our own messages, which the HUD already shows.
-      onChat: ({ id, userId: sender, text }) => {
-        if (sender !== store().partnerUserId) return;
-        store().pushChatBubble({ id, playerId: sender, text });
-        audioEngine.play('ui.chatReceive');
+      // Deliver live room chat from every other user in the same room/world.
+      onChat: ({ id, userId: sender, worldId: msgWorldId, text }) => {
+        if (!active) return;
+        const current = store();
+        if (sender === userId || sender === current.localPlayer.id) return;
+        if (msgWorldId !== undefined && msgWorldId !== (current.worldId ?? worldId)) return;
+        const added = current.pushChatBubble({ id, playerId: sender, text });
+        if (added) audioEngine.play('ui.chatReceive');
       },
       onEmote: ({ id, userId: sender, emote }) => {
         if (sender === store().partnerUserId) store().pushEmoteBubble({ id, playerId: sender, emote });
@@ -136,6 +140,7 @@ export function useCoupleRealtime(outfitRev: number, onSessionExpired?: () => vo
       document.removeEventListener('visibilitychange', onVisible);
       next.disconnect();
       partnerMotion.reset();
+      store().clearBubbles();
       manager.current = null;
     };
   }, [spaceId, worldId, userId, outfitRev, onSessionExpired]);
