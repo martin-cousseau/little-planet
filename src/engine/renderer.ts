@@ -12,7 +12,7 @@ import {
   PaperDollCache, sheetCell, SPRITE_FOOT, SPRITE_HEIGHT, SPRITE_WIDTH,
   type ImageLoader, type PixelContext, type SpriteImage,
 } from './paperDoll';
-import { sampleLivingMotion } from './pathfinding';
+import { advanceWalkCycle, sampleLivingMotion, type WalkCycle } from './pathfinding';
 import { block, logical } from './pixelBlock';
 import type {
   FurniturePlacement, PetEntity, PlatePlacement, PlayerEntity, RenderableItem, ScreenBounds, SpeechAnchor,
@@ -34,7 +34,7 @@ const WHEEL_ZOOM_PER_PX = 0.0015;
 const SHADOW_RADIUS = 15;
 /** Logical foot-row bias (in 1280×720 depth-map rows) so feet don't z-fight floor curbs. */
 export const DEPTH_FOOT_BIAS = 3;
-/** Opacity of the see-through silhouette pass when an avatar is occluded behind a wall/prop. */
+/** Opacity of the see-through silhouette of the local player behind a wall/prop. */
 const OCCLUDED_SILHOUETTE_ALPHA = 0.35;
 /** Offscreen scratch dimensions (in 1:1 sprite pixels) for depth-split actor compositing. */
 const SCRATCH_SIZE = 72;
@@ -130,6 +130,17 @@ function actorItem(entity: PlayerEntity | PetEntity): Drawable {
   return 'species' in entity
     ? { kind: 'pet', id: 'pet/' + entity.id, entity, aabb, screenBounds }
     : { kind: 'player', id: 'player/' + entity.id, entity, aabb, screenBounds };
+}
+
+/** Identifies an actor from frame to frame, across players and pets. */
+function actorKey(entity: PlayerEntity | PetEntity): string {
+  if ('species' in entity) return `pet:${entity.id}`;
+  return `player:${entity.isLocal ? 'local' : 'partner'}:${entity.id}`;
+}
+
+/** Only the local player shines through whatever hides them. Everyone else is simply out of sight. */
+function isSeeThrough(entity: PlayerEntity | PetEntity): boolean {
+  return 'isLocal' in entity && entity.isLocal;
 }
 
 /** Lowest and highest walking surface, counting the ground. */
@@ -247,6 +258,8 @@ export class IsoRenderer {
     occluded: HTMLCanvasElement | OffscreenCanvas;
     occludedCtx: PixelContext;
   }>();
+  /** The stride of every actor in the scene, by actorKey. */
+  private walkCycles = new Map<string, WalkCycle>();
   private backdrop = FALLBACK_BACKDROP;
   private shadow?: CanvasGradient;
   private floor?: { scene: WorldSceneState; canvas: SpriteImage; x: number; y: number };
@@ -304,6 +317,7 @@ export class IsoRenderer {
     this.floor = undefined;
     this.plate = undefined;
     this.depthMap = undefined;
+    this.walkCycles.clear();
     this.backdrop = FALLBACK_BACKDROP;
     this.opening = true;
     this.following = true;
@@ -506,13 +520,6 @@ export class IsoRenderer {
     return Math.round(value * scale) / scale;
   }
 
-  private actorScratchKey(item: Extract<Drawable, { kind: 'player' | 'pet' }>): string {
-    if (item.kind === 'player') {
-      return `player:${item.entity.isLocal ? 'local' : 'partner'}:${item.entity.id}`;
-    }
-    return `pet:${item.entity.id}`;
-  }
-
   private ensureDepthScratch(key: string, width: number, height: number) {
     const existing = this.depthScratches.get(key);
     if (existing && existing.width === width && existing.height === height) return existing;
@@ -617,7 +624,7 @@ export class IsoRenderer {
     const footY = isNb3 ? NB3_FOOT_Y : SCRATCH_FOOT_Y;
     const worldScale = isNb3 ? NB3_RENDER_SCALE : AVATAR_SCALE;
 
-    const scratch = this.ensureDepthScratch(this.actorScratchKey(item), scratchW, scratchH);
+    const scratch = this.ensureDepthScratch(actorKey(item.entity), scratchW, scratchH);
     if (!scratch) return false;
 
     const { actorCtx, visible, visibleCtx, occluded, occludedCtx } = scratch;
@@ -626,6 +633,7 @@ export class IsoRenderer {
     this.drawActorSprite(actorCtx, item, footX, footY, CELL_SIZE, motion, 1);
 
     const src = actorCtx.getImageData(0, 0, scratchW, scratchH).data;
+    const seeThrough = isSeeThrough(item.entity);
     const visImg = visibleCtx.createImageData(scratchW, scratchH);
     const occImg = occludedCtx.createImageData(scratchW, scratchH);
     const vis = visImg.data;
@@ -664,8 +672,9 @@ export class IsoRenderer {
           }
         }
         if (isOcc) {
+          if (!seeThrough) continue;
           hasOccluded = true;
-          // Soft translucent silhouette tint so the character stays readable behind walls/trees.
+          // Soft translucent silhouette tint so players can find themselves behind walls/trees.
           occ[o] = Math.round(src[o]! * 0.78 + 226 * 0.22);
           occ[o + 1] = Math.round(src[o + 1]! * 0.78 + 236 * 0.22);
           occ[o + 2] = Math.round(src[o + 2]! * 0.78 + 246 * 0.22);
@@ -749,12 +758,14 @@ export class IsoRenderer {
     }
     const actor = item.entity;
     const walking = actor.action === 'walk';
-    const motion = sampleLivingMotion(timeSec, actor.animPhaseOffset, walking);
+    const motion = sampleLivingMotion(timeSec, actor.animPhaseOffset, walking, this.walkCycles.get(actorKey(actor)));
     const p = worldToScreen(actor.position, logical);
     const x = this.snap(p.x);
     const y = this.snap(p.y - motion.strideLiftPx * AVATAR_SCALE);
     const footOccluded = this.isFootOccluded(p, actor.position.z);
-    this.drawShadow(x, this.snap(p.y), motion.strideLiftPx, footOccluded);
+    if (!footOccluded || isSeeThrough(actor)) {
+      this.drawShadow(x, this.snap(p.y), motion.strideLiftPx, footOccluded);
+    }
 
     if (!this.drawActorWithDepth(item, x, y, p, motion)) {
       this.drawActorSprite(ctx, item, x, y, CELL_SIZE * AVATAR_SCALE, motion);
@@ -780,6 +791,7 @@ export class IsoRenderer {
     const dt = Math.max(0, nowMs - (this.lastFrame ?? nowMs)) / 1000;
     this.lastFrame = nowMs;
     this.moveCamera(dt);
+    this.advanceWalkCycles(dt);
     const { ctx, scene, view, dpr } = this;
     const source = scene.renderMode === 'shell_hybrid' ? this.image(scene.cleanPlateUrl) : null;
     const canvasFactory = this.options.canvasFactory ?? createCanvas;
@@ -811,6 +823,15 @@ export class IsoRenderer {
     this.options.onSpeechAnchors?.(this.anchors);
   }
 
+  /** Rebuilt from the scene on every frame, which also forgets whoever has left. */
+  private advanceWalkCycles(dt: number) {
+    const { players, pets } = this.scene;
+    this.walkCycles = new Map([...players, ...pets].map((actor) => {
+      const key = actorKey(actor);
+      return [key, advanceWalkCycle(this.walkCycles.get(key), actor.position, actor.action === 'walk', dt)];
+    }));
+  }
+
   private drawWorld(timeSec: number) {
     const { scene } = this;
     const painted = scene.renderMode === 'shell_hybrid';
@@ -829,7 +850,7 @@ export class IsoRenderer {
     }
 
     // 2. World geometry and actors. When the 16-bit depth map is active, it handles all
-    // foreground occlusion (including rails/front walls) while preserving the see-through silhouette.
+    // foreground occlusion (including rails/front walls) and the local player's see-through silhouette.
     const overlay = painted && !this.depthMap && this.image(scene.topOverlayUrl);
     for (const player of scene.players) items.push(actorItem(player));
     for (const pet of scene.pets) items.push(actorItem(pet));
@@ -844,11 +865,7 @@ export class IsoRenderer {
     for (const item of [...above, ...foreground]) this.drawItem(item, timeSec, now);
 
     if (this.depthScratches.size > scene.players.length + scene.pets.length) {
-      const activeKeys = new Set<string>();
-      for (const player of scene.players) {
-        activeKeys.add(`player:${player.isLocal ? 'local' : 'partner'}:${player.id}`);
-      }
-      for (const pet of scene.pets) activeKeys.add(`pet:${pet.id}`);
+      const activeKeys = new Set([...scene.players, ...scene.pets].map(actorKey));
       for (const key of this.depthScratches.keys()) {
         if (!activeKeys.has(key)) this.depthScratches.delete(key);
       }
@@ -882,6 +899,7 @@ export class IsoRenderer {
     this.floor = undefined;
     this.depthMap = undefined;
     this.depthScratches.clear();
+    this.walkCycles.clear();
     this.anchors = [];
   }
 }

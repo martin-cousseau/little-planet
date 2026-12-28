@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { tileToWorldCenter } from '../isoMath';
 import { IsoRenderer } from '../renderer';
-import type { WorldSceneState } from '../types';
+import type { OutfitConfig, PetEntity, PlayerEntity, WorldSceneState } from '../types';
+
+/** A depth map with a wall over its left half. Any other one is empty. */
+const HALF_WALL_URL = 'half-wall.png';
 
 /**
  * Creates a fake canvas factory whose getContext('2d') records imageData buffers
@@ -39,7 +42,14 @@ function makePixelCanvasFactory() {
           }
         }
       },
-      drawImage: vi.fn(),
+      drawImage: vi.fn((image: { src?: string }) => {
+        if (image.src !== HALF_WALL_URL) return;
+        // Depth lives in R and B. A wall in front of everyone fills the left half.
+        for (let o = 0; o < pixels.length; o += 4) {
+          const wall = (o / 4) % width < width / 2;
+          pixels.set([wall ? 255 : 0, 0, 0, 255], o);
+        }
+      }),
       getImageData: () => ({ data: pixels, width, height }),
       createImageData: (w: number, h: number) => ({
         data: new Uint8ClampedArray(w * h * 4),
@@ -66,6 +76,69 @@ function makePixelCanvasFactory() {
     } as unknown as HTMLCanvasElement;
   };
 }
+
+const OUTFIT: OutfitConfig = {
+  body: 'body_studio64_neutral', skin: 'warm-honey', pants: 'camel-chinos', shoes: 'atrium-loafers',
+  top: 'denim-overshirt', hair: 'messy-crop', hat: null,
+};
+
+describe('see-through silhouette', () => {
+  const position = tileToWorldCenter(2, 2, 0);
+  const actor = { id: 'actor', position, facing: 'S', action: 'idle', animPhaseOffset: 0 } as const;
+  const player = (isLocal: boolean): PlayerEntity =>
+    ({ ...actor, displayName: '', isLocal, velocity: { vx: 0, vy: 0 }, outfit: OUTFIT });
+  const pet: PetEntity = { ...actor, name: '', species: 'cat', palette: {} };
+
+  /** The distinct opacities of every canvas drawn for the actor, and whether it casts a shadow. */
+  async function draw(actors: Pick<WorldSceneState, 'players' | 'pets'>) {
+    const opacities: number[][] = [];
+    const ctx = {
+      setTransform: vi.fn(), translate: vi.fn(), scale: vi.fn(), fillRect: vi.fn(), save: vi.fn(),
+      restore: vi.fn(), beginPath: vi.fn(), arc: vi.fn(), fill: vi.fn(),
+      createRadialGradient: () => ({ addColorStop: vi.fn() }),
+      drawImage: vi.fn((image: HTMLCanvasElement) => {
+        if (image.width !== 72) return;
+        const { data } = image.getContext('2d')!.getImageData(0, 0, 72, 72);
+        opacities.push([...new Set(data.filter((_, i) => i % 4 === 3))].filter(Boolean));
+      }),
+    };
+    const canvas = {
+      clientWidth: 400, clientHeight: 300, getContext: () => ctx,
+      addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    } as unknown as HTMLCanvasElement;
+    const renderer = new IsoRenderer(canvas, {
+      hubId: 'silhouette', renderMode: 'shell_hybrid', gridWidth: 6, gridHeight: 6,
+      floorHeightmap: [], stairs: [], furniture: [], cleanPlateUrl: 'plate.png', depthMapUrl: HALF_WALL_URL,
+      plate: {
+        width: 128, height: 128, originX: 63, originY: 20, scale: 1,
+        building: { left: 0, top: 0, right: 128, bottom: 128 },
+      },
+      ...actors,
+    }, {
+      imageLoader: async (src) => ({ src, width: 128, height: 128 }) as HTMLImageElement,
+      canvasFactory: makePixelCanvasFactory(),
+    });
+    renderer.renderFrame(0);
+    await Promise.resolve();
+    opacities.length = 0;
+    ctx.fill.mockClear();
+    renderer.renderFrame(16);
+    renderer.destroy();
+    return { opacities, shadows: ctx.fill.mock.calls.length };
+  }
+
+  it('shines through a wall for the local player only', async () => {
+    const translucent = Math.round(255 * 0.35);
+    expect(await draw({ players: [player(true)], pets: [] })).toEqual({ opacities: [[255], [translucent]], shadows: 1 });
+  });
+
+  it.each([
+    ['the partner', { players: [player(false)], pets: [] }],
+    ['a pet', { players: [], pets: [pet] }],
+  ])('leaves the hidden part of %s out, shadow included', async (_, actors) => {
+    expect(await draw(actors)).toEqual({ opacities: [[255]], shadows: 0 });
+  });
+});
 
 describe('IsoRenderer depth scratch isolation & sleep Zzz', () => {
   it('uses distinct visible scratch canvases for local and partner actors in the same frame', async () => {

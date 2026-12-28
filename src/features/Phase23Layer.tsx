@@ -95,8 +95,9 @@ export function Phase23Layer({ rendererRef, grid }: Phase23LayerProps) {
   const [gymOpen, setGymOpen] = useState(false);
   const spaceId = useWorldStore((state) => state.spaceId);
   const userId = useWorldStore((state) => state.userId);
+  // Chat is the one HUD sheet that leaves room for the rest.
   const hudSheetOpen = useWorldStore(
-    (state) => state.activeSheet === 'wardrobe' || state.activeSheet === 'hub-switcher',
+    (state) => state.activeSheet !== 'none' && state.activeSheet !== 'chat',
   );
   useFeatureData(grid);
 

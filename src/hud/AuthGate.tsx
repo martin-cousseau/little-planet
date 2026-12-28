@@ -1,22 +1,16 @@
 'use client';
 
 import Image from 'next/image';
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useState, type FormEvent, type ReactNode } from 'react';
 import {
   notifyAuthChange,
   RequestError,
   sendEmailOtp,
   verifyEmailOtp,
 } from '@/lib/supabase/client';
-import {
-  listPasskeys,
-  OPTIONS_MAX_AGE_MS,
-  platformAvailable,
-  preparePasskey,
-  runPasskey,
-  type PasskeyOptions,
-} from '@/lib/supabase/passkeys';
+import { listPasskeys, platformAvailable, runPasskey } from '@/lib/supabase/passkeys';
 import { FaceIcon } from './icons';
+import { usePasskeyOptions } from './usePasskeyOptions';
 
 type View = 'email' | 'code' | 'enroll';
 
@@ -31,39 +25,6 @@ const QUIET =
 const INPUT =
   'mt-2 h-12 w-full rounded-full border border-[var(--lp-glass-border)] bg-[var(--lp-glass-wash)] px-5 text-base text-[var(--lp-glass-ink)] caret-[var(--lp-accent-honey)] outline-none transition-colors placeholder:text-[rgba(250,245,238,0.42)] focus:border-[var(--lp-glass-border-focus)]';
 const LABEL = 'block text-[13px] font-medium text-[var(--lp-glass-muted)]';
-
-/**
- * Keeps unexpired ceremony options ready, because Safari needs the Face ID
- * prompt to open straight from the tap. Null means no Face ID here.
- */
-function usePasskeyOptions(mode: 'login' | 'register', enabled: boolean) {
-  const [options, setOptions] = useState<PasskeyOptions | null>(null);
-  const [attempt, setAttempt] = useState(0);
-
-  useEffect(() => {
-    if (!enabled) return;
-    let active = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    async function load() {
-      const next = (await platformAvailable()) ? await preparePasskey(mode).catch(() => null) : null;
-      if (!active) return;
-      setOptions(next);
-      if (next) timer = setTimeout(() => void load(), OPTIONS_MAX_AGE_MS);
-    }
-    void load();
-    return () => {
-      active = false;
-      clearTimeout(timer);
-    };
-  }, [mode, enabled, attempt]);
-
-  // A challenge works once, so every attempt needs new options.
-  const renew = useCallback(() => {
-    setOptions(null);
-    setAttempt((value) => value + 1);
-  }, []);
-  return { options, renew };
-}
 
 /** The atrium itself, so that signing in already feels like standing at its door. */
 function Backdrop() {

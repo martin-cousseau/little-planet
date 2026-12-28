@@ -5,8 +5,19 @@ import type { FurniturePlacement, StairSlope, WalkTile } from './types';
 export { ISO_VERTICAL_SPEED_MULTIPLIER } from './isoMath';
 export const PLAYER_WALK_SPEED_PX_PER_SEC = 208;
 export const PLAYER_WALK_SPEED_TILES_PER_SEC = 6.5;
-export const WALK_ANIM_FPS = 12.5;
+/** A walk cycle steps through the sprite columns 0 -> 1 -> 0 -> 2. */
+export const WALK_CYCLE_FRAMES = 4;
+/** Ground covered by one walk frame, so that a full cycle spans 2.6 tiles at any speed. */
+export const WALK_STRIDE_TILES_PER_FRAME = 0.65;
+/** Cadence for a walk whose distance is not tracked. */
+export const WALK_ANIM_FPS = 6.25;
+/** A longer step between two frames is a teleport and not a stride. */
+export const MAX_STRIDE_STEP_TILES = 2;
 export const STRIDE_LIFT_PX = 2;
+/** How fast the body sinks back to the ground after a stop, per second. */
+const STRIDE_SETTLE_RATE = 18;
+/** In sprite pixels. Less than this cannot be seen. */
+const STRIDE_SETTLED_PX = 0.05;
 export const BREATH_CYCLE_SEC = 3.4;
 export const BLINK_INTERVAL_SEC = 4.3;
 export const BLINK_DURATION_SEC = 0.13;
@@ -223,13 +234,44 @@ export function slideMove(
   return { position, blockedX, blockedY };
 }
 
-export function sampleLivingMotion(timeSec: number, phaseOffset: number, isMoving: boolean) {
+/** One smooth rise and fall of the body for every walk cycle. */
+function strideLift(walkFrames: number): number {
+  return STRIDE_LIFT_PX * Math.abs(Math.sin(walkFrames * Math.PI / WALK_CYCLE_FRAMES));
+}
+
+/** How far an actor is into its walk, measured on the ground and not by the clock. */
+export interface WalkCycle extends TilePoint {
+  /** Ground covered since the actor last stood still. */
+  distanceTiles: number;
+  /** How high the stride holds the body. Sinks to 0 after a stop. */
+  strideLiftPx: number;
+}
+
+/** Call once per rendered frame with the actor's current position. */
+export function advanceWalkCycle(
+  previous: WalkCycle | undefined, { x, y }: TilePoint, isMoving: boolean, dtSeconds: number,
+): WalkCycle {
+  if (!previous) return { x, y, distanceTiles: 0, strideLiftPx: 0 };
+  if (!isMoving) {
+    const lift = previous.strideLiftPx * Math.exp(-STRIDE_SETTLE_RATE * Math.max(0, dtSeconds));
+    return { x, y, distanceTiles: 0, strideLiftPx: lift < STRIDE_SETTLED_PX ? 0 : lift };
+  }
+  const step = Math.hypot(x - previous.x, y - previous.y);
+  const distanceTiles = previous.distanceTiles + (step > MAX_STRIDE_STEP_TILES ? 0 : step);
+  return { x, y, distanceTiles, strideLiftPx: strideLift(distanceTiles / WALK_STRIDE_TILES_PER_FRAME) };
+}
+
+/** Without a walk cycle, the feet of a moving actor follow the clock at WALK_ANIM_FPS. */
+export function sampleLivingMotion(
+  timeSec: number, phaseOffset: number, isMoving: boolean, walkCycle?: WalkCycle,
+) {
   const t = timeSec + phaseOffset;
   const blinkTime = ((t % BLINK_INTERVAL_SEC) + BLINK_INTERVAL_SEC) % BLINK_INTERVAL_SEC;
+  const walkFrames = walkCycle ? walkCycle.distanceTiles / WALK_STRIDE_TILES_PER_FRAME : t * WALK_ANIM_FPS;
+  const frame = Math.floor(walkFrames) % WALK_CYCLE_FRAMES;
   return {
-    walkFrameIndex: isMoving ? ((Math.floor(t * WALK_ANIM_FPS) % 4) + 4) % 4 : 0,
-    /** One smooth rise and fall of the body for every four walk frames. */
-    strideLiftPx: isMoving ? STRIDE_LIFT_PX * Math.abs(Math.sin(t * WALK_ANIM_FPS * Math.PI / 4)) : 0,
+    walkFrameIndex: isMoving ? (frame + WALK_CYCLE_FRAMES) % WALK_CYCLE_FRAMES : 0,
+    strideLiftPx: walkCycle?.strideLiftPx ?? (isMoving ? strideLift(walkFrames) : 0),
     breathOffsetPx: Math.round(Math.sin(t * Math.PI * 2 / BREATH_CYCLE_SEC)),
     isBlinking: blinkTime >= BLINK_INTERVAL_SEC - BLINK_DURATION_SEC,
   };

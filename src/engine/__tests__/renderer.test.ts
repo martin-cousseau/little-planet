@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEPTH_FOOT_BIAS, isDepthOccluded, IsoRenderer } from '../renderer';
 import { MAX_ZOOM, MIN_ZOOM, tileToWorldCenter, worldToScreen } from '../isoMath';
+import { NB3_CELL_HEIGHT, NB3_CELL_WIDTH, NB3_SHEET_COLS, NB3_SHEET_ROWS } from '../paperDoll';
+import { OFFLINE_PARTNER_SPEED_TILES_PER_SEC } from '../offlinePartnerAi';
+import { PLAYER_WALK_SPEED_TILES_PER_SEC, WALK_STRIDE_TILES_PER_FRAME } from '../pathfinding';
 import type { WorldSceneState } from '../types';
 
 function fixture() {
@@ -132,5 +135,48 @@ describe('IsoRenderer', () => {
     // Overhead beam occludes ground actor, not mezzanine actor
     expect(isDepthOccluded(220, true, 350, 0)).toBe(true);
     expect(isDepthOccluded(220, true, 230, 4.9)).toBe(false);
+  });
+
+  it('steps every actor by the ground they cover, and stands them on the idle frame when they stop', async () => {
+    const { canvas, ctx, scene } = fixture();
+    const sheet = { width: NB3_CELL_WIDTH * NB3_SHEET_COLS, height: NB3_CELL_HEIGHT * NB3_SHEET_ROWS };
+    const local = { ...scene.players[0]!, position: { x: 0, y: 0, z: 0 } };
+    const partner = { ...local, id: 'partner', isLocal: false, animPhaseOffset: 1.7, position: { x: 0, y: 2, z: 0 } };
+    const renderer = new IsoRenderer(canvas, scene, { imageLoader: async () => sheet as HTMLImageElement });
+    renderer.renderFrame(0);
+    await Promise.resolve();
+
+    /** The sheet columns drawn for the partner and the player, who is sorted last. */
+    function draw(seconds: number, action: 'walk' | 'idle') {
+      ctx.drawImage.mockClear();
+      const at = (actor: typeof local, speed: number) =>
+        ({ ...actor, action, position: { ...actor.position, x: seconds * speed } });
+      renderer.setScene({
+        ...scene, players: [at(local, PLAYER_WALK_SPEED_TILES_PER_SEC), at(partner, OFFLINE_PARTNER_SPEED_TILES_PER_SEC)],
+      });
+      renderer.renderFrame(seconds * 1000);
+      const drawn = new Map(renderer.getSpeechAnchors().map(({ entityId }, i) =>
+        [entityId, ctx.drawImage.mock.calls.filter(([image]) => image === sheet)[i]![1] / NB3_CELL_WIDTH]));
+      return { local: drawn.get('local'), partner: drawn.get('partner') };
+    }
+
+    const seconds = 2;
+    const changes = { local: 0, partner: 0 };
+    const columns: number[] = [];
+    let before = draw(0, 'walk');
+    for (let i = 1; i <= seconds * 60; i++) {
+      const now = draw(i / 60, 'walk');
+      if (now.local !== before.local) {
+        changes.local++;
+        columns.push(now.local!);
+      }
+      if (now.partner !== before.partner) changes.partner++;
+      before = now;
+    }
+    expect(columns.slice(0, 6)).toEqual([1, 0, 2, 0, 1, 0]);
+    expect(changes.local).toBe(Math.floor(seconds * PLAYER_WALK_SPEED_TILES_PER_SEC / WALK_STRIDE_TILES_PER_FRAME));
+    expect(changes.partner).toBe(Math.floor(seconds * OFFLINE_PARTNER_SPEED_TILES_PER_SEC / WALK_STRIDE_TILES_PER_FRAME));
+    expect(draw(seconds + 1 / 60, 'idle')).toEqual({ local: 0, partner: 0 });
+    renderer.destroy();
   });
 });

@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
-  BLINK_INTERVAL_SEC, BREATH_CYCLE_SEC, PLAYER_WALK_SPEED_PX_PER_SEC, PLAYER_WALK_SPEED_TILES_PER_SEC, WALK_ANIM_FPS,
-  buildWalkGrid, canMoveBetween, findPath, getElevationAt, isWalkable, sampleLivingMotion,
+  BLINK_INTERVAL_SEC, BREATH_CYCLE_SEC, MAX_STRIDE_STEP_TILES, PLAYER_WALK_SPEED_PX_PER_SEC,
+  PLAYER_WALK_SPEED_TILES_PER_SEC, STRIDE_LIFT_PX, WALK_ANIM_FPS, WALK_CYCLE_FRAMES, WALK_STRIDE_TILES_PER_FRAME,
+  advanceWalkCycle, buildWalkGrid, canMoveBetween, findPath, getElevationAt, isWalkable, sampleLivingMotion,
   slideMove, stepPathFollower,
 } from '../pathfinding';
 import { tileToWorldCenter as center } from '../isoMath';
+import { OFFLINE_PARTNER_SPEED_TILES_PER_SEC } from '../offlinePartnerAi';
 import type { FurniturePlacement } from '../types';
 
 const prop: FurniturePlacement = {
@@ -96,5 +98,85 @@ describe('kinematics', () => {
     expect(sampleLivingMotion(BLINK_INTERVAL_SEC - 0.05, 0, false).isBlinking).toBe(true);
     expect(sampleLivingMotion(1.1 / WALK_ANIM_FPS, 0, true).walkFrameIndex).toBe(1);
     expect(sampleLivingMotion(1.1 / WALK_ANIM_FPS, 0, false).walkFrameIndex).toBe(0);
+  });
+});
+
+describe('walk cycle', () => {
+  const DT = 1 / 60;
+
+  /** Walks diagonally over the ground and returns every change of the walk frame. */
+  function walk(tilesPerSec: number, seconds: number) {
+    const heading = Math.SQRT1_2 * tilesPerSec;
+    let cycle = advanceWalkCycle(undefined, start, true, 0);
+    const changes: { frame: number; tiles: number }[] = [];
+    let frame = 0;
+    let highestLift = 0;
+    for (let i = 1; i <= Math.round(seconds / DT); i++) {
+      const at = i * DT * heading;
+      cycle = advanceWalkCycle(cycle, { x: at, y: at }, true, DT);
+      const motion = sampleLivingMotion(i * DT, 1.7, true, cycle);
+      highestLift = Math.max(highestLift, motion.strideLiftPx);
+      if (motion.walkFrameIndex !== frame) {
+        frame = motion.walkFrameIndex;
+        changes.push({ frame, tiles: i * DT * tilesPerSec });
+      }
+    }
+    return { cycle, changes, highestLift };
+  }
+
+  it('covers 2.4 to 2.6 tiles of ground with a full cycle, at any speed', () => {
+    expect(WALK_STRIDE_TILES_PER_FRAME * WALK_CYCLE_FRAMES).toBeGreaterThanOrEqual(2.4);
+    expect(WALK_STRIDE_TILES_PER_FRAME * WALK_CYCLE_FRAMES).toBeLessThanOrEqual(2.6);
+    for (const speed of [PLAYER_WALK_SPEED_TILES_PER_SEC, OFFLINE_PARTNER_SPEED_TILES_PER_SEC]) {
+      const { changes, highestLift } = walk(speed, 3);
+      expect(changes.slice(0, 5).map(({ frame }) => frame)).toEqual([1, 2, 3, 0, 1]);
+      // Accurate to the ground covered between two rendered frames.
+      expect(Math.abs(changes[3]!.tiles - 2.6)).toBeLessThanOrEqual(speed * DT);
+      expect(highestLift).toBeCloseTo(STRIDE_LIFT_PX, 1);
+    }
+  });
+
+  it('steps slower for a slower partner, in proportion to the speed', () => {
+    const player = walk(PLAYER_WALK_SPEED_TILES_PER_SEC, 10).changes.length;
+    const partner = walk(OFFLINE_PARTNER_SPEED_TILES_PER_SEC, 10).changes.length;
+    expect(player / 10).toBeCloseTo(PLAYER_WALK_SPEED_TILES_PER_SEC / WALK_STRIDE_TILES_PER_FRAME, 0);
+    expect(partner / player).toBeCloseTo(OFFLINE_PARTNER_SPEED_TILES_PER_SEC / PLAYER_WALK_SPEED_TILES_PER_SEC, 1);
+    expect(player / 10).toBeLessThan(12.5);
+  });
+
+  it('holds the pose of a walker who gains no ground, and ignores teleports', () => {
+    const { cycle } = walk(PLAYER_WALK_SPEED_TILES_PER_SEC, 0.15);
+    expect(advanceWalkCycle(cycle, cycle, true, 1)).toEqual(cycle);
+    const far = { x: cycle.x + MAX_STRIDE_STEP_TILES, y: cycle.y + 1 };
+    expect(advanceWalkCycle(cycle, far, true, DT)).toEqual({ ...cycle, ...far });
+  });
+
+  it('stands still on frame 0 at once, while the body sinks back without a jump', () => {
+    let { cycle } = walk(PLAYER_WALK_SPEED_TILES_PER_SEC, 0.2);
+    expect(sampleLivingMotion(0, 0, true, cycle).walkFrameIndex).not.toBe(0);
+    let lift = cycle.strideLiftPx;
+    expect(lift).toBeGreaterThan(1.5);
+    let frames = 0;
+    while (lift > 0) {
+      cycle = advanceWalkCycle(cycle, cycle, false, DT);
+      const motion = sampleLivingMotion(0, 0, false, cycle);
+      expect(motion.walkFrameIndex).toBe(0);
+      expect(motion.strideLiftPx).toBeLessThan(lift);
+      expect(lift - motion.strideLiftPx).toBeLessThan(STRIDE_LIFT_PX / 3);
+      lift = motion.strideLiftPx;
+      frames++;
+    }
+    expect(frames * DT).toBeLessThan(0.3);
+    // The next walk starts from the first frame again.
+    expect(cycle.distanceTiles).toBe(0);
+  });
+
+  it('falls back to a calm clock when no distance is known', () => {
+    expect(WALK_ANIM_FPS).toBeGreaterThanOrEqual(6);
+    expect(WALK_ANIM_FPS).toBeLessThanOrEqual(6.5);
+    const frames = [0.5, 1.5, 2.5, 3.5, 4.5].map(n => sampleLivingMotion(n / WALK_ANIM_FPS, 0, true).walkFrameIndex);
+    expect(frames).toEqual([0, 1, 2, 3, 0]);
+    expect(sampleLivingMotion(2 / WALK_ANIM_FPS, 0, true).strideLiftPx).toBeCloseTo(STRIDE_LIFT_PX);
+    expect(sampleLivingMotion(2 / WALK_ANIM_FPS, 0, false).strideLiftPx).toBe(0);
   });
 });

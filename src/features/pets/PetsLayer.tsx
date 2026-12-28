@@ -10,7 +10,7 @@ import { depthOrder, withFurniture } from '../build/placement';
 import { FilledHeart } from '../shared/icons';
 import { callTo, createMotion, pat, stepPet, type PetMotion } from './petAi';
 import { createPetDeathMachine, type PetDeathStage } from './petDeath';
-import { computePetLifePct, isPetNeglectedToDeath } from './petLife';
+import { isPetNeglectedToDeath } from './petLife';
 import { PetReaperSequence, ReaperStormVignette } from './PetReaperOverlay';
 import { usePetStore } from './petStore';
 import { PetSprite } from './PetSprite';
@@ -26,8 +26,6 @@ const FEET = 18.4 * PIXEL;
 const MAX_STEP_SECONDS = 0.1;
 /** How often drifting energy is copied to the store, for the drawer. */
 const VITALS_MS = 5000;
-/** How often map life bars refresh to reflect silent neglect decay. */
-const LIFE_POLL_MS = 5000;
 
 /** What is drawn differently. Positions change every frame and skip React. */
 interface Look {
@@ -60,13 +58,12 @@ function pickVignetteStage(stages: Record<string, PetDeathStage>): PetDeathStage
 }
 
 function PetActor({
-  pet, look, heart, lifePct, deathStage, interactive, onPat, register,
+  pet, look, heart, deathStage, interactive, onPat, register,
 }: {
   pet: Pet;
   look: Look;
   /** Counts up with every pat. 0 shows no heart. */
   heart: number;
-  lifePct: number;
   deathStage: PetDeathStage;
   interactive: boolean;
   onPat: (id: string) => void;
@@ -127,27 +124,15 @@ function PetActor({
       {isDying ? (
         <PetReaperSequence stage={deathStage} />
       ) : (
-        <span className="pointer-events-none absolute left-0" style={{ top: -FEET - 6 }}>
+        <span className="pointer-events-none absolute left-0" style={{ top: -FEET - 4 }}>
           <span className="lp-unzoom absolute block">
             {heart > 0 && (
-              <span key={heart} className="lp-heart absolute -left-2.5 -top-11 block">
+              <span key={heart} className="lp-heart absolute -left-2.5 -top-9 block">
                 <FilledHeart />
               </span>
             )}
-            <span className="lp-pet-name lp-glass-panel absolute bottom-2.5 block w-max -translate-x-1/2 rounded-full px-2.5 py-1 text-[11px] font-semibold leading-none">
+            <span className="lp-pet-name lp-glass-panel absolute bottom-0 block w-max -translate-x-1/2 rounded-full px-2.5 py-1 text-[11px] font-semibold leading-none">
               {pet.name}
-            </span>
-            <span
-              role="meter"
-              aria-label={'Life of ' + pet.name}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={lifePct}
-              className="lp-pet-life-track absolute bottom-0 left-0 block -translate-x-1/2"
-            >
-              <span className="lp-pet-life-bg block">
-                <span className="lp-pet-life-fill block" style={{ width: lifePct + '%' }} />
-              </span>
             </span>
           </span>
         </span>
@@ -175,13 +160,11 @@ export function PetsLayer({ grid, interactive = true }: { grid: WalkGrid; intera
   const [looks, setLooks] = useState<Record<string, Look>>({});
   const [hearts, setHearts] = useState<Record<string, number>>({});
   const [deathStages, setDeathStages] = useState<Record<string, PetDeathStage>>({});
-  const [lifeNowMs, setLifeNowMs] = useState<number>(() => Date.now());
 
   useEffect(() => {
     const deathMachine = deathMachineRef.current!;
     let raf = 0;
     let previous: number | undefined;
-    let lastLifePoll = 0;
     let handledCall = usePetStore.getState().call?.id;
     let handledReaper = usePetStore.getState().reaperTrigger?.id;
 
@@ -193,11 +176,6 @@ export function PetsLayer({ grid, interactive = true }: { grid: WalkGrid; intera
       const { pets: current, call, reaperTrigger, setVitals } = usePetStore.getState();
       const changed: Record<string, Look> = {};
       let deathChanged = false;
-
-      if (now - lastLifePoll >= LIFE_POLL_MS) {
-        lastLifePoll = now;
-        setLifeNowMs(wallNow);
-      }
 
       if (reaperTrigger && reaperTrigger.id !== handledReaper) {
         handledReaper = reaperTrigger.id;
@@ -227,7 +205,6 @@ export function PetsLayer({ grid, interactive = true }: { grid: WalkGrid; intera
           if (pet.last_petted_at && pet.last_petted_at !== roamer.petted) {
             roamer.motion = pat(roamer.motion, pet.energy);
             setHearts((all) => ({ ...all, [pet.id]: (all[pet.id] ?? 0) + 1 }));
-            setLifeNowMs(wallNow);
           }
           roamer.petted = pet.last_petted_at;
           if (call && call.id !== handledCall && call.petId === pet.id) {
@@ -294,14 +271,12 @@ export function PetsLayer({ grid, interactive = true }: { grid: WalkGrid; intera
       {pets.map((pet) => {
         const look = looks[pet.id];
         const stage = deathStages[pet.id] ?? 'alive';
-        const lifePct = stage === 'alive' ? computePetLifePct(pet, lifeNowMs) : 0;
         return (
           <PetActor
             key={pet.id}
             pet={pet}
             look={look ?? { activity: 'idle', facing: 'right', mood: pet.mood }}
             heart={hearts[pet.id] ?? 0}
-            lifePct={lifePct}
             deathStage={stage}
             interactive={interactive}
             onPat={handlePat}

@@ -18,6 +18,7 @@ import {
   CheckIcon,
   ChevronDownIcon,
   CloseIcon,
+  GearIcon,
   LockIcon,
   MessageIcon,
   PencilIcon,
@@ -26,6 +27,7 @@ import {
   SmileIcon,
 } from './icons';
 import { PartnerRenameForm } from './PartnerRename';
+import { SettingsSheet } from './SettingsSheet';
 import { WardrobeSheet } from './WardrobeSheet';
 
 export interface EspressoHudProps {
@@ -52,6 +54,10 @@ const COUNTER_FROM = CHAT_MAX_LENGTH - 20;
 /** 40px to look at, 46px to touch. */
 const ICON_BUTTON =
   'lp-glass-pill relative flex h-10 w-10 items-center justify-center rounded-full after:absolute after:-inset-[3px] after:rounded-full hover:bg-[var(--lp-glass-bg-hover)] aria-expanded:bg-[var(--lp-glass-bg-hover)] aria-expanded:border-[var(--lp-glass-border-focus)]';
+
+/** The round buttons stacked in the bottom-right corner. */
+const CORNER_BUTTON =
+  'lp-glass-pill pointer-events-auto relative flex h-12 w-12 items-center justify-center rounded-full transition-colors hover:bg-[var(--lp-glass-bg-hover)]';
 
 const BAR_BUTTON =
   'flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--lp-glass-muted)] transition-colors hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)] aria-expanded:text-[var(--lp-glass-ink)]';
@@ -135,6 +141,8 @@ export function EspressoHud({
   const isChatOpen = activeSheet === 'chat';
   const isHubSwitcherOpen = activeSheet === 'hub-switcher';
   const isWardrobeOpen = activeSheet === 'wardrobe';
+  const isSettingsOpen = activeSheet === 'settings';
+  const isModalOpen = isWardrobeOpen || isSettingsOpen;
 
   // The bar is always there, so an open chat means a focused field. Letting go
   // of it closes the keyboard and gives the movement keys back.
@@ -229,8 +237,8 @@ export function EspressoHud({
   return (
     <div ref={hudRef} className="pointer-events-none fixed inset-0 z-20">
       <header
-        // Behind the wardrobe nothing can take the focus. The chat field would close it.
-        inert={isWardrobeOpen}
+        // Behind a modal sheet nothing can take the focus. The chat field would close it.
+        inert={isModalOpen}
         className="fixed inset-x-0 top-0 flex items-start justify-between gap-3"
         style={{
           paddingTop: 'calc(var(--safe-top) + 12px)',
@@ -363,9 +371,9 @@ export function EspressoHud({
         </div>
       )}
 
-      {/* Retractable chat control anchored on the bottom-right */}
+      {/* Settings above the retractable chat control, anchored on the bottom-right */}
       <div
-        inert={isWardrobeOpen}
+        inert={isModalOpen}
         className="fixed inset-x-0 bottom-0 flex justify-end"
         style={{
           paddingBottom: 'calc(var(--safe-bottom) + 12px)',
@@ -454,18 +462,33 @@ export function EspressoHud({
             </form>
           </div>
         ) : (
-          <button
-            type="button"
-            onClick={() => setActiveSheet('chat')}
-            aria-expanded={false}
-            aria-label="Open chat"
-            title="Chat"
-            className="lp-glass-pill pointer-events-auto relative flex h-12 w-12 items-center justify-center rounded-full transition-colors hover:bg-[var(--lp-glass-bg-hover)]"
-          >
-            <MessageIcon size={20} />
-          </button>
+          <div className="flex flex-col gap-2.5">
+            <button
+              type="button"
+              onClick={() => toggleSheet('settings')}
+              aria-expanded={isSettingsOpen}
+              aria-haspopup="dialog"
+              aria-label="Settings"
+              title="Settings"
+              className={CORNER_BUTTON}
+            >
+              <GearIcon size={20} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveSheet('chat')}
+              aria-expanded={false}
+              aria-label="Open chat"
+              title="Chat"
+              className={CORNER_BUTTON}
+            >
+              <MessageIcon size={20} />
+            </button>
+          </div>
         )}
       </div>
+
+      {isSettingsOpen && <SettingsSheet onClose={() => setActiveSheet('none')} />}
 
       {isWardrobeOpen && (
         <WardrobeSheet

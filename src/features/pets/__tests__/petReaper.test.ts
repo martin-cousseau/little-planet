@@ -1,4 +1,8 @@
+// @vitest-environment happy-dom
+import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createAtriumWorld } from '@/engine/atriumWorld';
+import { byLabel, mockFrames, mount } from '../../shared/__tests__/dom';
 import { mockProxy, SCOPE } from '../../shared/__tests__/server';
 import {
   createPetDeathMachine,
@@ -12,6 +16,8 @@ import {
   PET_NEGLECT_LIFETIME_HOURS,
   PET_NEGLECT_LIFETIME_MS,
 } from '../petLife';
+import { PetsDrawer } from '../PetsDrawer';
+import { PetsLayer } from '../PetsLayer';
 import { usePetStore } from '../petStore';
 
 const store = usePetStore.getState;
@@ -136,5 +142,61 @@ describe('tragic lightning + Grim Reaper death state machine', () => {
     store().triggerReaperForTest(pet.id);
     expect(store().reaperTrigger).toMatchObject({ petId: pet.id });
     expect(store().notice).toBeNull();
+  });
+});
+
+describe('where a pet shows its life', () => {
+  const { grid } = createAtriumWorld();
+  const METERS = '[role="meter"], [role="progressbar"]';
+  const FRAME_MS = 100;
+
+  async function adoptNeglected(hours: number) {
+    const pet = (await store().adoptPet({ species: 'cat', name: 'Mochi' }))!;
+    const since = new Date(Date.now() - hours * HOUR_MS).toISOString();
+    usePetStore.setState({ pets: [{ ...pet, created_at: since, last_petted_at: since }] });
+    return pet;
+  }
+
+  it('draws no life bar over a pet on the map', async () => {
+    const frame = mockFrames();
+    await adoptNeglected(18);
+    const map = await mount(createElement(PetsLayer, { grid }));
+    await frame(FRAME_MS);
+    const actor = byLabel('Pet Mochi')!;
+    expect(actor.dataset.deathStage).toBe('alive');
+    expect(actor.textContent).toBe('Mochi');
+    expect(map.container.querySelector(METERS)).toBeNull();
+    expect(map.container.innerHTML).not.toMatch(/Life of|life-(track|bg|fill)/);
+    await map.unmount();
+  });
+
+  it('draws the red life bar inside the Pets menu', async () => {
+    await adoptNeglected(18);
+    const menu = await mount(createElement(PetsDrawer, { onClose: () => {} }));
+    const meters = document.querySelectorAll(METERS);
+    expect(meters).toHaveLength(1);
+    expect(meters[0]!.getAttribute('aria-label')).toBe('Life of Mochi');
+    expect(meters[0]!.getAttribute('aria-valuenow')).toBe('50');
+    const fill = meters[0]!.firstElementChild as HTMLElement;
+    expect(fill.style.width).toBe('50%');
+    expect(fill.getAttribute('style')).toContain('#dc2626');
+    await menu.unmount();
+  });
+
+  it('still lets neglect end in lightning, the Reaper and the portal on the map', async () => {
+    const frame = mockFrames();
+    await adoptNeglected(PET_NEGLECT_LIFETIME_HOURS + 1);
+    const map = await mount(createElement(PetsLayer, { grid }));
+    const stages: (string | undefined)[] = [];
+    for (let elapsed = 0; elapsed < PET_DEATH_TIMINGS.totalDurationMs + 1000; elapsed += FRAME_MS) {
+      await frame(FRAME_MS);
+      const stage = byLabel('Pet Mochi')?.dataset.deathStage;
+      if (stage !== stages.at(-1)) stages.push(stage);
+      expect(map.container.querySelector(METERS)).toBeNull();
+    }
+    expect(stages).toEqual(['lightning', 'reaper', 'portal_descent', undefined]);
+    expect(store().pets).toEqual([]);
+    expect(store().notice).toBeNull();
+    await map.unmount();
   });
 });
