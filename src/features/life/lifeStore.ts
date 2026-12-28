@@ -391,7 +391,16 @@ export const useLifeStore = create<LifeStore>()((set, get) => {
     // --- Goals --------------------------------------------------------------
     createGoal(input) {
       const row = tidyGoal(input);
-      return row.title ? createRow('goals', { ...owned(), ...row }) : refuse('Give the goal a title.');
+      if (!row.title) return refuse('Give the goal a title.');
+      const mine = session;
+      const created = { ...owned(), ...row };
+      return createRow('goals', created).then(async (saved) => {
+        if (saved && mine === session) {
+          // Goal inserts keep the client-generated id (unlike same-day check-in replacement).
+          await usePlanetRewardsStore.getState().awardGoalCreated(created.id);
+        }
+        return saved;
+      });
     },
     updateGoal(id, patch) {
       const row = tidyGoal(patch);

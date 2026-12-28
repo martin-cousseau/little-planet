@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import {
   awardDailyCheckin as awardDailyCheckinRpc,
+  awardGoalCreated as awardGoalCreatedRpc,
   getSpaceCoinBalance,
   isNotConfigured,
 } from '@/lib/supabase/client';
@@ -60,6 +61,73 @@ export function checkinSourceRef(userId: string, date: string): string {
     throw new Error('userId is required for checkinSourceRef');
   }
   return `${DAILY_CHECKIN_REASON}:${cleanUser}:${normalizeCheckinDate(date)}`;
+}
+
+export const GOAL_CREATED_COIN_REWARD = 5;
+export const GOAL_CREATED_REASON = 'goal_created';
+export const GOAL_CREATED_TOAST_MESSAGE = `+${GOAL_CREATED_COIN_REWARD} Sunlit Coins added to Planet Balance`;
+
+/** Stable idempotency key for the reward earned by adding one goal: `goal_created:<goal_id>`. */
+export function goalCreatedSourceRef(goalId: string): string {
+  const cleanGoal = goalId.trim();
+  if (!cleanGoal) {
+    throw new Error('goalId is required for goalCreatedSourceRef');
+  }
+  return `${GOAL_CREATED_REASON}:${cleanGoal}`;
+}
+
+/**
+ * Pure in-memory ledger apply function for the new-goal reward.
+ * Awards `GOAL_CREATED_COIN_REWARD` (5) once per `(spaceId, goalId)`.
+ * Re-applying for the same goal leaves the ledger and balance unchanged.
+ */
+export function applyGoalCreatedReward(
+  ledger: readonly SharedCoinLedgerEntry[],
+  {
+    spaceId,
+    userId,
+    goalId,
+    amount = GOAL_CREATED_COIN_REWARD,
+    createdAt,
+  }: {
+    spaceId: string;
+    userId: string;
+    goalId: string;
+    amount?: number;
+    createdAt?: string;
+  },
+): ApplyDailyCheckinRewardResult {
+  const cleanSpace = spaceId.trim();
+  if (!cleanSpace) {
+    throw new Error('spaceId is required for applyGoalCreatedReward');
+  }
+  const sourceRef = goalCreatedSourceRef(goalId);
+  const exists = ledger.some(
+    (entry) => entry.spaceId === cleanSpace && entry.sourceRef === sourceRef,
+  );
+  if (exists) {
+    return {
+      awarded: false,
+      balance: getSpaceBalance(ledger, cleanSpace),
+      ledger,
+      sourceRef,
+    };
+  }
+  const nextEntry: SharedCoinLedgerEntry = {
+    spaceId: cleanSpace,
+    userId: userId.trim(),
+    delta: amount,
+    reason: GOAL_CREATED_REASON,
+    sourceRef,
+    ...(createdAt ? { createdAt } : {}),
+  };
+  const nextLedger: readonly SharedCoinLedgerEntry[] = [...ledger, nextEntry];
+  return {
+    awarded: true,
+    balance: getSpaceBalance(nextLedger, cleanSpace),
+    ledger: nextLedger,
+    sourceRef,
+  };
 }
 
 /** Sums the shared Sunlit Coin balance for a single `spaceId`. */
@@ -156,6 +224,7 @@ export interface PlanetRewardsActions {
   hydrate: (scope: Pick<FeatureScope, 'spaceId' | 'userId'>) => Promise<void>;
   refresh: () => Promise<void>;
   awardDailyCheckin: (checkinDate: string) => Promise<DailyCheckinRewardResult>;
+  awardGoalCreated: (goalId: string) => Promise<DailyCheckinRewardResult>;
   recordConfirmedClaim: (checkinDate: string, claimed: boolean) => void;
   syncLocalGymBalance: () => void;
   dismissToast: () => void;
@@ -258,6 +327,38 @@ export const usePlanetRewardsStore = create<PlanetRewardsStore>()((set, get) => 
             amount: DAILY_CHECKIN_COIN_REWARD,
             balance: applied.balance,
             date: day,
+          }
+        : null,
+    });
+    return { awarded: applied.awarded, balance: applied.balance };
+  }
+
+
+  function applyLocalGoalAward(
+    spaceId: string,
+    userId: string,
+    goalId: string,
+  ): DailyCheckinRewardResult {
+    const applied = applyGoalCreatedReward(get().localLedger, {
+      spaceId,
+      userId,
+      goalId,
+      createdAt: new Date().toISOString(),
+    });
+    set({
+      localLedger: applied.ledger,
+      balance: applied.balance,
+      mode: 'local',
+      status: 'ready',
+      hasBalance: true,
+      balanceError: false,
+      toast: applied.awarded
+        ? {
+            id: ++toastSeq,
+            message: GOAL_CREATED_TOAST_MESSAGE,
+            amount: GOAL_CREATED_COIN_REWARD,
+            balance: applied.balance,
+            date: goalId,
           }
         : null,
     });
@@ -396,7 +497,61 @@ export const usePlanetRewardsStore = create<PlanetRewardsStore>()((set, get) => 
       }
     },
 
+
+    async awardGoalCreated(goalId) {
+      const cleanGoal = goalId.trim();
+      const target = scope;
+      const mine = session;
+      revision++;
+
+      if (!cleanGoal) return { awarded: false, balance: get().balance };
+
+      if (!target.spaceId || !target.userId) {
+        return applyLocalGoalAward(target.spaceId ?? LOCAL_OWNER, target.userId ?? LOCAL_OWNER, cleanGoal);
+      }
+
+      pendingAwards++;
+      try {
+        const result = await awardGoalCreatedRpc(target.spaceId, cleanGoal);
+        if (mine !== session) return { awarded: false, balance: get().balance };
+        revision++;
+        set({
+          balance: result.balance,
+          localGymBalance: 0,
+          mode: 'remote',
+          status: 'ready',
+          hasBalance: true,
+          balanceError: false,
+          toast: result.awarded
+            ? {
+                id: ++toastSeq,
+                message: GOAL_CREATED_TOAST_MESSAGE,
+                amount: GOAL_CREATED_COIN_REWARD,
+                balance: result.balance,
+                date: cleanGoal,
+              }
+            : null,
+        });
+        if (result.awarded) {
+          notifyRemoteAwardListeners(target.spaceId);
+        }
+        return result;
+      } catch (error) {
+        if (mine !== session) return { awarded: false, balance: get().balance };
+        if (isNotConfigured(error)) {
+          return applyLocalGoalAward(target.spaceId, target.userId, cleanGoal);
+        }
+        // Keep the saved goal intact even if the reward RPC is unreachable or not migrated yet.
+        return { awarded: false, balance: get().balance };
+      } finally {
+        if (mine === session && pendingAwards > 0) {
+          pendingAwards--;
+        }
+      }
+    },
+
     recordConfirmedClaim(checkinDate, claimed) {
+
       const day = normalizeCheckinDate(checkinDate);
       if (get().confirmedClaims[day] === claimed) return;
       set((state) => ({

@@ -667,6 +667,26 @@ export async function awardDailyCheckin(
   };
 }
 
+/**
+ * Awards +5 Sunlit Coins to the shared space balance for a goal the caller
+ * just created. Safe to retry; a second call for the same goal returns
+ * awarded false and the unchanged balance.
+ */
+export async function awardGoalCreated(
+  spaceId: string,
+  goalId: string,
+): Promise<DailyCheckinAwardResult> {
+  const result = await call<DailyCheckinAwardResult | DailyCheckinAwardResult[]>('rpc', {
+    name: 'award_goal_created',
+    args: { p_space_id: spaceId, p_goal_id: goalId },
+  });
+  const row = Array.isArray(result) ? result[0] : result;
+  return {
+    awarded: Boolean(row?.awarded),
+    balance: typeof row?.balance === 'number' ? row.balance : 0,
+  };
+}
+
 /** Reads the shared Sunlit Coin balance for a space. */
 export async function getSpaceCoinBalance(spaceId: string): Promise<number> {
   const result = await call<number | { balance: number } | { balance: number }[]>('rpc', {

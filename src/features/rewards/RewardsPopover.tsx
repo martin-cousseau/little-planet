@@ -296,8 +296,8 @@ export function RewardsPopover({
 
           <p className={`text-xs leading-relaxed ${QUIET}`}>
             {isClaimed
-              ? 'A new reward is available on your next day.'
-              : 'Workouts earn coins and unlock room gifts.'}
+              ? 'A new reward is available on your next day. Adding a goal earns +5 Sunlit Coins.'
+              : 'Adding a goal earns +5 Sunlit Coins. Workouts earn coins and unlock room gifts.'}
           </p>
         </div>
       </section>

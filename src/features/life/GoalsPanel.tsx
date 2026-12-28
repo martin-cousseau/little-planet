@@ -3,6 +3,8 @@
 import { useState } from 'react';
 import { PencilIcon } from '@/hud/icons';
 import { useWorldStore } from '@/store/worldStore';
+import { audioEngine } from '@/lib/audio';
+import { usePlanetRewardsStore } from '../rewards/checkinRewards';
 import { TrashIcon } from '../shared/icons';
 import {
   Choices, DeleteButton, Empty, Field, Group, ICON_BUTTON, QUIET, SectionTitle, TextInput, Toggle,
@@ -46,7 +48,16 @@ function GoalForm() {
         event.preventDefault();
         const { id, ...input } = draft;
         const { createGoal, updateGoal } = useLifeStore.getState();
-        void save(() => (id ? updateGoal(id, input) : createGoal(input)));
+        void save(async () => {
+          if (id) return updateGoal(id, input);
+          const before = usePlanetRewardsStore.getState().toast?.id ?? null;
+          const saved = await createGoal(input);
+          const toast = usePlanetRewardsStore.getState().toast;
+          if (saved && toast && toast.id !== before) {
+            audioEngine.play('reward.coinCascade', { coins: toast.amount });
+          }
+          return saved;
+        });
       }}
     >
       <Field label="Goal">

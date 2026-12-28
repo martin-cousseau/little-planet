@@ -148,6 +148,14 @@ const rpc = z.discriminatedUnion('name', [
   }),
   z.strictObject({
     action: z.literal('rpc'),
+    name: z.literal('award_goal_created'),
+    args: z.strictObject({
+      p_space_id: z.uuid(),
+      p_goal_id: z.uuid(),
+    }),
+  }),
+  z.strictObject({
+    action: z.literal('rpc'),
     name: z.literal('get_space_coin_balance'),
     args: z.strictObject({ p_space_id: z.uuid() }),
   }),
