@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
-import { createElement } from 'react';
+import { act, createElement, createRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAtriumWorld } from '@/engine/atriumWorld';
-import { byLabel, mockFrames, mount } from '../../shared/__tests__/dom';
+import { PetSimulationController } from '@/engine/petSimController';
+import { mount } from '../../shared/__tests__/dom';
 import { mockProxy, SCOPE } from '../../shared/__tests__/server';
 import {
   createPetDeathMachine,
@@ -10,6 +11,7 @@ import {
   PET_DEATH_TIMINGS,
   type PetDeathStage,
 } from '../petDeath';
+import { PetDeathOverlay, type PetDeathOverlayHandle } from '../PetDeathOverlay';
 import {
   computePetLifePct,
   isPetNeglectedToDeath,
@@ -17,7 +19,6 @@ import {
   PET_NEGLECT_LIFETIME_MS,
 } from '../petLife';
 import { PetsDrawer } from '../PetsDrawer';
-import { PetsLayer } from '../PetsLayer';
 import { usePetStore } from '../petStore';
 
 const store = usePetStore.getState;
@@ -157,16 +158,36 @@ describe('where a pet shows its life', () => {
     return pet;
   }
 
-  it('draws no life bar over a pet on the map', async () => {
-    const frame = mockFrames();
-    await adoptNeglected(18);
-    const map = await mount(createElement(PetsLayer, { grid }));
-    await frame(FRAME_MS);
-    const actor = byLabel('Pet Mochi')!;
-    expect(actor.dataset.deathStage).toBe('alive');
-    expect(actor.textContent).toBe('Mochi');
+  it('draws no life bar or interactive DOM buttons over a living pet on the map', async () => {
+    const pet = await adoptNeglected(18);
+    const overlayRef = createRef<PetDeathOverlayHandle>();
+    const map = await mount(createElement(PetDeathOverlay, { ref: overlayRef }));
+    const sim = new PetSimulationController({
+      baseGrid: grid,
+      onRemovePet: (id) => store().removePet(id),
+      onSyncVitals: (id, vitals) => store().setVitals(id, vitals),
+      onDeathStagesChange: (stages) => {
+        act(() => overlayRef.current?.setDeathStages(stages));
+      },
+    });
+    const entities = sim.step({
+      dtSeconds: FRAME_MS / 1000,
+      nowMs: FRAME_MS,
+      wallNowMs: Date.now(),
+      players: [],
+      placements: [],
+      pets: store().pets,
+      call: null,
+      reaperTrigger: null,
+    });
+    expect(entities).toHaveLength(1);
+    expect(entities[0]!.id).toBe(pet.id);
+    expect(entities[0]!.deathStage).toBeUndefined();
+    // Living pets produce zero DOM nodes on the map overlay (no floating buttons or health bars).
     expect(map.container.querySelector(METERS)).toBeNull();
-    expect(map.container.innerHTML).not.toMatch(/Life of|life-(track|bg|fill)/);
+    expect(map.container.querySelector('button')).toBeNull();
+    expect(map.container.innerHTML).toBe('');
+    sim.destroy();
     await map.unmount();
   });
 
@@ -183,20 +204,62 @@ describe('where a pet shows its life', () => {
     await menu.unmount();
   });
 
-  it('still lets neglect end in lightning, the Reaper and the portal on the map', async () => {
-    const frame = mockFrames();
-    await adoptNeglected(PET_NEGLECT_LIFETIME_HOURS + 1);
-    const map = await mount(createElement(PetsLayer, { grid }));
+  it('still lets neglect end in lightning, the Reaper and the portal pinned to PetAnchor on the map', async () => {
+    const pet = await adoptNeglected(PET_NEGLECT_LIFETIME_HOURS + 1);
+    const overlayRef = createRef<PetDeathOverlayHandle>();
+    const map = await mount(createElement(PetDeathOverlay, { ref: overlayRef }));
+
+    const sim = new PetSimulationController({
+      baseGrid: grid,
+      onRemovePet: (id) => store().removePet(id),
+      onSyncVitals: (id, vitals) => store().setVitals(id, vitals),
+      onDeathStagesChange: (stages) => {
+        act(() => overlayRef.current?.setDeathStages(stages));
+      },
+    });
+
     const stages: (string | undefined)[] = [];
-    for (let elapsed = 0; elapsed < PET_DEATH_TIMINGS.totalDurationMs + 1000; elapsed += FRAME_MS) {
-      await frame(FRAME_MS);
-      const stage = byLabel('Pet Mochi')?.dataset.deathStage;
+    const baseWall = Date.now();
+    for (let elapsed = 0; elapsed <= PET_DEATH_TIMINGS.totalDurationMs + 800; elapsed += FRAME_MS) {
+      const entities = sim.step({
+        dtSeconds: FRAME_MS / 1000,
+        nowMs: elapsed,
+        wallNowMs: baseWall + elapsed,
+        players: [],
+        placements: [],
+        pets: store().pets,
+        call: null,
+        reaperTrigger: null,
+      });
+      if (entities[0]) {
+        overlayRef.current?.updateAnchors([
+          {
+            petId: pet.id,
+            name: pet.name,
+            screenX: 320 + elapsed * 0.01,
+            screenY: 240,
+            groundScreenX: 320 + elapsed * 0.01,
+            groundScreenY: 240,
+            zoom: 1.5,
+            deathStage: entities[0].deathStage ?? 'alive',
+            visible: true,
+          },
+        ]);
+      }
+      const node = map.container.querySelector<HTMLElement>(`[data-pet-id="${pet.id}"]`);
+      const stage = node?.dataset.deathStage;
+      if (node) {
+        expect(node.style.transform).toContain('scale(1.5000)');
+        expect(node.className).toContain('pointer-events-none');
+      }
       if (stage !== stages.at(-1)) stages.push(stage);
       expect(map.container.querySelector(METERS)).toBeNull();
     }
+
     expect(stages).toEqual(['lightning', 'reaper', 'portal_descent', undefined]);
     expect(store().pets).toEqual([]);
     expect(store().notice).toBeNull();
+    sim.destroy();
     await map.unmount();
   });
 });

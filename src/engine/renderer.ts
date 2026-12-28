@@ -13,10 +13,14 @@ import {
   type ImageLoader, type PixelContext, type SpriteImage,
 } from './paperDoll';
 import { advanceWalkCycle, sampleLivingMotion, type WalkCycle } from './pathfinding';
+import {
+  isValidPetNb3Sheet, PET_NB3_CELL_HEIGHT, PET_NB3_CELL_WIDTH, PET_NB3_FOOT_X, PET_NB3_FOOT_Y,
+  PET_SHADOW_ELLIPSE_RATIO, PET_SPRITE_MANIFEST, petNb3SheetCell, resolvePetSheetUrl,
+} from './petSprites';
 import { block, logical } from './pixelBlock';
 import type {
-  FurniturePlacement, PetEntity, PlatePlacement, PlayerEntity, RenderableItem, ScreenBounds, SpeechAnchor,
-  WorldSceneState,
+  FurniturePlacement, PetAnchor, PetEntity, PlatePlacement, PlayerEntity, RenderableItem,
+  ScreenBounds, SpeechAnchor, WorldSceneState,
 } from './types';
 
 /** Behind everything until the plate has loaded and shows the color of its own backdrop. */
@@ -88,12 +92,103 @@ function decodeDepthMap(
   return { source, width, height, depth, overhead };
 }
 
+/** Minimum touch target size (in CSS pixels) for tapping pets on mobile. */
+const PET_MIN_TOUCH_TARGET_PX = 44;
+/** Duration (seconds) of the canvas-native pat heart burst animation. */
+const PET_HEART_BURST_DURATION_SEC = 1.3;
+/** Fade duration (ms) for a dying pet body during portal_descent. */
+const PET_PORTAL_FADE_MS = 750;
+/** Fraction of visible opaque pixels below which a pet is treated as fully occluded by architecture. */
+const PET_OCCLUDED_VISIBILITY_THRESHOLD = 0.15;
+
+interface ActorHitBox {
+  kind: 'player' | 'pet';
+  id: string;
+  /** Tight rendered sprite bounds in canvas-local CSS pixels. */
+  tight: ScreenBounds;
+  /** Padded touch target (>= 44x44 CSS px) centered on the pet body. */
+  padded: ScreenBounds;
+  /** True if > 85% of the pet's sprite pixels were occluded by the 16-bit depth map. */
+  fullyOccluded: boolean;
+  /** Dying pets are non-interactive. */
+  interactive: boolean;
+}
+
+interface PetDeathVisual {
+  rotateRad: number;
+  sinkPx: number;
+  flashAmount: number;
+  darkenFactor: number;
+  satFactor: number;
+  alpha: number;
+}
+
+function getPetDeathVisual(pet: PetEntity): PetDeathVisual | null {
+  const stage = pet.deathStage;
+  if (!stage || stage === 'alive') return null;
+  if (stage === 'gone') {
+    return { rotateRad: Math.PI / 2, sinkPx: 14, flashAmount: 0, darkenFactor: 0.4, satFactor: 0.2, alpha: 0 };
+  }
+  const elapsed = Math.max(0, pet.deathElapsedMs ?? 0);
+  if (stage === 'lightning') {
+    if (elapsed < 280) {
+      const t = elapsed / 280;
+      return {
+        rotateRad: ((-10 * Math.PI) / 180) * t,
+        sinkPx: 0,
+        flashAmount: 1 - t * 0.4,
+        darkenFactor: 1,
+        satFactor: 0.15,
+        alpha: 1,
+      };
+    }
+    if (elapsed < 950) {
+      const t = (elapsed - 280) / (950 - 280);
+      return {
+        rotateRad: ((-10 + 100 * t) * Math.PI) / 180,
+        sinkPx: 4 * t,
+        flashAmount: 0,
+        darkenFactor: 1 - 0.55 * t,
+        satFactor: 0.15 + 0.2 * t,
+        alpha: 1,
+      };
+    }
+    return { rotateRad: Math.PI / 2, sinkPx: 4, flashAmount: 0, darkenFactor: 0.45, satFactor: 0.35, alpha: 1 };
+  }
+  if (stage === 'reaper') {
+    return { rotateRad: Math.PI / 2, sinkPx: 4, flashAmount: 0, darkenFactor: 0.45, satFactor: 0.35, alpha: 1 };
+  }
+  const t = clamp(elapsed / PET_PORTAL_FADE_MS, 0, 1);
+  return {
+    rotateRad: Math.PI / 2,
+    sinkPx: 4 + 10 * t,
+    flashAmount: 0,
+    darkenFactor: 0.4,
+    satFactor: 0.2,
+    alpha: 1 - t,
+  };
+}
+
+function pointInBounds(bounds: ScreenBounds, point: ScreenPoint): boolean {
+  return point.x >= bounds.left && point.x <= bounds.right && point.y >= bounds.top && point.y <= bounds.bottom;
+}
+
+function prefersReducedMotion(): boolean {
+  try {
+    return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  } catch {
+    return false;
+  }
+}
+
 interface RendererOptions {
   /** A shared wrapper can receive gestures from both the canvas and stick overlay. */
   gestureTarget?: HTMLElement;
   imageLoader?: ImageLoader;
   canvasFactory?: typeof createCanvas;
   onSpeechAnchors?: (anchors: SpeechAnchor[]) => void;
+  onPetAnchors?: (anchors: PetAnchor[]) => void;
 }
 
 type Drawable = RenderableItem & (
@@ -118,18 +213,35 @@ function furnitureItem(entity: FurniturePlacement, sprite?: SpriteImage | null):
 function actorItem(entity: PlayerEntity | PetEntity): Drawable {
   const { x, y, z } = entity.position;
   const p = worldToScreen(entity.position, logical);
+  if ('species' in entity) {
+    const spec = PET_SPRITE_MANIFEST[entity.species];
+    const groundZ = entity.groundZ ?? z;
+    const arcOffsetZ = Math.max(0, entity.arcOffsetZ ?? 0);
+    // Slightly tighter footprint than players so greeting pets never deadlock sortRenderables.
+    const aabb = footprintToAABB(x - 0.18, y - 0.18, groundZ, {
+      width: 0.36,
+      depth: 0.36,
+      height: (entity.isPerched ? 0.8 : 0.75) + arcOffsetZ,
+    });
+    const left = p.x - PET_NB3_FOOT_X * spec.renderScale;
+    const top = p.y - PET_NB3_FOOT_Y * spec.renderScale;
+    const screenBounds = {
+      left,
+      top,
+      right: left + PET_NB3_CELL_WIDTH * spec.renderScale,
+      bottom: top + PET_NB3_CELL_HEIGHT * spec.renderScale,
+    };
+    return { kind: 'pet', id: 'pet/' + entity.id, entity, aabb, screenBounds };
+  }
   // Same footprint as slideMove. A wider box would overlap furniture the actor
   // is leaning on, which leaves the depth sort without an answer.
-  const aabb = footprintToAABB(x - 0.2, y - 0.2, z,
-    { width: 0.4, depth: 0.4, height: 'species' in entity ? 1 : 1.8 });
+  const aabb = footprintToAABB(x - 0.2, y - 0.2, z, { width: 0.4, depth: 0.4, height: 1.8 });
   const left = p.x - SPRITE_FOOT.x * AVATAR_SCALE;
   const top = p.y - SPRITE_FOOT.y * AVATAR_SCALE;
   const screenBounds = {
     left, top, right: left + SPRITE_WIDTH * AVATAR_SCALE, bottom: top + SPRITE_HEIGHT * AVATAR_SCALE,
   };
-  return 'species' in entity
-    ? { kind: 'pet', id: 'pet/' + entity.id, entity, aabb, screenBounds }
-    : { kind: 'player', id: 'player/' + entity.id, entity, aabb, screenBounds };
+  return { kind: 'player', id: 'player/' + entity.id, entity, aabb, screenBounds };
 }
 
 /** Identifies an actor from frame to frame, across players and pets. */
@@ -239,6 +351,8 @@ export class IsoRenderer {
   private readonly images = new Map<string, SpriteImage | null | undefined>();
   private readonly gestures: HTMLElement;
   private anchors: SpeechAnchor[] = [];
+  private petAnchors: PetAnchor[] = [];
+  private hitBoxes: ActorHitBox[] = [];
   /** The loaded plate and the version of it that melts into the backdrop. */
   private plate?: { source: SpriteImage; art: SpriteImage };
   private depthMap?: DecodedDepthMap;
@@ -335,6 +449,13 @@ export class IsoRenderer {
   private playerNb3Sheet(player: PlayerEntity): SpriteImage | null {
     const sheet = this.image(nb3SheetUrl(player.outfit));
     return isValidNb3Sheet(sheet) ? sheet : null;
+  }
+
+  private petNb3Sheet(pet: PetEntity): SpriteImage | null {
+    const url = resolvePetSheetUrl(pet.species, pet.variant);
+    if (!url) return null;
+    const sheet = this.image(url);
+    return isValidPetNb3Sheet(sheet) ? sheet : null;
   }
 
   resize(
@@ -472,6 +593,34 @@ export class IsoRenderer {
     return this.anchors;
   }
 
+  getPetAnchors(): readonly PetAnchor[] {
+    return this.petAnchors;
+  }
+
+  /**
+   * Native canvas hit-testing for pets in inverse painter's order (front-to-back).
+   * Pass 1 checks tight visual sprite bounds (blocking taps when a foreground player covers the pet).
+   * Pass 2 applies a 44x44 CSS-px minimum mobile touch target around interactive, visible pets.
+   */
+  pickPet(screen: ScreenPoint): string | null {
+    // Pass 1: Strict visual bounds — foreground players block taps onto pets behind them.
+    for (let i = this.hitBoxes.length - 1; i >= 0; i--) {
+      const box = this.hitBoxes[i]!;
+      if (!pointInBounds(box.tight, screen)) continue;
+      if (box.kind === 'player') return null;
+      if (box.interactive && !box.fullyOccluded) return box.id;
+    }
+
+    // Pass 2: 44 CSS-px minimum touch forgiveness around interactive, non-occluded pets.
+    for (let i = this.hitBoxes.length - 1; i >= 0; i--) {
+      const box = this.hitBoxes[i]!;
+      if (box.kind !== 'pet' || !box.interactive || box.fullyOccluded) continue;
+      if (pointInBounds(box.padded, screen)) return box.id;
+    }
+
+    return null;
+  }
+
   private image(url?: string) {
     if (!url) return null;
     if (!this.images.has(url)) {
@@ -542,25 +691,107 @@ export class IsoRenderer {
     return created;
   }
 
-  private drawShadow(x: number, y: number, strideLiftPx = 0, occluded = false) {
-    const { ctx } = this;
+  private ensureShadowGradient() {
     if (!this.shadow) {
-      this.shadow = ctx.createRadialGradient(0, 0, 0, 0, 0, SHADOW_RADIUS);
+      this.shadow = this.ctx.createRadialGradient(0, 0, 0, 0, 0, SHADOW_RADIUS);
       this.shadow.addColorStop(0, 'rgba(32, 18, 12, 0.38)');
       this.shadow.addColorStop(0.5, 'rgba(32, 18, 12, 0.24)');
       this.shadow.addColorStop(0.82, 'rgba(32, 18, 12, 0.08)');
       this.shadow.addColorStop(1, 'rgba(32, 18, 12, 0)');
     }
+    return this.shadow;
+  }
+
+  private drawShadow(x: number, y: number, strideLiftPx = 0, occluded = false) {
+    const { ctx } = this;
+    const gradient = this.ensureShadowGradient();
     const liftFactor = Math.max(0.86, 1 - strideLiftPx * 0.05);
     ctx.save();
     if (occluded) ctx.globalAlpha = OCCLUDED_SILHOUETTE_ALPHA;
     ctx.translate(x, y);
     ctx.scale(AVATAR_SCALE * liftFactor, (AVATAR_SCALE / 2) * liftFactor);
-    ctx.fillStyle = this.shadow;
+    ctx.fillStyle = gradient;
     ctx.beginPath();
     ctx.arc(0, 0, SHADOW_RADIUS, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
+  }
+
+  /** Grounded 2:1 isometric contact shadow for pets, scaled by species and attenuated by arcOffsetZ. */
+  private drawPetShadow(x: number, y: number, pet: PetEntity, strideLiftWorldPx: number) {
+    const spec = PET_SPRITE_MANIFEST[pet.species];
+    const totalLiftSteps = Math.max(0, pet.arcOffsetZ ?? 0) + strideLiftWorldPx / ELEVATION_STEP_PX;
+    const scale = Math.max(0.38, 1 - totalLiftSteps * 0.16);
+    let alpha = Math.max(0.18, 1 - totalLiftSteps * 0.22);
+    if (pet.deathStage === 'portal_descent') {
+      alpha *= 1 - clamp((pet.deathElapsedMs ?? 0) / PET_PORTAL_FADE_MS, 0, 1);
+    } else if (pet.deathStage === 'gone') {
+      alpha = 0;
+    }
+    if (alpha <= 0.01) return;
+
+    const { ctx } = this;
+    const gradient = this.ensureShadowGradient();
+    const rx = spec.shadowRadiusX * scale;
+    const ry = spec.shadowRadiusX * PET_SHADOW_ELLIPSE_RATIO * scale;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(x, y);
+    ctx.scale(rx / SHADOW_RADIUS, ry / SHADOW_RADIUS);
+    ctx.fillStyle = gradient;
+    ctx.beginPath();
+    ctx.arc(0, 0, SHADOW_RADIUS, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private drawPetSprite(
+    targetCtx: PixelContext,
+    pet: PetEntity,
+    x: number,
+    y: number,
+    scale: number,
+    motion: ReturnType<typeof sampleLivingMotion>,
+    deathVisual: PetDeathVisual | null,
+  ) {
+    if (deathVisual && deathVisual.alpha <= 0) return;
+
+    const needsTransform = deathVisual !== null && (deathVisual.rotateRad !== 0 || deathVisual.sinkPx !== 0);
+    if (needsTransform) {
+      targetCtx.save();
+      const pivotX = x;
+      const pivotY = y - 16 * scale;
+      targetCtx.translate(pivotX, pivotY + deathVisual.sinkPx * scale);
+      if (typeof targetCtx.rotate === 'function') {
+        targetCtx.rotate(deathVisual.rotateRad);
+      }
+      targetCtx.translate(-pivotX, -pivotY);
+    }
+
+    const nb3 = this.petNb3Sheet(pet);
+    if (nb3) {
+      const cell = petNb3SheetCell(pet.facing, pet.routineState, motion.walkFrameIndex, pet.subAnimPhase);
+      const prevSmooth = targetCtx.imageSmoothingEnabled;
+      targetCtx.imageSmoothingEnabled = false;
+      targetCtx.drawImage(
+        nb3,
+        cell.x,
+        cell.y,
+        PET_NB3_CELL_WIDTH,
+        PET_NB3_CELL_HEIGHT,
+        x - PET_NB3_FOOT_X * scale,
+        y - PET_NB3_FOOT_Y * scale,
+        PET_NB3_CELL_WIDTH * scale,
+        PET_NB3_CELL_HEIGHT * scale,
+      );
+      targetCtx.imageSmoothingEnabled = prevSmooth;
+    } else {
+      drawProceduralPet(targetCtx, x, y, PET_NB3_CELL_WIDTH * scale, pet, motion);
+    }
+
+    if (needsTransform) {
+      targetCtx.restore();
+    }
   }
 
   private drawActorSprite(
@@ -571,9 +802,10 @@ export class IsoRenderer {
     cellSize: number,
     motion: ReturnType<typeof sampleLivingMotion>,
     nb3Scale = NB3_RENDER_SCALE,
+    deathVisual: PetDeathVisual | null = null,
   ) {
     if (item.kind === 'pet') {
-      drawProceduralPet(targetCtx, x, y, cellSize, item.entity, motion);
+      this.drawPetSprite(targetCtx, item.entity, x, y, nb3Scale, motion, deathVisual);
       return;
     }
     const player = item.entity;
@@ -611,28 +843,36 @@ export class IsoRenderer {
     item: Extract<Drawable, { kind: 'player' | 'pet' }>,
     x: number,
     y: number,
-    footPoint: ScreenPoint,
+    depthRefPoint: ScreenPoint,
     motion: ReturnType<typeof sampleLivingMotion>,
-  ): boolean {
+    deathVisual: PetDeathVisual | null = null,
+  ): { drawn: boolean; fullyOccluded: boolean } {
     const { depthMap } = this;
     const { plate } = this.scene;
-    if (!depthMap || !plate) return false;
-    const isNb3 = item.kind === 'player' && this.playerNb3Sheet(item.entity) !== null;
-    const scratchW = isNb3 ? NB3_CELL_WIDTH : SCRATCH_SIZE;
-    const scratchH = isNb3 ? NB3_CELL_HEIGHT : SCRATCH_SIZE;
-    const footX = isNb3 ? NB3_FOOT_X : SCRATCH_FOOT_X;
-    const footY = isNb3 ? NB3_FOOT_Y : SCRATCH_FOOT_Y;
-    const worldScale = isNb3 ? NB3_RENDER_SCALE : AVATAR_SCALE;
+    if (!depthMap || !plate) return { drawn: false, fullyOccluded: false };
+
+    const isPet = item.kind === 'pet';
+    const isPlayerNb3 = item.kind === 'player' && this.playerNb3Sheet(item.entity) !== null;
+    const scratchW = isPet ? PET_NB3_CELL_WIDTH : isPlayerNb3 ? NB3_CELL_WIDTH : SCRATCH_SIZE;
+    const scratchH = isPet ? PET_NB3_CELL_HEIGHT : isPlayerNb3 ? NB3_CELL_HEIGHT : SCRATCH_SIZE;
+    const footX = isPet ? PET_NB3_FOOT_X : isPlayerNb3 ? NB3_FOOT_X : SCRATCH_FOOT_X;
+    const footY = isPet ? PET_NB3_FOOT_Y : isPlayerNb3 ? NB3_FOOT_Y : SCRATCH_FOOT_Y;
+    const worldScale = isPet
+      ? PET_SPRITE_MANIFEST[item.entity.species].renderScale
+      : isPlayerNb3
+        ? NB3_RENDER_SCALE
+        : AVATAR_SCALE;
 
     const scratch = this.ensureDepthScratch(actorKey(item.entity), scratchW, scratchH);
-    if (!scratch) return false;
+    if (!scratch) return { drawn: false, fullyOccluded: false };
 
     const { actorCtx, visible, visibleCtx, occluded, occludedCtx } = scratch;
     actorCtx.imageSmoothingEnabled = false;
     actorCtx.clearRect(0, 0, scratchW, scratchH);
-    this.drawActorSprite(actorCtx, item, footX, footY, CELL_SIZE, motion, 1);
+    this.drawActorSprite(actorCtx, item, footX, footY, CELL_SIZE, motion, 1, deathVisual);
 
     const src = actorCtx.getImageData(0, 0, scratchW, scratchH).data;
+    // Strict invariant: only the local player gets a see-through silhouette. Pets NEVER do.
     const seeThrough = isSeeThrough(item.entity);
     const visImg = visibleCtx.createImageData(scratchW, scratchH);
     const occImg = occludedCtx.createImageData(scratchW, scratchH);
@@ -643,7 +883,7 @@ export class IsoRenderer {
     const plateOriginY = plate.originY * plate.scale;
     const invPlateW = depthMap.width / (plate.width * plate.scale);
     const invPlateH = depthMap.height / (plate.height * plate.scale);
-    const avatarFootRow = (footPoint.y + plateOriginY) * invPlateH;
+    const avatarFootRow = (depthRefPoint.y + plateOriginY) * invPlateH;
     const actorZ = item.entity.position.z;
     const dw = depthMap.width;
     const dh = depthMap.height;
@@ -652,6 +892,8 @@ export class IsoRenderer {
 
     let hasVisible = false;
     let hasOccluded = false;
+    let totalOpaquePixels = 0;
+    let visiblePixels = 0;
 
     for (let sy = 0; sy < scratchH; sy++) {
       const wy = y + (sy - footY) * worldScale;
@@ -662,6 +904,7 @@ export class IsoRenderer {
         const o = (sy * scratchW + sx) * 4;
         const a = src[o + 3]!;
         if (a === 0) continue;
+        totalOpaquePixels++;
         let isOcc = false;
         if (rowInBounds) {
           const wx = x + (sx - footX) * worldScale;
@@ -674,17 +917,41 @@ export class IsoRenderer {
         if (isOcc) {
           if (!seeThrough) continue;
           hasOccluded = true;
-          // Soft translucent silhouette tint so players can find themselves behind walls/trees.
+          // Soft translucent silhouette tint so the local player can find themselves behind walls/trees.
           occ[o] = Math.round(src[o]! * 0.78 + 226 * 0.22);
           occ[o + 1] = Math.round(src[o + 1]! * 0.78 + 236 * 0.22);
           occ[o + 2] = Math.round(src[o + 2]! * 0.78 + 246 * 0.22);
           occ[o + 3] = Math.round(a * OCCLUDED_SILHOUETTE_ALPHA);
         } else {
-          hasVisible = true;
-          vis[o] = src[o]!;
-          vis[o + 1] = src[o + 1]!;
-          vis[o + 2] = src[o + 2]!;
-          vis[o + 3] = a;
+          visiblePixels++;
+          let r = src[o]!;
+          let g = src[o + 1]!;
+          let b = src[o + 2]!;
+          let outA = a;
+          // iOS Safari WebKit-safe RGBA pixel tinting for dying pet flash/darken/fade (zero ctx.filter).
+          if (deathVisual) {
+            if (deathVisual.flashAmount > 0) {
+              const f = deathVisual.flashAmount;
+              r = Math.round(r + (235 - r) * f);
+              g = Math.round(g + (252 - g) * f);
+              b = Math.round(b + (255 - b) * f);
+            } else {
+              const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+              const s = deathVisual.satFactor;
+              const d = deathVisual.darkenFactor;
+              r = Math.round((luma + (r - luma) * s) * d);
+              g = Math.round((luma + (g - luma) * s) * d);
+              b = Math.round((luma + (b - luma) * s) * d);
+            }
+            outA = Math.round(a * deathVisual.alpha);
+          }
+          if (outA > 0) {
+            hasVisible = true;
+            vis[o] = clamp(r, 0, 255);
+            vis[o + 1] = clamp(g, 0, 255);
+            vis[o + 2] = clamp(b, 0, 255);
+            vis[o + 3] = clamp(outA, 0, 255);
+          }
         }
       }
     }
@@ -694,7 +961,7 @@ export class IsoRenderer {
     const drawW = scratchW * worldScale;
     const drawH = scratchH * worldScale;
     const prevSmooth = this.ctx.imageSmoothingEnabled;
-    if (isNb3) this.ctx.imageSmoothingEnabled = false;
+    if (isPet || isPlayerNb3) this.ctx.imageSmoothingEnabled = false;
     if (hasVisible) {
       visibleCtx.putImageData(visImg, 0, 0);
       this.ctx.drawImage(visible, drawX, drawY, drawW, drawH);
@@ -704,29 +971,42 @@ export class IsoRenderer {
       this.ctx.drawImage(occluded, drawX, drawY, drawW, drawH);
     }
     this.ctx.imageSmoothingEnabled = prevSmooth;
-    return true;
+
+    const fullyOccluded =
+      totalOpaquePixels > 0 && visiblePixels / totalOpaquePixels < PET_OCCLUDED_VISIBILITY_THRESHOLD;
+    return { drawn: true, fullyOccluded };
   }
 
-  private isFootOccluded(footPoint: ScreenPoint, actorZ: number): boolean {
+  private isFootOccluded(
+    samplePoint: ScreenPoint,
+    actorZ: number,
+    depthRefPoint: ScreenPoint = samplePoint,
+  ): boolean {
     const { depthMap } = this;
     const { plate } = this.scene;
     if (!depthMap || !plate) return false;
-    const du = Math.floor(((footPoint.x + plate.originX * plate.scale) / (plate.width * plate.scale)) * depthMap.width);
-    const dv = Math.floor(((footPoint.y + plate.originY * plate.scale) / (plate.height * plate.scale)) * depthMap.height);
+    const du = Math.floor(((samplePoint.x + plate.originX * plate.scale) / (plate.width * plate.scale)) * depthMap.width);
+    const dv = Math.floor(((samplePoint.y + plate.originY * plate.scale) / (plate.height * plate.scale)) * depthMap.height);
     if (du < 0 || du >= depthMap.width || dv < 0 || dv >= depthMap.height) return false;
     const idx = dv * depthMap.width + du;
-    const avatarFootRow = ((footPoint.y + plate.originY * plate.scale) / (plate.height * plate.scale)) * depthMap.height;
+    const avatarFootRow = ((depthRefPoint.y + plate.originY * plate.scale) / (plate.height * plate.scale)) * depthMap.height;
     return isDepthOccluded(depthMap.depth[idx]!, depthMap.overhead[idx] === 1, avatarFootRow, actorZ);
   }
 
-  /** Subtle animated floating Zzz above a sleeping/resting player. */
-  private drawSleepZzz(x: number, y: number, timeSec: number, phaseOffset: number) {
+  /** Subtle animated floating Zzz above a sleeping/resting player or pet. */
+  private drawSleepZzz(
+    x: number,
+    y: number,
+    timeSec: number,
+    phaseOffset: number,
+    spriteHeightWorldPx = CELL_SIZE * AVATAR_SCALE,
+  ) {
     const { ctx } = this;
     if (typeof ctx.fillText !== 'function' || typeof ctx.strokeText !== 'function') return;
     const letters = ['z', 'z', 'Z'] as const;
     const sizes = [11, 14, 18] as const;
     const cycleSec = 2.7;
-    const baseY = y - CELL_SIZE * AVATAR_SCALE + 6;
+    const baseY = y - spriteHeightWorldPx + 6;
     ctx.save();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -748,7 +1028,51 @@ export class IsoRenderer {
     ctx.restore();
   }
 
-  private drawItem(item: Drawable, timeSec: number, now: number) {
+  /** Crisp pixel-art heart burst rising above a patted pet directly on the canvas (zero DOM). */
+  private drawPetHeartBurst(x: number, y: number, elapsedSec: number) {
+    const t = clamp(elapsedSec / PET_HEART_BURST_DURATION_SEC, 0, 1);
+    const reduced = prefersReducedMotion();
+    const alpha = reduced
+      ? (t < 0.8 ? 1 : (1 - t) / 0.2)
+      : (t < 0.2 ? t / 0.2 : 1 - (t - 0.2) / 0.8);
+    if (alpha <= 0.02) return;
+
+    const riseY = reduced ? -12 : 4 - t * 38;
+    const popScale = reduced ? 1 : (t < 0.2 ? 0.55 + (t / 0.2) * 0.55 : 1.1 - (t - 0.2) * 0.12);
+    const px = 2.5 * popScale;
+    const cx = this.snap(x);
+    const cy = this.snap(y + riseY);
+    const { ctx } = this;
+
+    // 7x6 pixel heart matrix
+    const rows = [
+      '.oo.oo.',
+      'o##o##o',
+      'o#####o',
+      '.o###o.',
+      '..o#o..',
+      '...o...',
+    ];
+    ctx.save();
+    ctx.globalAlpha = clamp(alpha, 0, 1);
+    for (let ry = 0; ry < rows.length; ry++) {
+      const row = rows[ry]!;
+      for (let rx = 0; rx < row.length; rx++) {
+        const ch = row[rx];
+        if (ch === '.') continue;
+        ctx.fillStyle = ch === 'o' ? '#fff6e8' : '#ee8577';
+        ctx.fillRect(
+          Math.round(cx + (rx - 3.5) * px),
+          Math.round(cy + (ry - 3) * px),
+          Math.ceil(px),
+          Math.ceil(px),
+        );
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawItem(item: Drawable, timeSec: number, wallNowMs: number, frameNowMs: number) {
     const { ctx } = this;
     if (item.kind === 'furniture') {
       if (item.sprite) ctx.drawImage(item.sprite, item.screenBounds!.left, item.screenBounds!.top);
@@ -756,33 +1080,148 @@ export class IsoRenderer {
       else if (this.scene.renderMode === 'modular_grid') block(ctx, item.aabb, item.entity.color ?? '#cc9268');
       return;
     }
-    const actor = item.entity;
-    const walking = actor.action === 'walk';
-    const motion = sampleLivingMotion(timeSec, actor.animPhaseOffset, walking, this.walkCycles.get(actorKey(actor)));
-    const p = worldToScreen(actor.position, logical);
+
+    const { originX, originY, zoom } = this.view;
+
+    if (item.kind === 'pet') {
+      const pet = item.entity;
+      const spec = PET_SPRITE_MANIFEST[pet.species];
+      const groundZ = pet.groundZ ?? pet.position.z;
+      const arcOffsetZ = Math.max(0, pet.arcOffsetZ ?? 0);
+      const depthBaseZ = pet.depthBaseZ ?? groundZ;
+      const isDying = !!pet.deathStage && pet.deathStage !== 'alive';
+      const deathVisual = getPetDeathVisual(pet);
+      const moving = !isDying && pet.action === 'walk';
+      const motion = sampleLivingMotion(timeSec, pet.animPhaseOffset, moving, this.walkCycles.get(actorKey(pet)));
+
+      const shadowPt = worldToScreen({ x: pet.position.x, y: pet.position.y, z: groundZ }, logical);
+      const bodyPt = worldToScreen({ x: pet.position.x, y: pet.position.y, z: groundZ + arcOffsetZ }, logical);
+      const depthRefPt = worldToScreen({ x: pet.position.x, y: pet.position.y, z: depthBaseZ }, logical);
+      const strideLiftWorldPx = pet.isPerched || arcOffsetZ > 0 || isDying
+        ? 0
+        : motion.strideLiftPx * spec.renderScale;
+      const bodyX = this.snap(bodyPt.x);
+      const bodyY = this.snap(bodyPt.y - strideLiftWorldPx);
+      const shadowX = this.snap(shadowPt.x);
+      const shadowY = this.snap(shadowPt.y);
+
+      const shadowOccluded = this.isFootOccluded(shadowPt, pet.position.z, depthRefPt);
+      if (!shadowOccluded) {
+        this.drawPetShadow(shadowX, shadowY, pet, strideLiftWorldPx);
+      }
+
+      const depthResult = this.drawActorWithDepth(item, bodyX, bodyY, depthRefPt, motion, deathVisual);
+      if (!depthResult.drawn) {
+        if (deathVisual && deathVisual.alpha < 1) {
+          ctx.save();
+          ctx.globalAlpha = clamp(deathVisual.alpha, 0, 1);
+          this.drawPetSprite(ctx, pet, bodyX, bodyY, spec.renderScale, motion, deathVisual);
+          ctx.restore();
+        } else {
+          this.drawPetSprite(ctx, pet, bodyX, bodyY, spec.renderScale, motion, deathVisual);
+        }
+      }
+
+      const fullyOccluded = depthResult.fullyOccluded;
+      if (!isDying && !fullyOccluded) {
+        if (pet.action === 'sleep') {
+          this.drawSleepZzz(bodyX, bodyY, timeSec, pet.animPhaseOffset, 44 * spec.renderScale);
+        }
+        if (pet.heartBurstAtMs !== undefined) {
+          const elapsedSec = (frameNowMs - pet.heartBurstAtMs) / 1000;
+          if (elapsedSec >= 0 && elapsedSec <= PET_HEART_BURST_DURATION_SEC) {
+            this.drawPetHeartBurst(bodyX, bodyY - 40 * spec.renderScale, elapsedSec);
+          }
+        }
+      }
+
+      // Record CSS-pixel hit-test boxes in exact painter's order.
+      const halfW = 24 * spec.renderScale;
+      const topH = 44 * spec.renderScale;
+      const botH = 4 * spec.renderScale;
+      const tight: ScreenBounds = {
+        left: originX + (bodyPt.x - halfW) * zoom,
+        right: originX + (bodyPt.x + halfW) * zoom,
+        top: originY + (bodyPt.y - topH) * zoom,
+        bottom: originY + (bodyPt.y + botH) * zoom,
+      };
+      const cx = (tight.left + tight.right) / 2;
+      const cy = (tight.top + tight.bottom) / 2;
+      const padW = Math.max(PET_MIN_TOUCH_TARGET_PX, tight.right - tight.left);
+      const padH = Math.max(PET_MIN_TOUCH_TARGET_PX, tight.bottom - tight.top);
+      const padded: ScreenBounds = {
+        left: cx - padW / 2,
+        right: cx + padW / 2,
+        top: cy - padH / 2,
+        bottom: cy + padH / 2,
+      };
+      this.hitBoxes.push({
+        kind: 'pet',
+        id: pet.id,
+        tight,
+        padded,
+        fullyOccluded,
+        interactive: !isDying,
+      });
+
+      this.petAnchors.push({
+        petId: pet.id,
+        name: pet.name,
+        screenX: originX + bodyPt.x * zoom,
+        screenY: originY + bodyPt.y * zoom,
+        groundScreenX: originX + shadowPt.x * zoom,
+        groundScreenY: originY + shadowPt.y * zoom,
+        zoom,
+        deathStage: pet.deathStage ?? 'alive',
+        visible: !fullyOccluded,
+      });
+      return;
+    }
+
+    const player = item.entity;
+    const walking = player.action === 'walk';
+    const motion = sampleLivingMotion(timeSec, player.animPhaseOffset, walking, this.walkCycles.get(actorKey(player)));
+    const p = worldToScreen(player.position, logical);
     const x = this.snap(p.x);
     const y = this.snap(p.y - motion.strideLiftPx * AVATAR_SCALE);
-    const footOccluded = this.isFootOccluded(p, actor.position.z);
-    if (!footOccluded || isSeeThrough(actor)) {
+    const footOccluded = this.isFootOccluded(p, player.position.z);
+    if (!footOccluded || isSeeThrough(player)) {
       this.drawShadow(x, this.snap(p.y), motion.strideLiftPx, footOccluded);
     }
 
-    if (!this.drawActorWithDepth(item, x, y, p, motion)) {
+    const depthResult = this.drawActorWithDepth(item, x, y, p, motion);
+    if (!depthResult.drawn) {
       this.drawActorSprite(ctx, item, x, y, CELL_SIZE * AVATAR_SCALE, motion);
     }
 
-    if (item.kind === 'pet') return;
-    const player = item.entity;
+    // Record player visual bounds so foreground avatars block pet taps behind them.
+    const isNb3 = this.playerNb3Sheet(player) !== null;
+    const halfW = isNb3 ? 28 * NB3_RENDER_SCALE : 18 * AVATAR_SCALE;
+    const topH = isNb3 ? 128 * NB3_RENDER_SCALE : 56 * AVATAR_SCALE;
+    const playerTight: ScreenBounds = {
+      left: originX + (p.x - halfW) * zoom,
+      right: originX + (p.x + halfW) * zoom,
+      top: originY + (p.y - topH) * zoom,
+      bottom: originY + p.y * zoom,
+    };
+    this.hitBoxes.push({
+      kind: 'player',
+      id: player.id,
+      tight: playerTight,
+      padded: playerTight,
+      fullyOccluded: false,
+      interactive: false,
+    });
+
     if (player.action === 'sleep') {
       this.drawSleepZzz(x, y, timeSec, player.animPhaseOffset);
     }
-    const { originX, originY, zoom } = this.view;
     this.anchors.push({
       entityId: player.id, displayName: player.displayName, isLocal: player.isLocal,
       // The top of the hair. Standing still or walking, speech does not bob along.
       screenX: originX + p.x * zoom, screenY: originY + (p.y - CELL_SIZE * AVATAR_SCALE) * zoom,
-      text: player.speechBubble && player.speechBubble.expiresAt > now ? player.speechBubble.text : undefined,
-      emote: player.emote && player.emote.expiresAt > now ? player.emote.icon : undefined,
+      text: player.speechBubble && player.speechBubble.expiresAt > wallNowMs ? player.speechBubble.text : undefined,
+      emote: player.emote && player.emote.expiresAt > wallNowMs ? player.emote.icon : undefined,
     });
   }
 
@@ -811,8 +1250,10 @@ export class IsoRenderer {
     const scale = view.zoom * dpr;
     ctx.setTransform(scale, 0, 0, scale, view.originX * dpr, view.originY * dpr);
     this.anchors = [];
+    this.petAnchors = [];
+    this.hitBoxes = [];
     // Nobody stands in a room that is not there yet.
-    if (source !== undefined) this.drawWorld(nowMs / 1000);
+    if (source !== undefined) this.drawWorld(nowMs / 1000, nowMs);
 
     // Tint only the world. The HUD receives untinted CSS-pixel anchors.
     if (scene.timeOfDayTint) {
@@ -821,6 +1262,7 @@ export class IsoRenderer {
       ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
     }
     this.options.onSpeechAnchors?.(this.anchors);
+    this.options.onPetAnchors?.(this.petAnchors);
   }
 
   /** Rebuilt from the scene on every frame, which also forgets whoever has left. */
@@ -832,10 +1274,10 @@ export class IsoRenderer {
     }));
   }
 
-  private drawWorld(timeSec: number) {
+  private drawWorld(timeSec: number, frameNowMs: number) {
     const { scene } = this;
     const painted = scene.renderMode === 'shell_hybrid';
-    const now = Date.now();
+    const wallNowMs = Date.now();
 
     // 1. The painted room or cached slabs, followed by ground decals.
     if (!painted) this.modularFloor();
@@ -844,7 +1286,7 @@ export class IsoRenderer {
     const foreground: Drawable[] = [];
     for (const prop of scene.furniture) {
       const item = furnitureItem(prop, this.image(prop.spriteUrl));
-      if (prop.layer === 'floor_decal') this.drawItem(item, timeSec, now);
+      if (prop.layer === 'floor_decal') this.drawItem(item, timeSec, wallNowMs, frameNowMs);
       else if (prop.layer === 'overlay') foreground.push(item);
       else items.push(item);
     }
@@ -857,12 +1299,12 @@ export class IsoRenderer {
     const above: Drawable[] = [];
     for (const item of sortRenderables(items)) {
       if (overlay && item.aabb.zMin >= (scene.topOverlayElevationBand ?? Infinity)) above.push(item);
-      else this.drawItem(item, timeSec, now);
+      else this.drawItem(item, timeSec, wallNowMs, frameNowMs);
     }
 
     // 3. Occlusion and the part of the world above it.
     if (overlay) this.drawPlate(overlay);
-    for (const item of [...above, ...foreground]) this.drawItem(item, timeSec, now);
+    for (const item of [...above, ...foreground]) this.drawItem(item, timeSec, wallNowMs, frameNowMs);
 
     if (this.depthScratches.size > scene.players.length + scene.pets.length) {
       const activeKeys = new Set([...scene.players, ...scene.pets].map(actorKey));
@@ -901,5 +1343,7 @@ export class IsoRenderer {
     this.depthScratches.clear();
     this.walkCycles.clear();
     this.anchors = [];
+    this.petAnchors = [];
+    this.hitBoxes = [];
   }
 }

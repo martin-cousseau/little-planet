@@ -6,6 +6,7 @@ import { TILE_HEIGHT, TILE_WIDTH } from '@/engine/isoMath';
 export interface WorldView {
   screenToWorld(screen: ScreenPoint, z?: number): WorldPoint;
   pickTile(screen: ScreenPoint): WorldPoint | null;
+  pickPet(screen: ScreenPoint): string | null;
 }
 
 const PROBE_PX = 64;

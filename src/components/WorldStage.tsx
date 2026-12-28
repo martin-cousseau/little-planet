@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import { useStore } from 'zustand';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { createAtriumWorld, type AtriumArt } from '@/engine/atriumWorld';
@@ -8,8 +8,12 @@ import { UnifiedMovementController } from '@/engine/input/stickController';
 import type { ScreenPoint, WorldPoint } from '@/engine/isoMath';
 import { OfflinePartnerAi } from '@/engine/offlinePartnerAi';
 import { findPath } from '@/engine/pathfinding';
+import { PetSimulationController } from '@/engine/petSimController';
 import { IsoRenderer } from '@/engine/renderer';
 import type { Direction8, PlayerEntity, SpeechAnchor } from '@/engine/types';
+import { useBuildStore } from '@/features/build/buildStore';
+import { PetDeathOverlay, type PetDeathOverlayHandle } from '@/features/pets/PetDeathOverlay';
+import { usePetStore } from '@/features/pets/petStore';
 import { Phase23Layer } from '@/features/Phase23Layer';
 import { EspressoHud } from '@/hud/EspressoHud';
 import { SpeechBubbleOverlay } from '@/hud/SpeechBubbleOverlay';
@@ -66,6 +70,8 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
   const wrapperRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<IsoRenderer | null>(null);
+  const petSimRef = useRef<PetSimulationController | null>(null);
+  const deathOverlayRef = useRef<PetDeathOverlayHandle | null>(null);
   const localRef = useRef<LocalMotion | null>(null);
   const partnerPosRef = useRef<WorldPoint | null>(null);
   const [world] = useState(() => createAtriumWorld(art));
@@ -121,6 +127,17 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       facing: toEngineFacing(initialPartner.dir),
     });
     partnerPosRef.current = { x: initialPartner.x, y: initialPartner.y, z: initialPartner.z };
+
+    const initialPetStore = usePetStore.getState();
+    const petSim = new PetSimulationController({
+      baseGrid: world.grid,
+      onRemovePet: (id) => usePetStore.getState().removePet(id),
+      onSyncVitals: (id, vitals) => usePetStore.getState().setVitals(id, vitals),
+      onDeathStagesChange: (stages) => deathOverlayRef.current?.setDeathStages(stages),
+      initialCallId: initialPetStore.call?.id,
+      initialReaperId: initialPetStore.reaperTrigger?.id,
+    });
+    petSimRef.current = petSim;
 
     const entity = (
       id: string,
@@ -189,8 +206,12 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
 
     const renderer = new IsoRenderer(
       canvas,
-      { ...world.scene, players: [localEntity('idle')] },
-      { gestureTarget: wrapper, onSpeechAnchors: placeBubbles },
+      { ...world.scene, players: [localEntity('idle')], pets: [] },
+      {
+        gestureTarget: wrapper,
+        onSpeechAnchors: placeBubbles,
+        onPetAnchors: (list) => deathOverlayRef.current?.updateAnchors(list),
+      },
     );
     rendererRef.current = renderer;
 
@@ -231,10 +252,25 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       if (local.emote && (moving || now >= local.emote.until)) local.emote = null;
       const action = moving ? 'walk' : (local.emote?.action ?? 'idle');
 
-      const partner = partnerEntity(Date.now(), dt);
+      const wallNow = Date.now();
+      const partner = partnerEntity(wallNow, dt);
       const players = [localEntity(action)];
       if (partner) players.push(partner);
-      renderer.setScene({ ...world.scene, players });
+
+      const petStoreState = usePetStore.getState();
+      const placements = useBuildStore.getState().placements;
+      const pets = petSim.step({
+        dtSeconds: dt,
+        nowMs: now,
+        wallNowMs: wallNow,
+        players,
+        placements,
+        pets: petStoreState.pets,
+        call: petStoreState.call,
+        reaperTrigger: petStoreState.reaperTrigger,
+      });
+
+      renderer.setScene({ ...world.scene, players, pets });
       renderer.renderFrame(now);
       publish(action, partner, now);
     }
@@ -256,6 +292,8 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       window.removeEventListener('resize', resize);
       renderer.destroy();
       rendererRef.current = null;
+      petSim.destroy();
+      petSimRef.current = null;
       localRef.current = null;
       partnerPosRef.current = null;
     };
@@ -266,6 +304,17 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       const local = localRef.current;
       const renderer = rendererRef.current;
       if (!local || !renderer) return;
+
+      // Check canvas-native pets first (unless build mode is intercepting taps).
+      if (!useBuildStore.getState().buildModeActive) {
+        const hitPetId = renderer.pickPet({ x, y });
+        if (hitPetId) {
+          const pos = petSimRef.current?.getPetPosition(hitPetId);
+          usePetStore.getState().petInteraction(hitPetId, pos ?? undefined);
+          return;
+        }
+      }
+
       // Side faces have no tile. Aim for the ground behind them instead.
       const goal = renderer.pickTile({ x, y }) ?? renderer.screenToWorld({ x, y });
       if (!world.grid.tiles[Math.floor(goal.y)]?.[Math.floor(goal.x)]) return;
@@ -273,6 +322,21 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
     },
     [controller, world],
   );
+
+  const handleWrapperPointerMove = useCallback((event: PointerEvent<HTMLDivElement>) => {
+    if (event.pointerType !== 'mouse') return;
+    const renderer = rendererRef.current;
+    if (!renderer || useBuildStore.getState().buildModeActive) {
+      if (event.currentTarget.style.cursor) event.currentTarget.style.cursor = '';
+      return;
+    }
+    const rect = event.currentTarget.getBoundingClientRect();
+    const hit = renderer.pickPet({ x: event.clientX - rect.left, y: event.clientY - rect.top });
+    const nextCursor = hit ? 'pointer' : '';
+    if (event.currentTarget.style.cursor !== nextCursor) {
+      event.currentTarget.style.cursor = nextCursor;
+    }
+  }, []);
 
   const handleFocusPartner = useCallback(() => {
     const local = localRef.current;
@@ -299,7 +363,11 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
 
   return (
     <main className="fixed inset-0 overflow-hidden bg-[#201815]">
-      <div ref={wrapperRef} className="absolute inset-0 touch-none">
+      <div
+        ref={wrapperRef}
+        className="absolute inset-0 touch-none"
+        onPointerMove={handleWrapperPointerMove}
+      >
         <canvas
           ref={canvasRef}
           role="img"
@@ -307,6 +375,7 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
           className="lp-canvas absolute inset-0 h-full w-full"
         />
         <TouchStickOverlay controller={controller} onTap={handleTap} allowMouse />
+        <PetDeathOverlay ref={deathOverlayRef} />
         <Phase23Layer rendererRef={rendererRef} grid={world.grid} />
       </div>
       <SpeechLayer anchors={anchors} />

@@ -79,10 +79,83 @@ export interface PlayerEntity extends Actor {
   emote?: { icon: string; expiresAt: number };
 }
 
+export type PetSpecies = 'cat' | 'dog' | 'bunny' | 'fox' | 'shiba' | 'owl';
+export type PetMood = 'happy' | 'playful' | 'sleepy' | 'curious' | 'loved';
+export type PetDeathStage = 'alive' | 'lightning' | 'reaper' | 'portal_descent' | 'gone';
+
+export type PetRoutineState =
+  | 'idle'
+  | 'walk'
+  | 'prowl'
+  | 'trot'
+  | 'nap'
+  | 'groom'
+  | 'hop'
+  | 'twitch'
+  | 'flutter'
+  | 'perch'
+  | 'greet'
+  | 'dart'
+  | 'loved'
+  | 'dying';
+
+export interface PetPalette {
+  fur: string;
+  shade: string;
+  bib: string;
+  accent: string;
+}
+
 export interface PetEntity extends Actor {
   name: string;
-  species: 'cat' | 'dog' | 'bunny' | 'fox' | 'shiba';
-  palette: Record<string, string>;
+  species: PetSpecies;
+  /** Coat variant key from species catalog (e.g. 'classic', 'tuxedo', 'snowy'). */
+  variant: string;
+  palette: PetPalette;
+  mood: PetMood;
+  routineState: PetRoutineState;
+  /**
+   * Supporting ground or perch-top elevation (in elevation steps) where the
+   * contact shadow rests. `position.z === groundZ + arcOffsetZ`.
+   */
+  groundZ: number;
+  /**
+   * Transient vertical jump/hop/flight height above `groundZ` in elevation steps.
+   * Always >= 0. Drives shadow shrinkage and parabolic hop/flight projection.
+   */
+  arcOffsetZ: number;
+  /**
+   * Floor-band elevation (in elevation steps) of the architectural surface that
+   * supports this pet (e.g. 0.0 ground, 0.686 lounge, 4.899 mezzanine).
+   * Used by 16-bit depth-map occlusion so perched owls never self-clip on their perch.
+   */
+  depthBaseZ: number;
+  /** True while perched on an elevated architectural anchor (tree, rail, shelf, sill). */
+  isPerched: boolean;
+  /** Normalized species micro-animation phase [0, 1) (tail wag, ear twitch, wing beat, groom). */
+  subAnimPhase: number;
+  /** Timestamp (performance.now ms) of the last pat heart burst, or undefined. */
+  heartBurstAtMs?: number;
+  /** Active death sequence stage; undefined or 'alive' during normal life. */
+  deathStage?: PetDeathStage;
+  /** Milliseconds elapsed inside the current death stage (for canvas collapse/fade). */
+  deathElapsedMs?: number;
+}
+
+/** Canvas-local CSS-pixel anchor emitted each frame for active pet overlays (e.g., Reaper). */
+export interface PetAnchor {
+  petId: string;
+  name: string;
+  /** Feet contact point in canvas-local CSS pixels (DPR-independent). */
+  screenX: number;
+  screenY: number;
+  /** Ground shadow point in canvas-local CSS pixels. */
+  groundScreenX: number;
+  groundScreenY: number;
+  /** Current camera zoom so DOM overlays can match world scale. */
+  zoom: number;
+  deathStage: PetDeathStage;
+  visible: boolean;
 }
 
 export interface FurniturePlacement extends WorldPoint, Footprint {

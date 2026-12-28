@@ -65,84 +65,8 @@
     background: var(--lp-glass-wash);
   }
 
-  /* The pose of a pet. Both strides are always there, and take turns. */
-  .lp-pet-step-b {
-    visibility: hidden;
-  }
-
-  .lp-pet[data-activity='walk'] .lp-pet-step-a {
-    animation: lp-pet-step 360ms steps(1) infinite;
-  }
-
-  .lp-pet[data-activity='walk'] .lp-pet-step-b {
-    animation: lp-pet-step 360ms steps(1) -180ms infinite;
-  }
-
-  .lp-pet[data-activity='walk'] .lp-pet-bob {
-    animation: lp-pet-bob 360ms ease-in-out infinite;
-  }
-
-  .lp-pet[data-activity='idle'] .lp-pet-bob,
-  .lp-pet[data-activity='rest'] .lp-pet-bob {
-    transform-origin: 50% 100%;
-    animation: lp-pet-breathe 2.8s ease-in-out infinite;
-  }
-
-  .lp-pet-name {
-    opacity: 0;
-    transition: opacity 160ms ease;
-  }
-
-  .lp-pet:hover .lp-pet-name,
-  .lp-pet:focus-visible .lp-pet-name,
-  .lp-pet[data-named='true'] .lp-pet-name {
-    opacity: 1;
-  }
-
-  .lp-heart {
-    animation: lp-heart 1.3s var(--lp-ease-spring) forwards;
-  }
-
   .lp-placing {
     animation: lp-placing 1.6s ease-in-out infinite;
-  }
-}
-
-@keyframes lp-pet-step {
-  0% {
-    visibility: visible;
-  }
-
-  50% {
-    visibility: hidden;
-  }
-}
-
-@keyframes lp-pet-bob {
-  50% {
-    transform: translateY(-2.5px);
-  }
-}
-
-@keyframes lp-pet-breathe {
-  50% {
-    transform: scaleY(0.972);
-  }
-}
-
-@keyframes lp-heart {
-  from {
-    opacity: 0;
-    transform: translateY(6px) scale(0.5);
-  }
-
-  25% {
-    opacity: 1;
-  }
-
-  to {
-    opacity: 0;
-    transform: translateY(-38px) scale(1);
   }
 }
 
@@ -153,24 +77,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .lp-pet .lp-pet-bob,
-  .lp-pet .lp-pet-step-a,
-  .lp-pet .lp-pet-step-b,
   .lp-placing {
     animation: none !important;
-  }
-
-  .lp-heart {
-    animation-name: lp-heart-still;
-  }
-}
-
-@keyframes lp-heart-still {
-  80% {
-    opacity: 1;
-  }
-
-  to {
-    opacity: 0;
   }
 }
