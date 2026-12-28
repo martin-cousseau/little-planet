@@ -11,7 +11,7 @@ import {
 } from 'react';
 import { worldToScreen } from '@/engine/isoMath';
 import { getElevationAt, type WalkGrid } from '@/engine/pathfinding';
-import { PencilIcon, PinIcon } from '@/hud/icons';
+import { MailIcon, PencilIcon, PinIcon } from '@/hud/icons';
 import { useNowTick } from '@/hud/useNowTick';
 import { audioEngine } from '@/lib/audio';
 import type { MapPinnedNote } from '@/lib/supabase/client';
@@ -252,7 +252,7 @@ function MapPinItem({
               interactive ? '' : 'opacity-65'
             }`}
           >
-            <PinIcon size={16} />
+            <MailIcon size={16} />
           </div>
         )}
         <span
@@ -373,7 +373,7 @@ export function MapPinsOverlay({ view, grid }: MapPinsOverlayProps) {
         >
           <div className="lp-unzoom">
             <div className="lp-pin-badge lp-placing absolute bottom-1 left-0 flex h-9 w-9 -translate-x-1/2 items-center justify-center rounded-full text-[#8a5a32] ring-2 ring-[var(--lp-accent-honey)]">
-              <PinIcon size={18} />
+              <MailIcon size={18} />
             </div>
             <span
               aria-hidden="true"

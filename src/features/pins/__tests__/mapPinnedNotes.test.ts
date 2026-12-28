@@ -10,6 +10,8 @@ import type { MapPinnedNote } from '@/lib/supabase/client';
 import { useWorldStore } from '@/store/worldStore';
 import { Phase23Layer } from '@/features/Phase23Layer';
 import { EspressoHud } from '@/hud/EspressoHud';
+import { MailIcon, PinIcon } from '@/hud/icons';
+import { PinHudButton } from '../PinHudButton';
 import {
   applyMapPinCreatedReward,
   MAP_PIN_CREATED_COIN_REWARD,
@@ -727,6 +729,66 @@ describe('pin icons use the app SVG icon family', () => {
       const world = document.querySelector('[data-testid="map-pins-world"]')!;
       for (const emoji of ['📌', '✏', '🗑']) {
         expect(world.textContent ?? '').not.toContain(emoji);
+      }
+    } finally {
+      await mounted.unmount();
+    }
+  });
+
+  it('uses a mail SVG for collapsed map markers and placement previews while keeping the HUD pin SVG', async () => {
+    const viewRef = createRef<WorldView | null>();
+    viewRef.current = makeStubView();
+    const grid = makeStubGrid();
+    const expires_at = new Date(Date.now() + PIN_TTL_MS).toISOString();
+
+    useWorldStore.setState({ userId: 'user-me' });
+    useWorldStore.getState().setLocalPosition({ x: 10, y: 10, z: 0 });
+    usePinStore.setState({
+      mode: 'local',
+      userId: 'user-me',
+      pins: [makePin({ id: 'far-pin', user_id: 'user-me', world_x: 20, world_y: 20, expires_at })],
+      hydratedEpoch: 1,
+      pendingPoint: { x: 12, y: 12 },
+    });
+
+    const mounted = await mount(
+      createElement(
+        'div',
+        null,
+        createElement(PinHudButton),
+        createElement(MapPinsOverlay, { view: viewRef, grid }),
+        createElement('div', { 'data-testid': 'reference-pin' }, createElement(PinIcon, { size: 20 })),
+        createElement('div', { 'data-testid': 'reference-mail' }, createElement(MailIcon, { size: 16 })),
+      ),
+    );
+    try {
+      const pinSvg = document.querySelector('[data-testid="reference-pin"] svg')!;
+      const mailSvg = document.querySelector('[data-testid="reference-mail"] svg')!;
+      expect(pinSvg).not.toBeNull();
+      expect(mailSvg).not.toBeNull();
+      expect(mailSvg.querySelector('rect')).not.toBeNull();
+      expect(mailSvg.innerHTML).not.toBe(pinSvg.innerHTML);
+
+      const hud = document.querySelector('[data-testid="pin-note-button"]')!;
+      const collapsed = document.querySelector('[data-testid="map-pin-collapsed"][data-pin-id="far-pin"]')!;
+      const preview = document.querySelector('[data-testid="map-pin-preview"]')!;
+      const cases = [
+        { element: hud, expected: pinSvg, size: 20 },
+        { element: collapsed, expected: mailSvg, size: 16 },
+        { element: preview, expected: mailSvg, size: 18 },
+      ];
+      for (const { element, expected, size } of cases) {
+        expect(element).not.toBeNull();
+        const svgs = element.querySelectorAll('svg');
+        expect(svgs).toHaveLength(1);
+        const svg = svgs[0]!;
+        expect(svg.innerHTML).toBe(expected.innerHTML);
+        expect(svg.getAttribute('viewBox')).toBe('0 0 24 24');
+        expect(svg.getAttribute('fill')).toBe('none');
+        expect(svg.getAttribute('stroke')).toBe('currentColor');
+        expect(Number(svg.getAttribute('stroke-width'))).toBeCloseTo((1.3 * 24) / size);
+        expect(element.textContent ?? '').toBe('');
+        expect(element.textContent ?? '').not.toMatch(/\p{Extended_Pictographic}/u);
       }
     } finally {
       await mounted.unmount();
