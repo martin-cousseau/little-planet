@@ -8,7 +8,7 @@ import {
   selectDisplayedPlanetBalance,
   usePlanetRewardsStore,
 } from './checkinRewards';
-import { SunlitCoinIcon } from './SunlitCoinIcon';
+import { SunlitCoinArt } from './SunlitCoinArt';
 import { useDailyRewardStatus } from './useDailyRewardStatus';
 
 const MOVEMENT_KEYS = new Set([
@@ -192,7 +192,7 @@ export function RewardsPopover({
           </p>
           {isLoadingBalance ? (
             <div className="mt-2 flex items-center gap-3">
-              <SunlitCoinIcon size={34} />
+              <SunlitCoinArt size={34} />
               <p role="status" className={`text-[13px] ${QUIET}`}>
                 Loading balance…
               </p>
@@ -200,7 +200,7 @@ export function RewardsPopover({
           ) : isBalanceUnavailable ? (
             <div className="mt-2 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5">
-                <SunlitCoinIcon size={30} />
+                <SunlitCoinArt size={30} />
                 <p className={`text-[13px] ${QUIET}`}>Balance unavailable</p>
               </div>
               <button
@@ -213,7 +213,7 @@ export function RewardsPopover({
             </div>
           ) : (
             <div className="mt-2 flex items-center gap-3">
-              <SunlitCoinIcon size={36} />
+              <SunlitCoinArt size={36} />
               <div className="min-w-0">
                 <p className="lp-tabular font-mono text-[26px] font-semibold leading-none tracking-[-0.02em] text-[var(--lp-coin-light)]">
                   {formattedBalance}
@@ -240,7 +240,7 @@ export function RewardsPopover({
 
               {dailyStatus === 'available' && (
                 <>
-                  <SunlitCoinIcon size={18} />
+                  <SunlitCoinArt size={18} />
                   <span>
                     <strong className="lp-tabular font-semibold text-[var(--lp-coin-light)]">
                       +{DAILY_CHECKIN_COIN_REWARD} Sunlit Coins

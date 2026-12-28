@@ -78,7 +78,7 @@ function WorkoutCard({
             <span>{plural(completed, 'set')}</span>
             <span>{formatVolume(workout.totalVolumeKg)}</span>
             <span className="inline-flex items-center gap-1 text-[#F59E0B]">
-              <CoinIcon size={14} />
+              <CoinIcon size={16} />
               <span className="sr-only">Coins earned: </span>
               {workout.coinsAwarded}
             </span>

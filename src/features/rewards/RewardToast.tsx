@@ -10,7 +10,7 @@ import {
 } from '../interactions/MoodBoostToast';
 import { ICON_BUTTON } from '../shared/ui';
 import { usePlanetRewardsStore, type PlanetRewardToast } from './checkinRewards';
-import { SunlitCoinIcon } from './SunlitCoinIcon';
+import { SunlitCoinArt } from './SunlitCoinArt';
 
 export const REWARD_TOAST_DURATION_MS = 4500;
 
@@ -48,7 +48,7 @@ export function RewardToast({ toast, onDismiss, hidden = false }: RewardToastPro
         data-testid="reward-toast"
         className="lp-glass-panel lp-arrive lp-reward-toast pointer-events-auto flex items-center gap-2.5 py-1.5 pl-3 pr-1.5"
       >
-        <SunlitCoinIcon size={24} />
+        <SunlitCoinArt size={24} />
         <span className="min-w-0 flex-1 truncate text-[13px] font-medium">
           {hasMatchingPrefix ? (
             <>

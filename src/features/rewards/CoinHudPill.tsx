@@ -1,18 +1,16 @@
 'use client';
 
-import Image from 'next/image';
 import { useEffect, useRef, useState, type Ref } from 'react';
 import {
   selectDisplayedPlanetBalance,
   usePlanetRewardsStore,
 } from './checkinRewards';
-import { SunlitCoinIcon } from './SunlitCoinIcon';
+import { SunlitCoinArt } from './SunlitCoinArt';
 import { useAnimatedBalance } from './useAnimatedBalance';
 
 const CELEBRATION_MS = 460;
 const DEFAULT_COMPACT_THRESHOLD = 100_000;
 const MAX_DIGIT_SLOTS = 7;
-const COIN_IMAGE_SRC = '/assets/ui/sunlit-coin-3d.png';
 
 /**
  * Formats coin balances for the compact top-left HUD trigger without wrapping or width jitter.
@@ -147,21 +145,12 @@ export function CoinHudPill({ expanded, controlsId, onToggle, ref }: CoinHudPill
         data-celebrating={celebrating ? 'true' : undefined}
         data-fallback={imageFailed ? 'true' : undefined}
       >
-        {imageFailed ? (
-          <SunlitCoinIcon size={32} />
-        ) : (
-          <Image
-            src={COIN_IMAGE_SRC}
-            alt=""
-            width={128}
-            height={128}
-            unoptimized
-            loading="eager"
-            draggable={false}
-            className="block h-full w-full object-contain"
-            onError={() => setImageFailed(true)}
-          />
-        )}
+        <SunlitCoinArt
+          size={32}
+          fill
+          loading="eager"
+          onFallback={() => setImageFailed(true)}
+        />
         {celebrating && (
           <span aria-hidden="true" className="lp-coin-gleam-mask">
             <span key={gleamKey} aria-hidden="true" className="lp-coin-gleam" />
