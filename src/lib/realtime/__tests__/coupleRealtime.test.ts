@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PartnerMotion } from '../partnerMotion';
 import { CoupleRealtimeManager, type CoupleRealtimeCallbacks } from '../presence';
-import { DEFAULT_OUTFIT, DEFAULT_PARTNER_OUTFIT } from '@/store/worldStore';
+import { DEFAULT_OUTFIT } from '@/store/worldStore';
 
 /** One in-memory room that behaves like a Realtime channel, without latency. */
 const room = vi.hoisted(() => {
@@ -58,7 +58,7 @@ vi.mock('@supabase/supabase-js', () => ({
 function join(userId: string, callbacks: CoupleRealtimeCallbacks = {}, outfitRev = 0, now = () => 5000) {
   const manager = new CoupleRealtimeManager({
     spaceId: 's', worldId: 'w', userId, displayName: 'Player', activity: 'idle',
-    outfit: userId === 'a' ? DEFAULT_OUTFIT : DEFAULT_PARTNER_OUTFIT, outfitRev, now, ...callbacks,
+    outfit: userId === 'a' ? DEFAULT_OUTFIT : DEFAULT_OUTFIT, outfitRev, now, ...callbacks,
   });
   manager.connect({ supabaseUrl: 'https://x.example.test', supabaseAnonKey: 'anon', accessToken: 'jwt' });
   return manager;

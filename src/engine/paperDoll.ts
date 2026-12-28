@@ -46,8 +46,8 @@ export const PARTNER_SHEET_URL = '/assets/characters/partner_4dir.png';
 export const SPRITE_WIDTH = 64;
 export const SPRITE_HEIGHT = 80;
 export const SPRITE_FOOT = { x: 32, y: 74 };
-/** World pixels per sprite pixel. The 64 px body stands about 93 px tall in the atrium. */
-export const AVATAR_SCALE = 1.45;
+/** World pixels per sprite pixel. Matches 57 logical px (1.78 m) @ 2·√2 world px/logical px (~154 world px for ~1.70 m). */
+export const AVATAR_SCALE = 2.75;
 /** First sprite row below the sweater. */
 const HEM_ROW = 54;
 const VIEWS = ['SE', 'SW', 'NE', 'NW'] as const;
@@ -200,25 +200,35 @@ export function drawProceduralStudio64(
   const back = facing.includes('N');
   const side = facing.includes('E') ? 1 : facing.includes('W') ? -1 : 0;
   const sitting = action === 'sit' || action === 'study' || action === 'sleep';
-  const swing = action === 'walk' ? [0, 1, 0, -1][walkFrame % 4] ?? 0 : 0;
-  const lift = Math.round(breathOffsetPx) + (sitting ? 6 : 0) - Math.abs(swing);
+  const phase = ((Math.floor(walkFrame) % 4) + 4) % 4;
+  const swing = action === 'walk' ? [0, 1, 0, -1][phase] ?? 0 : 0;
+  const walking = action === 'walk';
+  const lift = Math.round(breathOffsetPx) + (sitting ? 6 : 0) - (walking ? Math.abs(swing) * 2 : 0);
   const head = lift - 48;
 
   if (outfit.hair === 'wavy-long' && !back) shape(-14, head + 6, 28, 27, hair, 5);
 
   // Ankles, turned-out shoes, and a single pixel of light along each sole.
-  for (const leg of [-1, 1]) {
+  // Clear alternating stride in all 8 directions (including straight N/S where side === 0).
+  const legOrder = side < 0 ? [1, -1] : [-1, 1];
+  for (const leg of legOrder) {
     const stride = leg * swing;
-    const left = leg * 4 - 4 + side * stride * 3;
-    const foot = Math.min(0, stride * 2) - (sitting ? 2 : 0);
-    shape(left, -16 + (sitting ? 6 : 0), 8, sitting ? 7 : 14, skirt ? skin : pants);
+    const stepUp = walking && stride > 0 ? 4 : 0;
+    const trailDrop = walking && stride < 0 ? 1 : 0;
+    const horizStride = side !== 0 ? side * stride * 4 : leg * Math.abs(swing);
+    const left = leg * 4 - 4 + horizStride;
+    const legTop = -16 + (sitting ? 6 : 0) - (stepUp > 0 ? 1 : 0);
+    const legHeight = sitting ? 7 : Math.max(9, 14 - stepUp + trailDrop);
+    const foot = (sitting ? -2 : 0) - stepUp + trailDrop;
+    shape(left, legTop, 8, legHeight, skirt ? skin : pants);
     shape(left + side - 1, foot - 6, 10, 6, shoes, 2);
     rect(left + side + 1, foot - 2, 6, 1, '#ffe7c0');
   }
   for (const arm of [-1, 1]) {
     const wave = action === 'wave' && arm === 1;
-    const left = arm * 10 - 3 - side * arm * swing * 2;
-    const shoulder = lift - 26 + (wave ? -5 : arm * swing);
+    const armSwing = -arm * swing;
+    const left = arm * 10 - 3 + (side !== 0 ? side * armSwing * 3 : 0);
+    const shoulder = lift - 26 + (wave ? -5 : armSwing * 2);
     shape(left, shoulder, 7, 12, top, 2);
     shape(left + 1, shoulder + (wave ? -3 : 9), 5, 6, skin, 2);
   }

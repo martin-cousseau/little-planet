@@ -123,22 +123,18 @@ export const DEFAULT_HUBS: HubSummary[] = [
   },
 ];
 
+/**
+ * Generic neutral placeholder look. Used by the unconfigured local preview and
+ * to fill slots a saved `wardrobe_state.equipped` row does not set. Every
+ * player's real look is loaded from Supabase.
+ */
 export const DEFAULT_OUTFIT: OutfitConfig = {
   skinTone: 'warm-ivory',
   hairStyle: 'soft-bob',
   hairColor: 'espresso',
-  top: 'sage-knit',
-  bottom: 'charcoal-trousers',
-  accessory: 'round-glasses',
-};
-
-export const DEFAULT_PARTNER_OUTFIT: OutfitConfig = {
-  skinTone: 'warm-honey',
-  hairStyle: 'messy-crop',
-  hairColor: 'chestnut',
   top: 'cream-cardigan',
-  bottom: 'indigo-jeans',
-  accessory: 'coffee-cup',
+  bottom: 'charcoal-trousers',
+  accessory: 'none',
 };
 
 export const WARDROBE_CATALOG = {
@@ -335,6 +331,7 @@ export interface WorldStoreActions {
   setPartnerNickname: (name: string | null) => void;
   setLocalOutfit: (outfit: OutfitConfig) => void;
   setPartnerOutfit: (outfit: OutfitConfig) => void;
+  setWardrobeEquipped: (userId: string, equipped: WardrobeState['equipped']) => void;
   updateOutfitPart: <K extends keyof OutfitConfig>(
     part: K,
     value: OutfitConfig[K],
@@ -405,7 +402,7 @@ function createInitialState(): WorldStoreState {
       dir: 'sw',
       action: 'idle',
       activity: 'idle',
-      outfit: { ...DEFAULT_PARTNER_OUTFIT },
+      outfit: { ...DEFAULT_OUTFIT },
       lastSeenAt: null,
     },
     bubbles: [],
@@ -466,6 +463,11 @@ export const useWorldStore = create<WorldStore>()((set, get) => ({
   setLocalOutfit: (outfit) => set((state) => withOutfit(state, 'me', outfit)),
 
   setPartnerOutfit: (outfit) => set((state) => withOutfit(state, 'partner', outfit)),
+
+  setWardrobeEquipped: (userId, equipped) =>
+    set((state) => ({
+      wardrobes: { ...state.wardrobes, [userId]: equipped },
+    })),
 
   updateOutfitPart: (part, value, target = 'me') =>
     set((state) => withOutfit(state, target, { ...outfitOf(state, target), [part]: value })),

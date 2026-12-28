@@ -17,6 +17,7 @@ import {
 import {
   CheckIcon,
   ChevronDownIcon,
+  CloseIcon,
   LockIcon,
   MessageIcon,
   PencilIcon,
@@ -126,8 +127,8 @@ export function EspressoHud({
 
   const [chatDraft, setChatDraft] = useState('');
   const [renaming, setRenaming] = useState(false);
-  const [emoteAnchor, setEmoteAnchor] = useState<'top' | 'bar'>('top');
   const hudRef = useRef<HTMLDivElement | null>(null);
+  const chatBarRef = useRef<HTMLDivElement | null>(null);
   const chatInputRef = useRef<HTMLInputElement | null>(null);
 
   const currentHub = hubs.find((hub) => hub.id === currentHubId) ?? hubs[0];
@@ -186,9 +187,8 @@ export function EspressoHud({
     setActiveSheet('none');
   };
 
-  const handleToggleEmotes = (anchor: 'top' | 'bar') => {
-    setEmoteAnchor(anchor);
-    setEmoteWheelOpen(!(emoteWheelOpen && emoteAnchor === anchor));
+  const handleToggleEmotes = () => {
+    setEmoteWheelOpen(!emoteWheelOpen);
   };
 
   const handleTriggerEmote = (emote: EmoteId) => {
@@ -223,7 +223,7 @@ export function EspressoHud({
         ? 'waiting'
         : 'offline';
 
-  const emotesAt = emoteWheelOpen ? emoteAnchor : null;
+  const emotesAt = emoteWheelOpen && isChatOpen ? 'bar' : null;
   const hasDraft = chatDraft.trim().length > 0;
 
   return (
@@ -309,19 +309,6 @@ export function EspressoHud({
           >
             <ShirtIcon />
           </button>
-          <button
-            type="button"
-            onClick={() => handleToggleEmotes('top')}
-            aria-expanded={emotesAt === 'top'}
-            aria-label="Open emote picker"
-            title="Emotes"
-            className={ICON_BUTTON}
-          >
-            <SmileIcon />
-          </button>
-          {emotesAt === 'top' && (
-            <EmotePicker onPick={handleTriggerEmote} className="top-full mt-2 origin-top-right" />
-          )}
         </div>
       </header>
 
@@ -376,87 +363,108 @@ export function EspressoHud({
         </div>
       )}
 
-      {/* The chat bar */}
+      {/* Retractable chat control anchored on the bottom-right */}
       <div
         inert={isWardrobeOpen}
-        className="fixed inset-x-0 bottom-0 flex justify-center"
+        className="fixed inset-x-0 bottom-0 flex justify-end"
         style={{
           paddingBottom: 'calc(var(--safe-bottom) + 12px)',
           paddingLeft: 'calc(var(--safe-left) + 14px)',
           paddingRight: 'calc(var(--safe-right) + 14px)',
         }}
       >
-        <div className="pointer-events-auto relative w-full max-w-[420px]">
-          {emotesAt === 'bar' && (
-            <EmotePicker onPick={handleTriggerEmote} className="bottom-full mb-2 origin-bottom-right" />
-          )}
-          <form
-            onSubmit={handleSubmitChat}
-            className="lp-glass-pill flex h-[46px] items-center rounded-full px-1 focus-within:border-[var(--lp-glass-border-focus)] focus-within:bg-[var(--lp-glass-bg-dense)]"
-          >
-            <button
-              type="button"
-              // Keeps the field focused, so that a second press can close it.
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => toggleSheet('chat')}
-              aria-expanded={isChatOpen}
-              aria-label="Open chat bubble composer"
-              className={BAR_BUTTON}
-            >
-              <MessageIcon />
-            </button>
-            <input
-              ref={chatInputRef}
-              type="text"
-              value={chatDraft}
-              maxLength={CHAT_MAX_LENGTH}
-              autoComplete="off"
-              enterKeyHint="send"
-              onChange={(event) => setChatDraft(event.target.value)}
-              onFocus={() => setActiveSheet('chat')}
-              onBlur={() => {
-                if (useWorldStore.getState().activeSheet === 'chat') setActiveSheet('none');
-              }}
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') {
-                  event.preventDefault();
-                  setActiveSheet('none');
-                }
-              }}
-              placeholder="Say something…"
-              aria-label="Chat bubble message"
-              // 16px keeps iOS from zooming in when the field takes focus.
-              className="h-full min-w-0 flex-1 bg-transparent px-1.5 text-base text-[var(--lp-glass-ink)] caret-[var(--lp-accent-honey)] outline-none placeholder:text-[var(--lp-glass-muted)] sm:text-sm"
-            />
-            {chatDraft.length >= COUNTER_FROM && (
-              <span className="lp-tabular shrink-0 px-1.5 text-xs text-[var(--lp-glass-muted)]">
-                {CHAT_MAX_LENGTH - chatDraft.length}
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={() => handleToggleEmotes('bar')}
-              aria-expanded={emotesAt === 'bar'}
-              aria-label="Send an emote"
-              title="Emotes"
-              className={BAR_BUTTON}
-            >
-              <SmileIcon />
-            </button>
-            <button
-              type="submit"
-              aria-label="Send"
-              title="Send"
-              className={
-                hasDraft
-                  ? 'flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--lp-cream)] text-[var(--lp-espresso)] transition-colors'
-                  : BAR_BUTTON
+        {isChatOpen ? (
+          <div
+            ref={chatBarRef}
+            onBlur={(event) => {
+              const nextFocus = event.relatedTarget;
+              if (nextFocus instanceof Node && chatBarRef.current?.contains(nextFocus)) return;
+              if (!chatDraft.trim() && !useWorldStore.getState().emoteWheelOpen) {
+                setActiveSheet('none');
               }
+            }}
+            className="lp-arrive pointer-events-auto relative w-full max-w-[420px] origin-bottom-right"
+          >
+            {emotesAt === 'bar' && (
+              <EmotePicker onPick={handleTriggerEmote} className="bottom-full mb-2 origin-bottom-right" />
+            )}
+            <form
+              onSubmit={handleSubmitChat}
+              className="lp-glass-pill flex h-[46px] items-center rounded-full px-1 focus-within:border-[var(--lp-glass-border-focus)] focus-within:bg-[var(--lp-glass-bg-dense)]"
             >
-              <SendIcon size={17} />
-            </button>
-          </form>
-        </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setEmoteWheelOpen(false);
+                  setActiveSheet('none');
+                }}
+                aria-label="Close chat"
+                title="Close chat"
+                className={BAR_BUTTON}
+              >
+                <CloseIcon size={16} />
+              </button>
+              <input
+                ref={chatInputRef}
+                type="text"
+                value={chatDraft}
+                maxLength={CHAT_MAX_LENGTH}
+                autoComplete="off"
+                enterKeyHint="send"
+                onChange={(event) => setChatDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') {
+                    event.preventDefault();
+                    setEmoteWheelOpen(false);
+                    setActiveSheet('none');
+                  }
+                }}
+                placeholder="Say something…"
+                aria-label="Chat bubble message"
+                // 16px keeps iOS from zooming in when the field takes focus.
+                className="h-full min-w-0 flex-1 bg-transparent px-1.5 text-base text-[var(--lp-glass-ink)] caret-[var(--lp-accent-honey)] outline-none placeholder:text-[var(--lp-glass-muted)] sm:text-sm"
+              />
+              {chatDraft.length >= COUNTER_FROM && (
+                <span className="lp-tabular shrink-0 px-1.5 text-xs text-[var(--lp-glass-muted)]">
+                  {CHAT_MAX_LENGTH - chatDraft.length}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={handleToggleEmotes}
+                aria-expanded={emotesAt === 'bar'}
+                aria-label="Send an emote"
+                title="Emotes"
+                className={BAR_BUTTON}
+              >
+                <SmileIcon />
+              </button>
+              <button
+                type="submit"
+                aria-label="Send"
+                title="Send"
+                className={
+                  hasDraft
+                    ? 'flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--lp-cream)] text-[var(--lp-espresso)] transition-colors'
+                    : BAR_BUTTON
+                }
+              >
+                <SendIcon size={17} />
+              </button>
+            </form>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setActiveSheet('chat')}
+            aria-expanded={false}
+            aria-label="Open chat"
+            title="Chat"
+            className="lp-glass-pill pointer-events-auto relative flex h-12 w-12 items-center justify-center rounded-full transition-colors hover:bg-[var(--lp-glass-bg-hover)]"
+          >
+            <MessageIcon size={20} />
+          </button>
+        )}
       </div>
 
       {isWardrobeOpen && (

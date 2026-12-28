@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { UnifiedMovementController } from '../input/stickController';
 import { tileToWorldCenter as center, velocityToDirection8 } from '../isoMath';
-import { buildWalkGrid, findPath } from '../pathfinding';
+import { buildWalkGrid, findPath, PLAYER_WALK_SPEED_TILES_PER_SEC } from '../pathfinding';
 
 const sample = (clientX = 0, clientY = 0, timeMs = 0, pointerId = 1) =>
   ({ clientX, clientY, timeMs, pointerId });
@@ -67,7 +67,7 @@ describe('unified input', () => {
     control.onPointerDown(sample());
     control.onPointerUp(sample(0, 0, 20), onTap);
     expect(control.input.source).toBe('path');
-    expect(control.step(position, 1 / 3, grid).position).toEqual(center(1, 0));
+    expect(control.step(position, 1 / PLAYER_WALK_SPEED_TILES_PER_SEC, grid).position).toEqual(center(1, 0));
     control.onKeyDown('a');
     expect(control.hasPath).toBe(false);
     control.onKeyUp('a');

@@ -5,10 +5,10 @@ import {
   type CameraState, type ScreenPoint, type WorldPoint,
 } from './isoMath';
 import {
-  AVATAR_SCALE, avatarView, CELL_SIZE, createCanvas, drawAvatar, drawProceduralPet,
-  drawProceduralStudio64, loadImage, PaperDollCache, PARTNER_SHEET_URL, sheetCell, SPRITE_FOOT,
-  SPRITE_HEIGHT, SPRITE_WIDTH, STUDENT_SHEET_URL,
-  type AvatarView, type ImageLoader, type PixelContext, type SpriteImage,
+  AVATAR_SCALE, CELL_SIZE, createCanvas, drawProceduralPet,
+  drawProceduralStudio64, loadImage, PaperDollCache, sheetCell, SPRITE_FOOT,
+  SPRITE_HEIGHT, SPRITE_WIDTH,
+  type ImageLoader, type PixelContext, type SpriteImage,
 } from './paperDoll';
 import { sampleLivingMotion } from './pathfinding';
 import { block, logical } from './pixelBlock';
@@ -22,14 +22,69 @@ const FALLBACK_BACKDROP = '#201815';
 /** Share of the viewport that the opening view may fill. The rest is margin for the HUD. */
 const OPENING_FILL = 0.92;
 /** The chat bar covers the bottom edge, so the room sits a little above the middle. */
-const ROOM_MIDDLE_Y = 0.465;
+const ROOM_MIDDLE_Y = 0.495;
 /** How fast the camera closes in on its target, per second. */
 const ZOOM_RATE = 14;
 const FOLLOW_RATE = 9;
 /** One notch of a mouse wheel is about 100 pixels. */
 const WHEEL_ZOOM_PER_PX = 0.0015;
 /** In sprite pixels, a little wider than the shoes. */
-const SHADOW_RADIUS = 14;
+const SHADOW_RADIUS = 15;
+/** Logical foot-row bias (in 1280×720 depth-map rows) so feet don't z-fight floor curbs. */
+export const DEPTH_FOOT_BIAS = 3;
+/** Opacity of the see-through silhouette pass when an avatar is occluded behind a wall/prop. */
+const OCCLUDED_SILHOUETTE_ALPHA = 0.35;
+/** Offscreen scratch dimensions (in 1:1 sprite pixels) for depth-split actor compositing. */
+const SCRATCH_SIZE = 72;
+const SCRATCH_FOOT_X = 36;
+const SCRATCH_FOOT_Y = 68;
+
+export interface DecodedDepthMap {
+  source: SpriteImage;
+  width: number;
+  height: number;
+  /** 16-bit logical foot row per pixel: (R << 8) | B. 0 means non-occluding floor/background. */
+  depth: Uint16Array;
+  /** 1 where overhead beams, pendants or high foliage sit in front of ground actors. */
+  overhead: Uint8Array;
+}
+
+/** True when a scene pixel from 05_depth16.png sits in front of an actor whose feet are at avatarFootRow. */
+export function isDepthOccluded(
+  depthValue: number,
+  isOverhead: boolean,
+  avatarFootRow: number,
+  actorZ: number,
+): boolean {
+  if (depthValue <= 0) return false;
+  if (isOverhead && actorZ < 3.5) return true;
+  return depthValue > avatarFootRow + DEPTH_FOOT_BIAS;
+}
+
+function decodeDepthMap(
+  source: SpriteImage,
+  canvasFactory: typeof createCanvas,
+): DecodedDepthMap | null {
+  const width = source.width;
+  const height = source.height;
+  if (!width || !height) return null;
+  const canvas = canvasFactory(width, height);
+  const ctx = canvas?.getContext('2d');
+  if (!canvas || !ctx || typeof ctx.getImageData !== 'function') return null;
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(source, 0, 0, width, height);
+  const rgba = ctx.getImageData(0, 0, width, height).data;
+  const count = width * height;
+  const depth = new Uint16Array(count);
+  const overhead = new Uint8Array(count);
+  for (let i = 0; i < count; i++) {
+    const o = i * 4;
+    if (rgba[o + 3]! === 0) continue;
+    depth[i] = (rgba[o]! << 8) | rgba[o + 2]!;
+    overhead[i] = rgba[o + 1]! >= 128 ? 1 : 0;
+  }
+  return { source, width, height, depth, overhead };
+}
 
 interface RendererOptions {
   /** A shared wrapper can receive gestures from both the canvas and stick overlay. */
@@ -170,10 +225,18 @@ export class IsoRenderer {
   /** Undefined while an image loads, null once that has failed. */
   private readonly images = new Map<string, SpriteImage | null | undefined>();
   private readonly gestures: HTMLElement;
-  private readonly avatarViews = new Map<string, AvatarView>();
   private anchors: SpeechAnchor[] = [];
   /** The loaded plate and the version of it that melts into the backdrop. */
   private plate?: { source: SpriteImage; art: SpriteImage };
+  private depthMap?: DecodedDepthMap;
+  private depthScratch?: {
+    actor: HTMLCanvasElement | OffscreenCanvas;
+    actorCtx: PixelContext;
+    visible: HTMLCanvasElement | OffscreenCanvas;
+    visibleCtx: PixelContext;
+    occluded: HTMLCanvasElement | OffscreenCanvas;
+    occludedCtx: PixelContext;
+  };
   private backdrop = FALLBACK_BACKDROP;
   private shadow?: CanvasGradient;
   private floor?: { scene: WorldSceneState; canvas: SpriteImage; x: number; y: number };
@@ -228,9 +291,9 @@ export class IsoRenderer {
     this.scene = scene;
     if (!changedHub) return;
     this.images.clear();
-    this.avatarViews.clear();
     this.floor = undefined;
     this.plate = undefined;
+    this.depthMap = undefined;
     this.backdrop = FALLBACK_BACKDROP;
     this.opening = true;
     this.following = true;
@@ -238,10 +301,9 @@ export class IsoRenderer {
     this.resize(this.width, this.height, this.dpr);
   }
 
-  /** The small avatar sheets go first, so that they are there before the large plate is. */
   private loadScene() {
-    const { cleanPlateUrl, topOverlayUrl } = this.scene;
-    for (const url of [STUDENT_SHEET_URL, PARTNER_SHEET_URL, cleanPlateUrl, topOverlayUrl]) this.image(url);
+    const { cleanPlateUrl, topOverlayUrl, depthMapUrl } = this.scene;
+    for (const url of [cleanPlateUrl, depthMapUrl, topOverlayUrl]) this.image(url);
   }
 
   resize(
@@ -427,22 +489,168 @@ export class IsoRenderer {
     return Math.round(value * scale) / scale;
   }
 
-  private drawShadow(x: number, y: number) {
+  private ensureDepthScratch() {
+    if (this.depthScratch) return this.depthScratch;
+    const factory = this.options.canvasFactory ?? createCanvas;
+    const actor = factory(SCRATCH_SIZE, SCRATCH_SIZE);
+    const visible = factory(SCRATCH_SIZE, SCRATCH_SIZE);
+    const occluded = factory(SCRATCH_SIZE, SCRATCH_SIZE);
+    const actorCtx = actor?.getContext('2d');
+    const visibleCtx = visible?.getContext('2d');
+    const occludedCtx = occluded?.getContext('2d');
+    if (
+      !actor || !visible || !occluded || !actorCtx || !visibleCtx || !occludedCtx ||
+      typeof actorCtx.getImageData !== 'function' ||
+      typeof visibleCtx.createImageData !== 'function'
+    ) {
+      return null;
+    }
+    this.depthScratch = { actor, actorCtx, visible, visibleCtx, occluded, occludedCtx };
+    return this.depthScratch;
+  }
+
+  private drawShadow(x: number, y: number, strideLiftPx = 0, occluded = false) {
     const { ctx } = this;
     if (!this.shadow) {
       this.shadow = ctx.createRadialGradient(0, 0, 0, 0, 0, SHADOW_RADIUS);
-      this.shadow.addColorStop(0, 'rgba(24, 14, 10, 0.30)');
-      this.shadow.addColorStop(0.55, 'rgba(24, 14, 10, 0.30)');
-      this.shadow.addColorStop(1, 'rgba(24, 14, 10, 0)');
+      this.shadow.addColorStop(0, 'rgba(32, 18, 12, 0.38)');
+      this.shadow.addColorStop(0.5, 'rgba(32, 18, 12, 0.24)');
+      this.shadow.addColorStop(0.82, 'rgba(32, 18, 12, 0.08)');
+      this.shadow.addColorStop(1, 'rgba(32, 18, 12, 0)');
     }
+    const liftFactor = Math.max(0.86, 1 - strideLiftPx * 0.05);
     ctx.save();
+    if (occluded) ctx.globalAlpha = OCCLUDED_SILHOUETTE_ALPHA;
     ctx.translate(x, y);
-    ctx.scale(AVATAR_SCALE, AVATAR_SCALE / 2);
+    ctx.scale(AVATAR_SCALE * liftFactor, (AVATAR_SCALE / 2) * liftFactor);
     ctx.fillStyle = this.shadow;
     ctx.beginPath();
     ctx.arc(0, 0, SHADOW_RADIUS, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
+  }
+
+  private drawActorSprite(
+    targetCtx: PixelContext,
+    item: Extract<Drawable, { kind: 'player' | 'pet' }>,
+    x: number,
+    y: number,
+    cellSize: number,
+    motion: ReturnType<typeof sampleLivingMotion>,
+  ) {
+    if (item.kind === 'pet') {
+      drawProceduralPet(targetCtx, x, y, cellSize, item.entity, motion);
+      return;
+    }
+    const player = item.entity;
+    const outfit = this.cache.getSheet(player.outfit);
+    if (outfit) {
+      const cell = sheetCell(player.facing, player.action, motion.walkFrameIndex);
+      targetCtx.drawImage(outfit, cell.x, cell.y, CELL_SIZE, CELL_SIZE, x - cellSize / 2, y - cellSize, cellSize, cellSize);
+    } else {
+      drawProceduralStudio64(targetCtx, x, y, cellSize, {
+        ...motion, walkFrame: motion.walkFrameIndex, outfit: player.outfit, action: player.action, facing: player.facing,
+      });
+    }
+  }
+
+  private drawActorWithDepth(
+    item: Extract<Drawable, { kind: 'player' | 'pet' }>,
+    x: number,
+    y: number,
+    footPoint: ScreenPoint,
+    motion: ReturnType<typeof sampleLivingMotion>,
+  ): boolean {
+    const { depthMap } = this;
+    const { plate } = this.scene;
+    if (!depthMap || !plate) return false;
+    const scratch = this.ensureDepthScratch();
+    if (!scratch) return false;
+
+    const { actorCtx, visible, visibleCtx, occluded, occludedCtx } = scratch;
+    actorCtx.imageSmoothingEnabled = false;
+    actorCtx.clearRect(0, 0, SCRATCH_SIZE, SCRATCH_SIZE);
+    this.drawActorSprite(actorCtx, item, SCRATCH_FOOT_X, SCRATCH_FOOT_Y, CELL_SIZE, motion);
+
+    const src = actorCtx.getImageData(0, 0, SCRATCH_SIZE, SCRATCH_SIZE).data;
+    const visImg = visibleCtx.createImageData(SCRATCH_SIZE, SCRATCH_SIZE);
+    const occImg = occludedCtx.createImageData(SCRATCH_SIZE, SCRATCH_SIZE);
+    const vis = visImg.data;
+    const occ = occImg.data;
+
+    const plateOriginX = plate.originX * plate.scale;
+    const plateOriginY = plate.originY * plate.scale;
+    const invPlateW = depthMap.width / (plate.width * plate.scale);
+    const invPlateH = depthMap.height / (plate.height * plate.scale);
+    const avatarFootRow = (footPoint.y + plateOriginY) * invPlateH;
+    const actorZ = item.entity.position.z;
+    const dw = depthMap.width;
+    const dh = depthMap.height;
+    const depthBuf = depthMap.depth;
+    const overBuf = depthMap.overhead;
+
+    let hasVisible = false;
+    let hasOccluded = false;
+
+    for (let sy = 0; sy < SCRATCH_SIZE; sy++) {
+      const wy = y + (sy - SCRATCH_FOOT_Y) * AVATAR_SCALE;
+      const dv = Math.floor((wy + plateOriginY) * invPlateH);
+      const rowInBounds = dv >= 0 && dv < dh;
+      const rowBase = dv * dw;
+      for (let sx = 0; sx < SCRATCH_SIZE; sx++) {
+        const o = (sy * SCRATCH_SIZE + sx) * 4;
+        const a = src[o + 3]!;
+        if (a === 0) continue;
+        let isOcc = false;
+        if (rowInBounds) {
+          const wx = x + (sx - SCRATCH_FOOT_X) * AVATAR_SCALE;
+          const du = Math.floor((wx + plateOriginX) * invPlateW);
+          if (du >= 0 && du < dw) {
+            const idx = rowBase + du;
+            isOcc = isDepthOccluded(depthBuf[idx]!, overBuf[idx] === 1, avatarFootRow, actorZ);
+          }
+        }
+        if (isOcc) {
+          hasOccluded = true;
+          // Soft translucent silhouette tint so the character stays readable behind walls/trees.
+          occ[o] = Math.round(src[o]! * 0.78 + 226 * 0.22);
+          occ[o + 1] = Math.round(src[o + 1]! * 0.78 + 236 * 0.22);
+          occ[o + 2] = Math.round(src[o + 2]! * 0.78 + 246 * 0.22);
+          occ[o + 3] = Math.round(a * OCCLUDED_SILHOUETTE_ALPHA);
+        } else {
+          hasVisible = true;
+          vis[o] = src[o]!;
+          vis[o + 1] = src[o + 1]!;
+          vis[o + 2] = src[o + 2]!;
+          vis[o + 3] = a;
+        }
+      }
+    }
+
+    const drawX = x - SCRATCH_FOOT_X * AVATAR_SCALE;
+    const drawY = y - SCRATCH_FOOT_Y * AVATAR_SCALE;
+    const drawSize = SCRATCH_SIZE * AVATAR_SCALE;
+    if (hasVisible) {
+      visibleCtx.putImageData(visImg, 0, 0);
+      this.ctx.drawImage(visible, drawX, drawY, drawSize, drawSize);
+    }
+    if (hasOccluded) {
+      occludedCtx.putImageData(occImg, 0, 0);
+      this.ctx.drawImage(occluded, drawX, drawY, drawSize, drawSize);
+    }
+    return true;
+  }
+
+  private isFootOccluded(footPoint: ScreenPoint, actorZ: number): boolean {
+    const { depthMap } = this;
+    const { plate } = this.scene;
+    if (!depthMap || !plate) return false;
+    const du = Math.floor(((footPoint.x + plate.originX * plate.scale) / (plate.width * plate.scale)) * depthMap.width);
+    const dv = Math.floor(((footPoint.y + plate.originY * plate.scale) / (plate.height * plate.scale)) * depthMap.height);
+    if (du < 0 || du >= depthMap.width || dv < 0 || dv >= depthMap.height) return false;
+    const idx = dv * depthMap.width + du;
+    const avatarFootRow = ((footPoint.y + plate.originY * plate.scale) / (plate.height * plate.scale)) * depthMap.height;
+    return isDepthOccluded(depthMap.depth[idx]!, depthMap.overhead[idx] === 1, avatarFootRow, actorZ);
   }
 
   private drawItem(item: Drawable, timeSec: number, now: number) {
@@ -459,28 +667,15 @@ export class IsoRenderer {
     const p = worldToScreen(actor.position, logical);
     const x = this.snap(p.x);
     const y = this.snap(p.y - motion.strideLiftPx * AVATAR_SCALE);
-    this.drawShadow(x, this.snap(p.y));
-    if (item.kind === 'pet') {
-      drawProceduralPet(ctx, x, y, CELL_SIZE * AVATAR_SCALE, item.entity, motion);
-      return;
+    const footOccluded = this.isFootOccluded(p, actor.position.z);
+    this.drawShadow(x, this.snap(p.y), motion.strideLiftPx, footOccluded);
+
+    if (!this.drawActorWithDepth(item, x, y, p, motion)) {
+      this.drawActorSprite(ctx, item, x, y, CELL_SIZE * AVATAR_SCALE, motion);
     }
 
+    if (item.kind === 'pet') return;
     const player = item.entity;
-    const outfit = this.cache.getSheet(player.outfit);
-    const sheet = this.image(player.isLocal ? STUDENT_SHEET_URL : PARTNER_SHEET_URL);
-    if (outfit) {
-      const size = CELL_SIZE * AVATAR_SCALE;
-      const cell = sheetCell(player.facing, player.action, motion.walkFrameIndex);
-      ctx.drawImage(outfit, cell.x, cell.y, CELL_SIZE, CELL_SIZE, x - size / 2, y - size, size, size);
-    } else if (sheet) {
-      const view = avatarView(player.facing, this.avatarViews.get(player.id));
-      this.avatarViews.set(player.id, view);
-      drawAvatar(ctx, sheet, view, x, y, walking ? 0 : motion.breathOffsetPx * this.snap(AVATAR_SCALE));
-    } else {
-      drawProceduralStudio64(ctx, x, y, CELL_SIZE * AVATAR_SCALE, {
-        ...motion, walkFrame: motion.walkFrameIndex, outfit: player.outfit, action: player.action, facing: player.facing,
-      });
-    }
     const { originX, originY, zoom } = this.view;
     this.anchors.push({
       entityId: player.id, displayName: player.displayName, isLocal: player.isLocal,
@@ -498,10 +693,14 @@ export class IsoRenderer {
     this.moveCamera(dt);
     const { ctx, scene, view, dpr } = this;
     const source = scene.renderMode === 'shell_hybrid' ? this.image(scene.cleanPlateUrl) : null;
+    const canvasFactory = this.options.canvasFactory ?? createCanvas;
     if (source && scene.plate && source !== this.plate?.source) {
-      const canvasFactory = this.options.canvasFactory ?? createCanvas;
       this.backdrop = cornerColor(source, canvasFactory) ?? FALLBACK_BACKDROP;
       this.plate = { source, art: blendSurround(source, scene.plate, this.backdrop, canvasFactory) };
+    }
+    const depthSource = scene.renderMode === 'shell_hybrid' ? this.image(scene.depthMapUrl) : null;
+    if (depthSource && depthSource !== this.depthMap?.source) {
+      this.depthMap = decodeDepthMap(depthSource, canvasFactory) ?? undefined;
     }
 
     ctx.imageSmoothingEnabled = false;
@@ -540,8 +739,9 @@ export class IsoRenderer {
       else items.push(item);
     }
 
-    // 2. World geometry and actors. Split at the railing's elevation when present.
-    const overlay = painted && this.image(scene.topOverlayUrl);
+    // 2. World geometry and actors. When the 16-bit depth map is active, it handles all
+    // foreground occlusion (including rails/front walls) while preserving the see-through silhouette.
+    const overlay = painted && !this.depthMap && this.image(scene.topOverlayUrl);
     for (const player of scene.players) items.push(actorItem(player));
     for (const pet of scene.pets) items.push(actorItem(pet));
     const above: Drawable[] = [];
@@ -580,6 +780,8 @@ export class IsoRenderer {
     this.images.clear();
     this.cache.clear();
     this.floor = undefined;
+    this.depthMap = undefined;
+    this.depthScratch = undefined;
     this.anchors = [];
   }
 }

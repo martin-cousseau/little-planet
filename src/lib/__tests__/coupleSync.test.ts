@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadCoupleSession } from '@/lib/coupleSession';
 import { createCoupleSync } from '@/lib/coupleSync';
 import { isNotConfigured, getCurrentUser } from '@/lib/supabase/client';
-import { DEFAULT_OUTFIT, DEFAULT_PARTNER_OUTFIT, useWorldStore } from '@/store/worldStore';
+import { DEFAULT_OUTFIT, useWorldStore } from '@/store/worldStore';
 
 type Call = Record<string, unknown> & { action: string };
 const store = useWorldStore.getState;
@@ -68,7 +68,7 @@ describe('loadCoupleSession', () => {
     expect(store()).toMatchObject({
       spaceId: 'space', worldId: 'world', userId: me, partnerUserId: partner, partnerNickname: 'Baby',
       localPlayer: { outfit: { ...DEFAULT_OUTFIT, top: 'espresso-tee' } },
-      partner: { outfit: { ...DEFAULT_PARTNER_OUTFIT, top: 'denim-overshirt' } },
+      partner: { outfit: { ...DEFAULT_OUTFIT, top: 'denim-overshirt' } },
     });
   });
 

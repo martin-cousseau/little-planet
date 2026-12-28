@@ -6,7 +6,7 @@ import {
   type SpaceMember,
   type WardrobeState,
 } from '@/lib/supabase/client';
-import { DEFAULT_OUTFIT, DEFAULT_PARTNER_OUTFIT, type CoupleSession } from '@/store/worldStore';
+import { DEFAULT_OUTFIT, type CoupleSession } from '@/store/worldStore';
 
 export interface LoadedSession {
   session: CoupleSession;
@@ -29,10 +29,14 @@ async function loadMembers(spaceId: string, userId: string) {
   };
 }
 
-/** A new wardrobe has no outfit yet. The default goes by role so both clients agree. */
+/**
+ * The outfit comes from the player's own `wardrobe_state.equipped` row. A
+ * wardrobe that has no look saved yet falls back to the generic neutral
+ * placeholder; nothing about a player is decided in code.
+ */
 function outfitOf(member: SpaceMember | undefined, wardrobes: WardrobeState[]) {
   const row = wardrobes.find((item) => item.user_id === member?.user_id);
-  return parseEquipped(row?.equipped, member?.role === 'owner' ? DEFAULT_OUTFIT : DEFAULT_PARTNER_OUTFIT);
+  return parseEquipped(row?.equipped, DEFAULT_OUTFIT);
 }
 
 function equippedByUser(wardrobes: WardrobeState[]) {

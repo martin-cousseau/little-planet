@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { fromEngineOutfit, parseEquipped, toEngineOutfit, toEquipped } from '@/lib/outfitAdapter';
-import { DEFAULT_OUTFIT, DEFAULT_PARTNER_OUTFIT, WARDROBE_CATALOG } from '@/store/worldStore';
+import { DEFAULT_OUTFIT, WARDROBE_CATALOG } from '@/store/worldStore';
 
 describe('parseEquipped', () => {
   it.each([null, undefined, 'knit', 7, [], {}, { body: 'body_studio64_neutral', outfit: 'outfit_atrium_knit' }])(
     'falls back to the defaults for %j',
     (raw) => {
       expect(parseEquipped(raw)).toEqual(DEFAULT_OUTFIT);
-      expect(parseEquipped(raw, DEFAULT_PARTNER_OUTFIT)).toEqual(DEFAULT_PARTNER_OUTFIT);
+      expect(parseEquipped(raw, DEFAULT_OUTFIT)).toEqual(DEFAULT_OUTFIT);
     },
   );
 
@@ -27,17 +27,17 @@ describe('parseEquipped', () => {
 
 describe('toEquipped', () => {
   it('round-trips and keeps keys that belong to other features', () => {
-    const saved = toEquipped(DEFAULT_PARTNER_OUTFIT, { body: 'body_studio64_neutral', top: 'sage-knit' });
-    expect(saved).toMatchObject({ body: 'body_studio64_neutral', top: 'cream-cardigan' });
-    expect(parseEquipped(JSON.parse(JSON.stringify(saved)))).toEqual(DEFAULT_PARTNER_OUTFIT);
+    const saved = toEquipped(DEFAULT_OUTFIT, { body: 'body_studio64_neutral', top: 'sage-knit' });
+    expect(saved).toMatchObject({ body: 'body_studio64_neutral', top: DEFAULT_OUTFIT.top });
+    expect(parseEquipped(JSON.parse(JSON.stringify(saved)))).toEqual(DEFAULT_OUTFIT);
   });
 });
 
 describe('engine outfits', () => {
   it('colors every slot from the catalog and memoizes per outfit object', () => {
     const engine = toEngineOutfit(DEFAULT_OUTFIT);
-    expect(engine).toMatchObject({ skin: 'warm-ivory', pants: 'charcoal-trousers', hat: null, accessory: 'round-glasses' });
-    expect(engine.palette).toMatchObject({ skin: '#EFC9AC', hair: '#38251F', top: '#5B9E8D', pants: '#3B3635' });
+    expect(engine).toMatchObject({ skin: 'warm-ivory', pants: 'charcoal-trousers', hat: null, accessory: null });
+    expect(engine.palette).toMatchObject({ skin: '#EFC9AC', hair: '#38251F', top: '#EAE0D0', pants: '#3B3635' });
     expect(toEngineOutfit(DEFAULT_OUTFIT)).toBe(engine);
     expect(toEngineOutfit({ ...DEFAULT_OUTFIT })).not.toBe(engine);
   });
@@ -58,7 +58,7 @@ describe('engine outfits', () => {
     for (const [slot, items] of Object.entries(slots)) {
       for (const { id } of items) {
         const outfit = { ...DEFAULT_OUTFIT, [slot]: id };
-        expect(fromEngineOutfit(toEngineOutfit(outfit), DEFAULT_PARTNER_OUTFIT)).toEqual(outfit);
+        expect(fromEngineOutfit(toEngineOutfit(outfit), DEFAULT_OUTFIT)).toEqual(outfit);
       }
     }
   });

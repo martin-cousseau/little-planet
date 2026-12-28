@@ -136,6 +136,8 @@ export interface WorldSceneState {
   stairs: StairSlope[];
   cleanPlateUrl?: string;
   topOverlayUrl?: string;
+  /** 16-bit foot-row depth + overhead map (1280×720 lossless RGBA PNG). */
+  depthMapUrl?: string;
   /** Where both images go. Required for shell_hybrid. */
   plate?: PlatePlacement;
   /** Actors and props at or above this elevation appear in front of the overlay. */

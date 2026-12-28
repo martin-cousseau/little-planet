@@ -13,6 +13,8 @@ export const ATRIUM_HUB_ID = 'sunlit-conservatory-coffee-loft';
 export const ATRIUM_PLATE_URL = '/assets/hubs/sunlit-hub.webp';
 /** Foreground rails, front walls and the garden arch, cut from the same plate. */
 export const ATRIUM_RAILS_URL = '/assets/hubs/sunlit-hub-rails.webp';
+/** Lossless 16-bit foot-row depth + overhead mask for pixel-accurate occlusion. */
+export const ATRIUM_DEPTH_URL = '/assets/hubs/sunlit-hub-depth.png';
 
 /*
  * Calibration. The greybox camera is a 2:1 dimetric orthographic view at 32 px/m
@@ -59,6 +61,7 @@ export const ATRIUM_STATIONS = SUNLIT_STATIONS;
 export interface AtriumArt {
   cleanPlateUrl?: string;
   topOverlayUrl?: string;
+  depthMapUrl?: string;
 }
 
 export interface AtriumWorld {
@@ -80,7 +83,7 @@ export function createAtriumWorld(art: AtriumArt = {}): AtriumWorld {
     scene: {
       hubId: ATRIUM_HUB_ID, renderMode: 'shell_hybrid', gridWidth: SIZE_X, gridHeight: SIZE_Y,
       floorHeightmap, stairs, cleanPlateUrl: art.cleanPlateUrl ?? ATRIUM_PLATE_URL,
-      topOverlayUrl: art.topOverlayUrl ?? ATRIUM_RAILS_URL, plate: ATRIUM_PLATE, furniture: [],
+      topOverlayUrl: art.topOverlayUrl ?? ATRIUM_RAILS_URL, depthMapUrl: art.depthMapUrl ?? ATRIUM_DEPTH_URL, plate: ATRIUM_PLATE, furniture: [],
       players: [], pets: [],
     },
   };

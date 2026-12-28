@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  BLINK_INTERVAL_SEC, BREATH_CYCLE_SEC, PLAYER_WALK_SPEED_PX_PER_SEC, WALK_ANIM_FPS,
+  BLINK_INTERVAL_SEC, BREATH_CYCLE_SEC, PLAYER_WALK_SPEED_PX_PER_SEC, PLAYER_WALK_SPEED_TILES_PER_SEC, WALK_ANIM_FPS,
   buildWalkGrid, canMoveBetween, findPath, getElevationAt, isWalkable, sampleLivingMotion,
   slideMove, stepPathFollower,
 } from '../pathfinding';
@@ -58,21 +58,27 @@ describe('walk grid and A*', () => {
 });
 
 describe('kinematics', () => {
-  it('spends 96px/s across multiple waypoints and stops precisely', () => {
-    const grid = buildWalkGrid(5, 1, []);
-    const path = findPath(grid, start, { x: 4, y: 0 });
+  it('spends brisk walk speed across multiple waypoints and stops precisely', () => {
+    const grid = buildWalkGrid(10, 1, []);
+    const path = findPath(grid, start, { x: 9, y: 0 });
     const first = stepPathFollower(center(0, 0), path, 1, grid);
-    expect((first.position.x - 0.5) * 32).toBe(PLAYER_WALK_SPEED_PX_PER_SEC);
-    expect(first).toMatchObject({ facing: 'SE', velocity: { vx: 3, vy: 0 }, remainingPath: [center(4, 0)], arrived: false });
+    expect((first.position.x - 0.5) * 32).toBeCloseTo(PLAYER_WALK_SPEED_PX_PER_SEC, 5);
+    expect(first).toMatchObject({ facing: 'SE', velocity: { vx: PLAYER_WALK_SPEED_TILES_PER_SEC, vy: 0 }, arrived: false });
     expect(stepPathFollower(first.position, first.remainingPath, 2, grid))
-      .toMatchObject({ position: center(4, 0), velocity: { vx: 0, vy: 0 }, arrived: true });
-    expect(path).toHaveLength(4);
+      .toMatchObject({ position: center(9, 0), velocity: { vx: 0, vy: 0 }, arrived: true });
+    expect(path).toHaveLength(9);
   });
 
   it('samples continuous stair elevation for manual and path movement', () => {
-    const result = slideMove(center(0, 0), 3, 0, 0.25, ramp);
-    expect(result.position).toEqual({ x: 1.25, y: 0.5, z: 0.5 });
-    expect(stepPathFollower(center(0, 0), [center(1, 0, 1)], 0.25, ramp).position).toEqual(result.position);
+    const dt = 0.75 / PLAYER_WALK_SPEED_TILES_PER_SEC;
+    const result = slideMove(center(0, 0), PLAYER_WALK_SPEED_TILES_PER_SEC, 0, dt, ramp);
+    expect(result.position.x).toBeCloseTo(1.25, 5);
+    expect(result.position.y).toBeCloseTo(0.5, 5);
+    expect(result.position.z).toBeCloseTo(0.5, 5);
+    const followed = stepPathFollower(center(0, 0), [center(1, 0, 1)], dt, ramp).position;
+    expect(followed.x).toBeCloseTo(result.position.x, 5);
+    expect(followed.y).toBeCloseTo(result.position.y, 5);
+    expect(followed.z).toBeCloseTo(result.position.z, 5);
   });
 
   it('slides along furniture without tunneling, even on a long frame', () => {

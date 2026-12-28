@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { ATRIUM_SPAWNS } from '@/engine/atriumWorld';
 import { PARTNER_NICKNAME_MAX } from '@/lib/partnerNickname';
 import {
-  DEFAULT_OUTFIT, DEFAULT_PARTNER_OUTFIT, useWorldStore, WARDROBE_CATALOG, type CoupleSession,
+  DEFAULT_OUTFIT, useWorldStore, WARDROBE_CATALOG, type CoupleSession,
 } from '@/store/worldStore';
 
 const store = useWorldStore.getState;
@@ -10,7 +10,7 @@ const session: CoupleSession = {
   spaceId: 'space', worldId: 'world', userId: 'me-id', partnerUserId: 'partner-id',
   partnerNickname: 'Baby', spawnIndex: 1, worlds: [],
   localOutfit: { ...DEFAULT_OUTFIT, top: 'espresso-tee' },
-  partnerOutfit: { ...DEFAULT_PARTNER_OUTFIT, accessory: 'scarf' },
+  partnerOutfit: { ...DEFAULT_OUTFIT, accessory: 'scarf' },
   wardrobes: { 'me-id': { body: 'neutral' } },
 };
 
@@ -54,7 +54,7 @@ describe('partnerNickname', () => {
 describe('dressing either avatar', () => {
   it('changes only the chosen avatar', () => {
     store().updateOutfitPart('top', 'denim-overshirt', 'partner');
-    expect(store().partner.outfit).toEqual({ ...DEFAULT_PARTNER_OUTFIT, top: 'denim-overshirt' });
+    expect(store().partner.outfit).toEqual({ ...DEFAULT_OUTFIT, top: 'denim-overshirt' });
     expect(store().localPlayer.outfit).toEqual(DEFAULT_OUTFIT);
 
     const preset = WARDROBE_CATALOG.sets[3]!;

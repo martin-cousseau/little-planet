@@ -27,8 +27,15 @@ export function createCoupleSync({ channel, onError }: CoupleSyncOptions) {
     let writer = outfitWriters.get(userId);
     if (!writer) {
       writer = createLatestWriter(
-        (outfit: OutfitConfig) =>
-          saveWardrobeState({ spaceId, userId, equipped: toEquipped(outfit, store().wardrobes[userId]) }),
+        async (outfit: OutfitConfig) => {
+          const saved = await saveWardrobeState({
+            spaceId,
+            userId,
+            equipped: toEquipped(outfit, store().wardrobes[userId]),
+          });
+          store().setWardrobeEquipped(userId, saved.equipped);
+          return saved;
+        },
         (error, _outfit, superseded) => {
           if (!superseded) onError('That outfit wasn’t saved. Change it again to retry.', error);
         },

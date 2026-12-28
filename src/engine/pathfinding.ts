@@ -3,9 +3,9 @@ import { MinHeap } from './minHeap';
 import type { FurniturePlacement, StairSlope, WalkTile } from './types';
 
 export { ISO_VERTICAL_SPEED_MULTIPLIER } from './isoMath';
-export const PLAYER_WALK_SPEED_PX_PER_SEC = 96;
-export const PLAYER_WALK_SPEED_TILES_PER_SEC = 3;
-export const WALK_ANIM_FPS = 10.5;
+export const PLAYER_WALK_SPEED_PX_PER_SEC = 208;
+export const PLAYER_WALK_SPEED_TILES_PER_SEC = 6.5;
+export const WALK_ANIM_FPS = 12.5;
 export const STRIDE_LIFT_PX = 2;
 export const BREATH_CYCLE_SEC = 3.4;
 export const BLINK_INTERVAL_SEC = 4.3;

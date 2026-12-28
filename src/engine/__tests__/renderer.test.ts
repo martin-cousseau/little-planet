@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { IsoRenderer } from '../renderer';
+import { DEPTH_FOOT_BIAS, isDepthOccluded, IsoRenderer } from '../renderer';
 import { MAX_ZOOM, MIN_ZOOM, tileToWorldCenter, worldToScreen } from '../isoMath';
 import type { WorldSceneState } from '../types';
 
@@ -118,5 +118,19 @@ describe('IsoRenderer', () => {
     expect(request).toHaveBeenCalledTimes(2);
     expect(cancel).toHaveBeenCalledTimes(2);
     for (const [type, fn] of listeners) expect(canvas.removeEventListener).toHaveBeenCalledWith(type, fn);
+  });
+
+  it('evaluates 16-bit foot-row depth occlusion with foot bias and overhead beams', () => {
+    // Non-occluding floor/background (D === 0)
+    expect(isDepthOccluded(0, false, 350, 0)).toBe(false);
+    // Wall/tree base in front of avatar (D > avatarFootRow + DEPTH_FOOT_BIAS)
+    expect(isDepthOccluded(410, false, 350, 0)).toBe(true);
+    // Curb right next to feet within foot bias does not z-fight
+    expect(isDepthOccluded(350 + DEPTH_FOOT_BIAS, false, 350, 0)).toBe(false);
+    // Wall behind avatar (D < avatarFootRow)
+    expect(isDepthOccluded(280, false, 350, 0)).toBe(false);
+    // Overhead beam occludes ground actor, not mezzanine actor
+    expect(isDepthOccluded(220, true, 350, 0)).toBe(true);
+    expect(isDepthOccluded(220, true, 230, 4.9)).toBe(false);
   });
 });

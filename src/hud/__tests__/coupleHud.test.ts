@@ -1,8 +1,13 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { useWorldStore } from '@/store/worldStore';
 import { EspressoHud } from '../EspressoHud';
 import { WardrobeSheet } from '../WardrobeSheet';
+
+afterEach(() => {
+  useWorldStore.getState().resetStore();
+});
 
 // Server rendering reads the store's initial state, which is the local preview.
 describe('couple controls', () => {
@@ -19,13 +24,21 @@ describe('couple controls', () => {
     expect(html).toContain('aria-label="Rename Partner"');
   });
 
-  it('keeps the chat bar and both emote triggers on screen, closed', () => {
+  it('collapses chat into a single bottom-right icon and omits the top-right emote button', () => {
     const html = renderToStaticMarkup(createElement(EspressoHud));
-    expect(html).toContain('aria-label="Chat bubble message"');
-    expect(html).toContain('aria-expanded="false" aria-label="Open chat bubble composer"');
     expect(html).toContain('aria-expanded="false" aria-label="Open wardrobe"');
-    expect(html).toContain('aria-expanded="false" aria-label="Open emote picker"');
-    expect(html).toContain('aria-expanded="false" aria-label="Send an emote"');
+    expect(html).not.toContain('aria-label="Open emote picker"');
+    expect(html).toContain('aria-expanded="false" aria-label="Open chat"');
+    expect(html).not.toContain('aria-label="Chat bubble message"');
     expect(html).not.toContain('role="dialog"');
+  });
+
+  it('toggles retractable chat state cleanly via the world store', () => {
+    const store = useWorldStore.getState();
+    expect(store.activeSheet).toBe('none');
+    store.setActiveSheet('chat');
+    expect(useWorldStore.getState().activeSheet).toBe('chat');
+    store.setActiveSheet('none');
+    expect(useWorldStore.getState().activeSheet).toBe('none');
   });
 });

@@ -332,14 +332,27 @@ export async function saveWardrobeState({
   ]);
   if (updated) return updated;
   // Bootstrap normally creates the row, so this insert is only a fallback.
-  const [created] = await insertRows('wardrobe_state', {
-    space_id: spaceId,
-    user_id: userId,
-    equipped,
-    presets,
-  });
-  if (!created) throw new RequestError(404, 'Wardrobe not found.');
-  return created;
+  try {
+    const [created] = await insertRows('wardrobe_state', {
+      space_id: spaceId,
+      user_id: userId,
+      equipped,
+      presets,
+    });
+    if (!created) throw new RequestError(404, 'Wardrobe not found.');
+    return created;
+  } catch (error) {
+    // Row already exists for user_id under a null or previous space_id: reattach it cleanly.
+    if (error instanceof RequestError && error.status === 409) {
+      const [reattached] = await updateRows(
+        'wardrobe_state',
+        { space_id: spaceId, equipped, presets },
+        [{ column: 'user_id', op: 'eq', value: userId }],
+      );
+      if (reattached) return reattached;
+    }
+    throw error;
+  }
 }
 
 /**
