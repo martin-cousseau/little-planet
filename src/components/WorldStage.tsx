@@ -12,6 +12,16 @@ import { PetSimulationController } from '@/engine/petSimController';
 import { IsoRenderer } from '@/engine/renderer';
 import type { Direction8, PlayerEntity, SpeechAnchor } from '@/engine/types';
 import { useBuildStore } from '@/features/build/buildStore';
+import {
+  CharacterInspectorCard,
+  createLoadingInspectorViewModel,
+  loadCharacterInspectorData,
+  pickPlayerAtScreenPoint,
+  type CharacterInspectorViewModel,
+  type HittablePlayer,
+  type InspectorTarget,
+} from '@/features/inspector';
+import { useFeatureUi } from '@/features/shared/featureUi';
 import { PetDeathOverlay, type PetDeathOverlayHandle } from '@/features/pets/PetDeathOverlay';
 import { usePetStore } from '@/features/pets/petStore';
 import { Phase23Layer } from '@/features/Phase23Layer';
@@ -74,6 +84,14 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
   const deathOverlayRef = useRef<PetDeathOverlayHandle | null>(null);
   const localRef = useRef<LocalMotion | null>(null);
   const partnerPosRef = useRef<WorldPoint | null>(null);
+  /** The players as drawn on the last frame, for tap hit testing. */
+  const playersRef = useRef<readonly HittablePlayer[]>([]);
+  /** Bumped whenever the open card changes, so a late load cannot land on another card. */
+  const inspectorRequestRef = useRef(0);
+  const [inspector, setInspector] = useState<{
+    target: InspectorTarget;
+    viewModel: CharacterInspectorViewModel;
+  } | null>(null);
   const [world] = useState(() => createAtriumWorld(art));
   const [controller] = useState(() => new UnifiedMovementController());
   const [anchors] = useState(() => createStore<Anchors>(() => ({})));
@@ -257,6 +275,8 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       const players = [localEntity(action)];
       if (partner) players.push(partner);
 
+      playersRef.current = players;
+
       const petStoreState = usePetStore.getState();
       const placements = useBuildStore.getState().placements;
       const pets = petSim.step({
@@ -295,9 +315,52 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       petSim.destroy();
       petSimRef.current = null;
       localRef.current = null;
+      playersRef.current = [];
       partnerPosRef.current = null;
     };
   }, [anchors, controller, manager, motion, world]);
+
+  const openInspector = useCallback((target: InspectorTarget) => {
+    const { spaceId, userId, worldId, partnerUserId, partnerNickname, localPlayer, partner } =
+      useWorldStore.getState();
+    const self = target === 'self';
+    const subject = {
+      target,
+      displayName: self ? LOCAL_PLAYER_LABEL : partnerNickname,
+      online: self ? (spaceId ? true : null) : partnerUserId ? partner.online : null,
+      outfit: self ? localPlayer.outfit : partner.outfit,
+      partnerUserId,
+    };
+    const request = ++inspectorRequestRef.current;
+    setInspector({
+      target,
+      viewModel: createLoadingInspectorViewModel({ ...subject, viewerUserId: userId }),
+    });
+    void loadCharacterInspectorData({ scope: { spaceId, userId, worldId }, ...subject }).then(
+      (viewModel) => {
+        // A card closed, or reopened, meanwhile keeps its own state.
+        if (inspectorRequestRef.current !== request) return;
+        setInspector((current) => (current ? { target, viewModel } : current));
+      },
+    );
+  }, []);
+
+  const closeInspector = useCallback(() => {
+    inspectorRequestRef.current += 1;
+    setInspector(null);
+  }, []);
+
+  const handleInspectorEditAvatar = useCallback(() => {
+    inspectorRequestRef.current += 1;
+    setInspector(null);
+    useWorldStore.getState().setActiveSheet('wardrobe');
+  }, []);
+
+  const handleInspectorOpenLifeHub = useCallback(() => {
+    inspectorRequestRef.current += 1;
+    setInspector(null);
+    useFeatureUi.getState().open('life');
+  }, []);
 
   const handleTap = useCallback(
     (x: number, y: number) => {
@@ -313,6 +376,13 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
           usePetStore.getState().petInteraction(hitPetId, pos ?? undefined);
           return;
         }
+
+        // Then the characters: a tap on an avatar opens its profile instead of walking.
+        const hitPlayer = pickPlayerAtScreenPoint({ x, y }, playersRef.current, renderer.camera);
+        if (hitPlayer) {
+          openInspector(hitPlayer);
+          return;
+        }
       }
 
       // Side faces have no tile. Aim for the ground behind them instead.
@@ -320,7 +390,7 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       if (!world.grid.tiles[Math.floor(goal.y)]?.[Math.floor(goal.x)]) return;
       controller.setPath(findPath(world.grid, local.position, goal, { allowNearestReachable: true }));
     },
-    [controller, world],
+    [controller, openInspector, world],
   );
 
   const handleWrapperPointerMove = useCallback((event: PointerEvent<HTMLDivElement>) => {
@@ -379,6 +449,16 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
         <Phase23Layer rendererRef={rendererRef} grid={world.grid} />
       </div>
       <SpeechLayer anchors={anchors} />
+      {inspector && (
+        <div className="pointer-events-auto">
+          <CharacterInspectorCard
+            viewModel={inspector.viewModel}
+            onClose={closeInspector}
+            onEditAvatar={handleInspectorEditAvatar}
+            onOpenLifeHub={handleInspectorOpenLifeHub}
+          />
+        </div>
+      )}
       <EspressoHud
         onSendChat={sync.chatSent}
         onSendEmote={handleEmote}
