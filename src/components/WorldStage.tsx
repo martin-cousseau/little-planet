@@ -162,6 +162,9 @@ function LiveCharacterInspector({
   const liveOnline = useWorldStore((state) =>
     self ? (state.spaceId ? true : null) : state.partnerUserId ? state.partner.online : null,
   );
+  const liveLastSeenAt = useWorldStore((state) =>
+    self ? null : state.partnerUserId ? state.partner.lastSeenAt : null,
+  );
   const liveMoodBoost = useWorldStore((state) => state.moodBoosts[target]);
   const liveSelfCheckins = useLifeStore((state) => (self ? state.checkins : EMPTY_CHECKINS));
   const liveOwnerId = useLifeStore((state) => state.ownerId);
@@ -202,6 +205,7 @@ function LiveCharacterInspector({
         ...viewModel.identity,
         displayName: liveDisplayName,
         online: liveOnline,
+        ...(self ? {} : { lastSeenAt: liveLastSeenAt }),
         presentation: resolveNb3Presentation(liveOutfit),
         outfit: liveOutfit,
       },
@@ -209,6 +213,7 @@ function LiveCharacterInspector({
   }, [
     liveDisplayName,
     liveEphemeralMood,
+    liveLastSeenAt,
     liveMoodBoost,
     liveOnline,
     liveOutfit,
@@ -728,6 +733,7 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       target,
       displayName: self ? LOCAL_PLAYER_LABEL : partnerNickname,
       online: self ? (spaceId ? true : null) : partnerUserId ? partner.online : null,
+      ...(self ? {} : { lastSeenAt: partnerUserId ? partner.lastSeenAt : null }),
       outfit: self ? localPlayer.outfit : partner.outfit,
       partnerUserId,
     };

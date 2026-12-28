@@ -4,6 +4,8 @@ import { useEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { CloseIcon, ShirtIcon, SmileIcon } from '@/hud/icons';
 import { Nb3CharacterPreview } from '@/hud/Nb3CharacterPreview';
+import { useNowTick } from '@/hud/useNowTick';
+import { formatLastConnected, parseLastSeenTimestamp } from '@/lib/lastConnected';
 import { KissHeartIcon } from '../interactions/icons';
 import { DumbbellIcon, MoonIcon, SproutIcon, TargetIcon } from '../shared/icons';
 import { ICON_BUTTON, PRIMARY_BUTTON, QUIET, QUIET_BUTTON } from '../shared/ui';
@@ -53,6 +55,11 @@ function Stat({ icon, label, value }: { icon: ReactNode; label: string; value: s
 }
 
 function Header({ identity, onClose }: { identity: InspectorIdentity; onClose: () => void }) {
+  const hasLastSeen =
+    identity.online === false && parseLastSeenTimestamp(identity.lastSeenAt) !== null;
+  const now = useNowTick(hasLastSeen);
+  const lastConnected = hasLastSeen ? formatLastConnected(identity.lastSeenAt, now) : null;
+
   return (
     <div className="flex shrink-0 items-center gap-3 pb-2 pl-5 pr-3 pt-4">
       <div
@@ -84,12 +91,31 @@ function Header({ identity, onClose }: { identity: InspectorIdentity; onClose: (
             {identity.roleLabel}
           </span>
           {identity.online !== null && (
-            <span className={`flex items-center gap-1 font-medium ${QUIET}`}>
-              <span
-                aria-hidden="true"
-                className={`h-1.5 w-1.5 rounded-full ${identity.online ? 'bg-[var(--lp-live)]' : 'bg-[var(--lp-glass-muted)]/50'}`}
-              />
-              {identity.online ? 'Online' : 'Offline'}
+            <span
+              className={`flex flex-col leading-tight font-medium ${QUIET}`}
+              aria-label={
+                identity.online
+                  ? 'Online'
+                  : lastConnected
+                    ? `Offline, last connected ${lastConnected}`
+                    : 'Offline'
+              }
+            >
+              <span className="flex items-center gap-1">
+                <span
+                  aria-hidden="true"
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${identity.online ? 'bg-[var(--lp-live)]' : 'bg-[var(--lp-glass-muted)]/50'}`}
+                />
+                {identity.online ? 'Online' : 'Offline'}
+              </span>
+              {lastConnected && (
+                <span
+                  data-testid="inspector-last-connected"
+                  className="lp-tabular pl-2.5 text-[10px] font-normal text-[var(--lp-glass-muted)]/75"
+                >
+                  {lastConnected}
+                </span>
+              )}
             </span>
           )}
         </div>

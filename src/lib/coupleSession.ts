@@ -1,8 +1,10 @@
+import { parseLastSeenTimestamp } from '@/lib/lastConnected';
 import { parseEquipped } from '@/lib/outfitAdapter';
 import type { OutfitConfig } from '@/lib/realtime/interpolation';
 import {
   ensurePlayerBootstrap,
   getSpaceWardrobes,
+  RequestError,
   selectRows,
   type Profile,
   type SpaceMember,
@@ -77,15 +79,53 @@ async function loadProfiles(userIds: readonly string[]): Promise<Profile[]> {
   }
 }
 
+const SPACE_MEMBER_COLUMNS = [
+  'space_id',
+  'user_id',
+  'role',
+  'joined_at',
+  'partner_nickname',
+  'last_seen_at',
+] as const;
+
+const LEGACY_SPACE_MEMBER_COLUMNS = [
+  'space_id',
+  'user_id',
+  'role',
+  'joined_at',
+  'partner_nickname',
+] as const;
+
+async function selectSpaceMembers(spaceId: string): Promise<SpaceMember[]> {
+  const query = {
+    filters: [{ column: 'space_id' as const, op: 'eq' as const, value: spaceId }],
+    order: [
+      { column: 'joined_at' as const, ascending: true },
+      { column: 'user_id' as const, ascending: true },
+    ],
+  };
+  try {
+    return await selectRows('space_members', {
+      columns: SPACE_MEMBER_COLUMNS,
+      ...query,
+    });
+  } catch (error) {
+    if (
+      error instanceof RequestError &&
+      (error.status === 400 || error.code === '42703' || error.code === 'PGRST204')
+    ) {
+      return selectRows('space_members', {
+        columns: LEGACY_SPACE_MEMBER_COLUMNS,
+        ...query,
+      });
+    }
+    throw error;
+  }
+}
+
 async function loadMembers(spaceId: string, userId: string, preferredPartnerUserId?: string | null) {
   const [rawMembers, wardrobes] = await Promise.all([
-    selectRows('space_members', {
-      filters: [{ column: 'space_id', op: 'eq', value: spaceId }],
-      order: [
-        { column: 'joined_at', ascending: true },
-        { column: 'user_id', ascending: true },
-      ],
-    }),
+    selectSpaceMembers(spaceId),
     getSpaceWardrobes(spaceId),
   ]);
   const members = sortSpaceMembers(rawMembers);
@@ -112,6 +152,7 @@ async function loadMembers(spaceId: string, userId: string, preferredPartnerUser
       outfit: hydrateMemberOutfit(member, wardrobes, profiles),
       outfitRev: outfitRevs[member.user_id] ?? 0,
       online: false,
+      lastSeenAt: parseLastSeenTimestamp(member.last_seen_at),
     };
   });
 
@@ -151,6 +192,7 @@ export async function loadCoupleSession(): Promise<LoadedSession> {
       userId,
       partnerUserId: partner?.user_id ?? null,
       partnerNickname: me?.partner_nickname ?? null,
+      partnerLastSeenAt: parseLastSeenTimestamp(partner?.last_seen_at),
       spawnIndex: me?.role === 'member' ? 1 : 0,
       worlds,
       localOutfit: hydrateMemberOutfit(me, wardrobes, profiles),
@@ -177,6 +219,7 @@ export async function loadPartner(
   );
   return {
     partnerUserId: partner?.user_id ?? null,
+    partnerLastSeenAt: parseLastSeenTimestamp(partner?.last_seen_at),
     partnerOutfit: hydrateMemberOutfit(partner, wardrobes, profiles),
     wardrobes: equippedByUser(wardrobes),
     spaceMembers,

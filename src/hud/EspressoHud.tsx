@@ -13,6 +13,11 @@ import type {
   PlayerActivity,
 } from '@/lib/realtime/interpolation';
 import { audioEngine } from '@/lib/audio';
+import {
+  formatLastConnected,
+  formatLastConnectedCompact,
+  parseLastSeenTimestamp,
+} from '@/lib/lastConnected';
 import { CHAT_MAX_LENGTH } from '@/lib/realtime/presence';
 import {
   EMOTE_META,
@@ -33,6 +38,7 @@ import {
   SmileIcon,
 } from './icons';
 import { SettingsSheet } from './SettingsSheet';
+import { useNowTick } from './useNowTick';
 import { useVisualViewportInset } from './useVisualViewportInset';
 import { WardrobeSheet } from './WardrobeSheet';
 
@@ -138,6 +144,7 @@ export function EspressoHud({
   const ownMood = useMoodStore((state) => state.moodsByUser[ownMoodUserId]);
   const partnerOnline = useWorldStore((state) => state.partner.online);
   const partnerActivity = useWorldStore((state) => state.partner.activity);
+  const partnerLastSeenAt = useWorldStore((state) => state.partner.lastSeenAt);
   const partnerNickname = useWorldStore((state) => state.partnerNickname);
   const signedIn = useWorldStore((state) => state.spaceId !== null);
   const activeSheet = useWorldStore((state) => state.activeSheet);
@@ -320,13 +327,24 @@ export function EspressoHud({
   };
 
   const connecting = connectionStatus === 'connecting';
+  const isLocalDemo = connectionStatus === 'offline-demo' && !signedIn;
   const partnerCue = partnerOnline
     ? ACTIVITY_LABELS[partnerActivity]
     : connecting
       ? 'Connecting'
-      : connectionStatus === 'offline-demo' && !signedIn
+      : isLocalDemo
         ? 'Local demo'
         : 'Offline';
+  const isPartnerOffline = !partnerOnline && !connecting && !isLocalDemo;
+  const hasPartnerLastSeen =
+    isPartnerOffline && parseLastSeenTimestamp(partnerLastSeenAt) !== null;
+  const now = useNowTick(hasPartnerLastSeen);
+  const lastConnected = hasPartnerLastSeen
+    ? formatLastConnected(partnerLastSeenAt, now)
+    : null;
+  const compactLastConnected = hasPartnerLastSeen
+    ? formatLastConnectedCompact(partnerLastSeenAt, now)
+    : null;
   const presence = partnerOnline
     ? 'here'
     : connecting
@@ -390,22 +408,55 @@ export function EspressoHud({
                     onClick={() => {
                       if (partnerOnline) onFocusPartner?.();
                     }}
-                    title={partnerNickname}
+                    title={
+                      lastConnected
+                        ? `${partnerNickname} · ${partnerCue} (last connected ${lastConnected})`
+                        : partnerNickname
+                    }
                     aria-label={
                       partnerOnline
                         ? `${partnerNickname} is online (${partnerCue}). Walk over.`
-                        : `${partnerNickname}: ${partnerCue}`
+                        : lastConnected
+                          ? `${partnerNickname}: ${partnerCue}, last connected ${lastConnected}`
+                          : `${partnerNickname}: ${partnerCue}`
                     }
-                    className={`relative flex h-full min-w-0 flex-auto items-center gap-1.5 rounded-full px-2 font-medium after:absolute after:-inset-y-2 after:inset-x-0 ${
+                    className={`relative flex h-full min-w-0 flex-auto items-center gap-1.5 rounded-full px-2 text-left font-medium after:absolute after:-inset-y-2 after:inset-x-0 ${
                       partnerOnline ? '' : 'cursor-default'
                     }`}
                   >
                     <PresenceDot state={presence} />
-                    <span className="lp-hud-nickname min-w-0 max-w-[24rem] flex-initial truncate">
-                      {partnerNickname}
+                    <span className="flex min-w-0 flex-initial flex-col justify-center">
+                      <span
+                        className={`lp-hud-nickname min-w-0 max-w-[24rem] flex-initial truncate ${
+                          compactLastConnected ? 'leading-[1.1]' : ''
+                        }`}
+                      >
+                        {partnerNickname}
+                      </span>
+                      {compactLastConnected && (
+                        <span
+                          aria-hidden="true"
+                          data-testid="hud-partner-last-connected-compact"
+                          className="lp-hud-partner-subcue lp-tabular min-w-0 truncate text-[10px] font-normal leading-[1.05] text-[var(--lp-glass-muted)]/75"
+                        >
+                          {compactLastConnected}
+                        </span>
+                      )}
                     </span>
-                    <span className="lp-hud-partner-cue shrink-0 font-normal text-[var(--lp-glass-muted)]">
-                      {partnerCue}
+                    <span className="lp-hud-partner-cue shrink-0 text-left font-normal text-[var(--lp-glass-muted)]">
+                      {lastConnected ? (
+                        <>
+                          <span className="block text-[11px] leading-[1.1]">{partnerCue}</span>
+                          <span
+                            data-testid="hud-partner-last-connected"
+                            className="lp-tabular block whitespace-nowrap text-[10px] leading-[1.05] text-[var(--lp-glass-muted)]/75"
+                          >
+                            {lastConnected}
+                          </span>
+                        </>
+                      ) : (
+                        partnerCue
+                      )}
                     </span>
                   </button>
                 </div>

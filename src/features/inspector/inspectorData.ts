@@ -46,6 +46,8 @@ export interface InspectorIdentity {
   roleLabel: 'You' | 'Partner';
   /** Null when presence is unknown, as in the local preview. */
   online: boolean | null;
+  /** Persisted or observed last-connected Unix ms timestamp (partner card only). */
+  lastSeenAt?: number | null;
   /** Resolved NB3 sprite presentation derived from the subject's outfit (no private data). */
   presentation: 'male' | 'female';
   /** Live store outfit when available, used to tint the NB3 avatar preview. */
@@ -149,6 +151,7 @@ export interface InspectorSubject {
   target: InspectorTarget;
   displayName: string;
   online?: boolean | null;
+  lastSeenAt?: number | null;
   /** The subject's avatar. It decides whether `self` has a cycle section. */
   outfit: InspectorOutfit;
   /** The signed-in player. Null in the local preview. */
@@ -284,12 +287,19 @@ function isFullStoreOutfit(outfit: InspectorOutfit): outfit is OutfitConfig {
   );
 }
 
-function identityOf({ target, displayName, online = null, outfit }: InspectorSubject): InspectorIdentity {
+function identityOf({
+  target,
+  displayName,
+  online = null,
+  lastSeenAt,
+  outfit,
+}: InspectorSubject): InspectorIdentity {
   return {
     target,
     displayName,
     roleLabel: target === 'self' ? 'You' : 'Partner',
     online,
+    ...(lastSeenAt !== undefined ? { lastSeenAt } : {}),
     presentation: resolveNb3Presentation(outfit),
     ...(isFullStoreOutfit(outfit) ? { outfit: { ...outfit } } : {}),
   };

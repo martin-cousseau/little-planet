@@ -29,6 +29,8 @@ export type SpaceMember = {
   joined_at: string;
   /** What this member calls their partner. Null falls back to 'Partner'. */
   partner_nickname: string | null;
+  /** Persisted last-connected timestamp written by `touch_last_seen`. */
+  last_seen_at?: string | null;
 };
 export type WardrobeState = {
   user_id: string;
@@ -326,9 +328,12 @@ function combineSignal(userSignal?: AbortSignal): { signal: AbortSignal; cleanup
 export async function postJson<T>(
   path: string,
   body: object,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; keepalive?: boolean } = {},
 ): Promise<T> {
-  const { signal, cleanup } = combineSignal(options.signal);
+  const useKeepalive = options.keepalive === true;
+  const { signal, cleanup } = useKeepalive
+    ? { signal: options.signal, cleanup: () => {} }
+    : combineSignal(options.signal);
   try {
     const response = await fetch(path, {
       method: 'POST',
@@ -336,7 +341,8 @@ export async function postJson<T>(
       body: JSON.stringify(body),
       credentials: 'same-origin',
       cache: 'no-store',
-      signal,
+      ...(signal ? { signal } : {}),
+      ...(useKeepalive ? { keepalive: true } : {}),
     });
     if (!response.ok) {
       const data = await response.json().catch(() => null);
@@ -348,7 +354,11 @@ export async function postJson<T>(
   }
 }
 
-function call<T>(action: string, params: object = {}, options?: { signal?: AbortSignal }): Promise<T> {
+function call<T>(
+  action: string,
+  params: object = {},
+  options?: { signal?: AbortSignal; keepalive?: boolean },
+): Promise<T> {
   return postJson<T>('/api/supabase', { action, ...params }, options);
 }
 
@@ -592,6 +602,45 @@ export async function setPartnerNickname(
     nickname,
   });
   return result.partnerNickname;
+}
+
+export type SpaceMemberLastSeen = Pick<SpaceMember, 'user_id' | 'last_seen_at'>;
+
+/**
+ * Stamps `last_seen_at = now()` on the caller's own membership row in `spaceId`
+ * via the `touch_last_seen` SECURITY DEFINER RPC. Pass `keepalive: true` for
+ * best-effort flushes on `visibilitychange` (hidden) and `pagehide`.
+ */
+export async function touchLastSeen(
+  spaceId: string,
+  options?: { keepalive?: boolean; signal?: AbortSignal },
+): Promise<string | null> {
+  const result = await call<string | null>(
+    'rpc',
+    {
+      name: 'touch_last_seen',
+      args: { p_space_id: spaceId },
+    },
+    options,
+  );
+  return typeof result === 'string' && result.length > 0 ? result : null;
+}
+
+/**
+ * Lightweight read of every space member's `last_seen_at` for offline refreshes.
+ */
+export function getSpaceMembersLastSeen(
+  spaceId: string,
+  options?: { signal?: AbortSignal },
+): Promise<SpaceMemberLastSeen[]> {
+  return selectRows(
+    'space_members',
+    {
+      columns: ['user_id', 'last_seen_at'],
+      filters: [{ column: 'space_id', op: 'eq', value: spaceId }],
+    },
+    options,
+  );
 }
 
 export type Bootstrap = { user_id: string; space_id: string; world_id: string };

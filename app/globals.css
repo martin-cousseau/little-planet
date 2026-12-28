@@ -232,6 +232,10 @@ body {
     display: inline-flex;
   }
 
+  .lp-hud-partner-subcue {
+    display: block;
+  }
+
   @container hud (min-width: 344px) {
     .lp-hud-row {
       --lp-coin-icon-size: 30px;
@@ -279,6 +283,10 @@ body {
   @container identity (min-width: 520px) {
     .lp-hud-partner-cue {
       display: block;
+    }
+
+    .lp-hud-partner-subcue {
+      display: none;
     }
   }
 

@@ -9,6 +9,7 @@ import type {
   MoodBoostBadge,
   MoodToast,
 } from '@/features/interactions/kissTypes';
+import { parseLastSeenTimestamp } from '@/lib/lastConnected';
 import { deviceTimeZone, localDateInTimeZone } from '@/lib/localDate';
 import { DEFAULT_PARTNER_NICKNAME, normalizePartnerNickname } from '@/lib/partnerNickname';
 import type {
@@ -317,6 +318,8 @@ export interface SpaceMemberSummary {
   outfit: OutfitConfig;
   outfitRev: number;
   online: boolean;
+  /** Persisted or observed last-connected Unix ms timestamp, or null when never recorded. */
+  lastSeenAt?: number | null;
 }
 
 /** Everything a signed-in player needs, loaded once per sign-in. */
@@ -327,6 +330,8 @@ export interface CoupleSession {
   /** Null until the partner has joined the space. */
   partnerUserId: string | null;
   partnerNickname: string | null;
+  /** Persisted last-connected timestamp (Unix ms) for the active partner, or null. */
+  partnerLastSeenAt?: number | null;
   /** 0 for the space owner, 1 for the member. Both clients agree on it. */
   spawnIndex: 0 | 1;
   worlds: World[];
@@ -374,6 +379,7 @@ export interface WorldStoreActions {
   /** The partner joined after this player loaded the space. */
   linkPartner: (
     partner: Pick<CoupleSession, 'partnerUserId' | 'partnerOutfit' | 'wardrobes'> & {
+      partnerLastSeenAt?: number | null;
       spaceMembers?: SpaceMemberSummary[];
       outfitRevs?: Record<string, number>;
     },
@@ -382,6 +388,8 @@ export interface WorldStoreActions {
   selectPartner: (userId: string) => void;
   /** Updates online indicators across `spaceMembers`. */
   setOnlineMembers: (onlineUserIds: readonly string[]) => void;
+  /** Merges persisted `last_seen_at` timestamps (Unix ms) monotonically for space members and partner. */
+  syncMembersLastSeen: (lastSeenByUserId: Readonly<Record<string, number | null>>) => void;
   /** Applies an incoming outfit update (broadcast or DB) to caches, members, and active avatars. */
   applyMemberOutfit: (
     userId: string,
@@ -580,6 +588,7 @@ export const useWorldStore = create<WorldStore>()((set) => ({
     spawnIndex,
     localOutfit,
     partnerOutfit,
+    partnerLastSeenAt,
     spaceMembers,
     outfitRevs,
     ...session
@@ -588,13 +597,21 @@ export const useWorldStore = create<WorldStore>()((set) => ({
     set(() => {
       // Start clean so that nothing of a previous player survives.
       const initial = createInitialState();
+      const hydratedMembers = (spaceMembers ?? []).map((member) => ({
+        ...member,
+        outfit: { ...member.outfit },
+        lastSeenAt: parseLastSeenTimestamp(member.lastSeenAt),
+      }));
+      const resolvedPartnerLastSeen = session.partnerUserId
+        ? parseLastSeenTimestamp(
+            partnerLastSeenAt ??
+              hydratedMembers.find((member) => member.userId === session.partnerUserId)?.lastSeenAt,
+          )
+        : null;
       return {
         ...initial,
         ...session,
-        spaceMembers: (spaceMembers ?? []).map((member) => ({
-          ...member,
-          outfit: { ...member.outfit },
-        })),
+        spaceMembers: hydratedMembers,
         outfitRevs: { ...(outfitRevs ?? {}) },
         partnerNickname: normalizePartnerNickname(session.partnerNickname),
         localPlayer: {
@@ -609,25 +626,58 @@ export const useWorldStore = create<WorldStore>()((set) => ({
           id: session.partnerUserId ?? initial.partner.id,
           worldId: session.worldId,
           outfit: { ...partnerOutfit },
+          lastSeenAt: resolvedPartnerLastSeen,
         },
       };
     });
   },
 
-  linkPartner: ({ partnerUserId, partnerOutfit, wardrobes, spaceMembers, outfitRevs }) =>
-    set((state) => ({
-      partnerUserId,
-      wardrobes,
-      spaceMembers: spaceMembers
-        ? spaceMembers.map((member) => ({ ...member, outfit: { ...member.outfit } }))
-        : state.spaceMembers,
-      outfitRevs: outfitRevs ? { ...state.outfitRevs, ...outfitRevs } : state.outfitRevs,
-      partner: {
-        ...state.partner,
-        id: partnerUserId ?? state.partner.id,
-        outfit: { ...partnerOutfit },
-      },
-    })),
+  linkPartner: ({
+    partnerUserId,
+    partnerLastSeenAt,
+    partnerOutfit,
+    wardrobes,
+    spaceMembers,
+    outfitRevs,
+  }) =>
+    set((state) => {
+      const incomingPartnerLastSeen = parseLastSeenTimestamp(
+        partnerLastSeenAt ??
+          spaceMembers?.find((member) => member.userId === partnerUserId)?.lastSeenAt,
+      );
+      const nextPartnerLastSeen =
+        partnerUserId !== state.partnerUserId
+          ? incomingPartnerLastSeen
+          : incomingPartnerLastSeen !== null
+            ? Math.max(state.partner.lastSeenAt ?? 0, incomingPartnerLastSeen)
+            : state.partner.lastSeenAt;
+      return {
+        partnerUserId,
+        wardrobes,
+        spaceMembers: spaceMembers
+          ? spaceMembers.map((member) => {
+              const prev = state.spaceMembers.find((item) => item.userId === member.userId);
+              const incoming = parseLastSeenTimestamp(member.lastSeenAt);
+              const mergedLastSeen =
+                incoming !== null
+                  ? Math.max(prev?.lastSeenAt ?? 0, incoming)
+                  : (prev?.lastSeenAt ?? null);
+              return {
+                ...member,
+                outfit: { ...member.outfit },
+                lastSeenAt: mergedLastSeen,
+              };
+            })
+          : state.spaceMembers,
+        outfitRevs: outfitRevs ? { ...state.outfitRevs, ...outfitRevs } : state.outfitRevs,
+        partner: {
+          ...state.partner,
+          id: partnerUserId ?? state.partner.id,
+          outfit: { ...partnerOutfit },
+          lastSeenAt: nextPartnerLastSeen,
+        },
+      };
+    }),
 
   selectPartner: (userId) =>
     set((state) => {
@@ -640,6 +690,7 @@ export const useWorldStore = create<WorldStore>()((set) => ({
           id: target.userId,
           online: target.online,
           outfit: { ...target.outfit },
+          lastSeenAt: parseLastSeenTimestamp(target.lastSeenAt),
         },
       };
     }),
@@ -648,14 +699,49 @@ export const useWorldStore = create<WorldStore>()((set) => ({
     set((state) => {
       if (state.spaceMembers.length === 0) return state;
       const onlineSet = new Set(onlineUserIds);
+      const now = Date.now();
       let changed = false;
       const next = state.spaceMembers.map((member) => {
         const online = onlineSet.has(member.userId);
         if (online === member.online) return member;
         changed = true;
-        return { ...member, online };
+        return {
+          ...member,
+          online,
+          // When a member transitions from online -> offline, stamp the leave time immediately.
+          lastSeenAt: !online && member.online ? now : member.lastSeenAt,
+        };
       });
       return changed ? { spaceMembers: next } : state;
+    }),
+
+  syncMembersLastSeen: (lastSeenByUserId) =>
+    set((state) => {
+      let membersChanged = false;
+      const nextSpaceMembers = state.spaceMembers.map((member) => {
+        if (!Object.hasOwn(lastSeenByUserId, member.userId)) return member;
+        const incoming = parseLastSeenTimestamp(lastSeenByUserId[member.userId]);
+        if (incoming === null) return member;
+        const current = parseLastSeenTimestamp(member.lastSeenAt);
+        if (current !== null && incoming <= current) return member;
+        membersChanged = true;
+        return { ...member, lastSeenAt: incoming };
+      });
+
+      let nextPartner = state.partner;
+      if (state.partnerUserId && Object.hasOwn(lastSeenByUserId, state.partnerUserId)) {
+        const incoming = parseLastSeenTimestamp(lastSeenByUserId[state.partnerUserId]);
+        const current = parseLastSeenTimestamp(state.partner.lastSeenAt);
+        if (incoming !== null && (current === null || incoming > current)) {
+          nextPartner = { ...state.partner, lastSeenAt: incoming };
+        }
+      }
+
+      if (!membersChanged && nextPartner === state.partner) return state;
+      return {
+        ...(membersChanged ? { spaceMembers: nextSpaceMembers } : {}),
+        ...(nextPartner !== state.partner ? { partner: nextPartner } : {}),
+      };
     }),
 
   applyMemberOutfit: (userId, outfit, equipped, rev) =>
@@ -737,11 +823,24 @@ export const useWorldStore = create<WorldStore>()((set) => ({
   setPartnerPresence: (presence) =>
     set((state) => {
       if (presence === null) {
+        // Only stamp the departure moment when transitioning online -> offline;
+        // an initial offline sync must preserve the persisted DB timestamp (or null).
+        const leftAt = state.partner.online ? Date.now() : state.partner.lastSeenAt;
+        const nextSpaceMembers =
+          state.partner.online && state.partnerUserId
+            ? state.spaceMembers.map((member) =>
+                member.userId === state.partnerUserId
+                  ? { ...member, online: false, lastSeenAt: leftAt }
+                  : member,
+              )
+            : state.spaceMembers;
         return {
           partner: {
             ...state.partner,
             online: false,
+            lastSeenAt: leftAt,
           },
+          ...(nextSpaceMembers !== state.spaceMembers ? { spaceMembers: nextSpaceMembers } : {}),
         };
       }
 

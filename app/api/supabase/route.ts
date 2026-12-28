@@ -230,6 +230,13 @@ const rpc = z.discriminatedUnion('name', [
       p_event_id: z.string().trim().min(1).max(128),
     }),
   }),
+  z.strictObject({
+    action: z.literal('rpc'),
+    name: z.literal('touch_last_seen'),
+    args: z.strictObject({
+      p_space_id: z.uuid(),
+    }),
+  }),
 ]);
 
 const setPartnerNickname = z.strictObject({

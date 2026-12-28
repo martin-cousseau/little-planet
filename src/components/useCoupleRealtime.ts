@@ -12,6 +12,7 @@ import {
 } from '@/features/rewards/rewardsSync';
 import { audioEngine } from '@/lib/audio';
 import { loadPartner } from '@/lib/coupleSession';
+import { createLastSeenSync, type LastSeenSyncController } from '@/lib/lastSeenSync';
 import { parseEquipped } from '@/lib/outfitAdapter';
 import type { OutfitConfig } from '@/lib/realtime/interpolation';
 import { PartnerMotion } from '@/lib/realtime/partnerMotion';
@@ -44,6 +45,7 @@ export function useCoupleRealtime(
   const userId = useWorldStore((state) => state.userId);
   const partnerUserId = useWorldStore((state) => state.partnerUserId);
   const manager = useRef<CoupleRealtimeManager | null>(null);
+  const lastSeenRef = useRef<LastSeenSyncController | null>(null);
   const motion = useRef<PartnerMotion>(null!);
   motion.current ??= new PartnerMotion();
   const onInteractionRef = useRef(onInteraction);
@@ -55,6 +57,7 @@ export function useCoupleRealtime(
   useEffect(() => {
     manager.current?.setPreferredPartnerUserId(partnerUserId);
     motion.current.reset();
+    lastSeenRef.current?.refreshPartnerNow();
   }, [partnerUserId]);
 
   useEffect(() => {
@@ -68,6 +71,17 @@ export function useCoupleRealtime(
     let rewardsChannel: RewardsRealtimeChannel | null = null;
     let moodChannel: EphemeralMoodRealtimeChannel | null = null;
 
+    const lastSeen = createLastSeenSync({
+      spaceId,
+      isPartnerOnline: () => store().partner.online,
+      hasPartner: () => store().partnerUserId !== null || store().spaceMembers.length > 0,
+      onMembersLastSeen: (lastSeenByUserId) => {
+        if (active) store().syncMembersLastSeen(lastSeenByUserId);
+      },
+    });
+    lastSeenRef.current = lastSeen;
+    lastSeen.start();
+
     function fallbackOutfitFor(targetUserId: string): OutfitConfig {
       const state = store();
       if (targetUserId === userId) return state.localPlayer.outfit;
@@ -79,6 +93,7 @@ export function useCoupleRealtime(
     }
 
     function showPartner(presence: PresenceStatePayload) {
+      lastSeen.notifyPartnerOnline();
       const parsed = parseEquipped(presence.outfit, store().partner.outfit);
       store().setPartnerPresence({
         online: true,
@@ -94,8 +109,10 @@ export function useCoupleRealtime(
 
     async function onPartnerPresence(presence: PresenceStatePayload | null) {
       if (!presence || presence.userId === userId) {
+        const wasOnline = store().partner.online;
         partnerMotion.reset();
         store().setPartnerPresence(null);
+        if (wasOnline) lastSeen.notifyPartnerLeft();
         return;
       }
       const currentPartnerId = store().partnerUserId;
@@ -275,6 +292,8 @@ export function useCoupleRealtime(
       active = false;
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisible);
+      lastSeen.stop();
+      if (lastSeenRef.current === lastSeen) lastSeenRef.current = null;
       usePetStore.getState().attachRealtime(null);
       petChannel?.disconnect();
       petChannel = null;
