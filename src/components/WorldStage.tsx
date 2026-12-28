@@ -7,6 +7,7 @@ import { createAtriumWorld, type AtriumArt } from '@/engine/atriumWorld';
 import { UnifiedMovementController } from '@/engine/input/stickController';
 import type { ScreenPoint, WorldPoint } from '@/engine/isoMath';
 import { OfflinePartnerAi } from '@/engine/offlinePartnerAi';
+import { resolveNb3Presentation } from '@/engine/paperDoll';
 import { findPath } from '@/engine/pathfinding';
 import { PetSimulationController } from '@/engine/petSimController';
 import { IsoRenderer } from '@/engine/renderer';
@@ -68,6 +69,57 @@ function AnchoredBubbles({ anchors }: { anchors: StoreApi<Anchors> }) {
 function SpeechLayer({ anchors }: { anchors: StoreApi<Anchors> }) {
   const talking = useWorldStore((state) => state.bubbles.length > 0);
   return talking ? <AnchoredBubbles anchors={anchors} /> : null;
+}
+
+/** Keeps an open inspector card synced with live outfit, presentation, name & presence changes. */
+function LiveCharacterInspector({
+  target,
+  viewModel,
+  onClose,
+  onEditAvatar,
+  onOpenLifeHub,
+}: {
+  target: InspectorTarget;
+  viewModel: CharacterInspectorViewModel;
+  onClose: () => void;
+  onEditAvatar: () => void;
+  onOpenLifeHub: () => void;
+}) {
+  const self = target === 'self';
+  const liveOutfit = useWorldStore((state) =>
+    self ? state.localPlayer.outfit : state.partner.outfit,
+  );
+  const liveDisplayName = useWorldStore((state) =>
+    self ? LOCAL_PLAYER_LABEL : state.partnerNickname,
+  );
+  const liveOnline = useWorldStore((state) =>
+    self ? (state.spaceId ? true : null) : state.partnerUserId ? state.partner.online : null,
+  );
+
+  const liveViewModel = useMemo<CharacterInspectorViewModel>(
+    () => ({
+      ...viewModel,
+      identity: {
+        ...viewModel.identity,
+        displayName: liveDisplayName,
+        online: liveOnline,
+        presentation: resolveNb3Presentation(liveOutfit),
+        outfit: liveOutfit,
+      },
+    }),
+    [liveDisplayName, liveOnline, liveOutfit, viewModel],
+  );
+
+  return (
+    <div className="pointer-events-auto">
+      <CharacterInspectorCard
+        viewModel={liveViewModel}
+        onClose={onClose}
+        onEditAvatar={onEditAvatar}
+        onOpenLifeHub={onOpenLifeHub}
+      />
+    </div>
+  );
 }
 
 export interface WorldStageProps {
@@ -459,14 +511,13 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       </div>
       <SpeechLayer anchors={anchors} />
       {inspector && (
-        <div className="pointer-events-auto">
-          <CharacterInspectorCard
-            viewModel={inspector.viewModel}
-            onClose={closeInspector}
-            onEditAvatar={handleInspectorEditAvatar}
-            onOpenLifeHub={handleInspectorOpenLifeHub}
-          />
-        </div>
+        <LiveCharacterInspector
+          target={inspector.target}
+          viewModel={inspector.viewModel}
+          onClose={closeInspector}
+          onEditAvatar={handleInspectorEditAvatar}
+          onOpenLifeHub={handleInspectorOpenLifeHub}
+        />
       )}
       <EspressoHud
         onSendChat={sync.chatSent}

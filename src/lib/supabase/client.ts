@@ -473,6 +473,39 @@ export async function saveWardrobeState({
   }
 }
 
+type UpdateMemberOutfitRow = Omit<WardrobeState, 'unlocked_items' | 'presets'> &
+  Partial<Pick<WardrobeState, 'unlocked_items' | 'presets'>>;
+
+/**
+ * Atomically merges allowlisted outfit fields for any member of `spaceId`
+ * (caller or partner) via the `update_member_outfit` SECURITY DEFINER RPC.
+ */
+export async function updateMemberOutfit({
+  spaceId,
+  targetUserId,
+  outfit,
+}: {
+  spaceId: string;
+  targetUserId: string;
+  outfit: Record<string, Json>;
+}): Promise<WardrobeState> {
+  const result = await call<UpdateMemberOutfitRow | UpdateMemberOutfitRow[]>('rpc', {
+    name: 'update_member_outfit',
+    args: {
+      p_space_id: spaceId,
+      p_target_user_id: targetUserId,
+      p_outfit: outfit,
+    },
+  });
+  const row = Array.isArray(result) ? result[0] : result;
+  if (!row) throw new RequestError(404, 'Wardrobe not found.');
+  return {
+    ...row,
+    unlocked_items: row.unlocked_items ?? [],
+    presets: row.presets ?? [],
+  };
+}
+
 /**
  * Sets what the player calls their partner, as often as they like. Null or a
  * blank string clears it. Resolves to the stored nickname.

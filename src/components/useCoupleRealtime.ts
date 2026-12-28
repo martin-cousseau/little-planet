@@ -4,10 +4,11 @@ import { useEffect, useRef, type RefObject } from 'react';
 import { audioEngine } from '@/lib/audio';
 import { loadPartner } from '@/lib/coupleSession';
 import { parseEquipped } from '@/lib/outfitAdapter';
+import type { OutfitConfig } from '@/lib/realtime/interpolation';
 import { PartnerMotion } from '@/lib/realtime/partnerMotion';
 import { CoupleRealtimeManager, type PresenceStatePayload } from '@/lib/realtime/presence';
-import { fetchRealtimeToken, RequestError } from '@/lib/supabase/client';
-import { useWorldStore } from '@/store/worldStore';
+import { fetchRealtimeToken, RequestError, type WardrobeState } from '@/lib/supabase/client';
+import { DEFAULT_OUTFIT, useWorldStore } from '@/store/worldStore';
 
 /** fetchRealtimeToken renews within a minute of expiry. Ask just after that. */
 const RENEW_BEFORE_EXPIRY_MS = 50_000;
@@ -19,14 +20,20 @@ export interface CoupleRealtime {
   motion: RefObject<PartnerMotion>;
 }
 
-/** Keeps the signed-in player connected to `space:<id>:world:<id>`. */
+/** Keeps the signed-in player connected to `space:<id>:world:<id>` and `space:<id>:wardrobe`. */
 export function useCoupleRealtime(outfitRev: number, onSessionExpired?: () => void): CoupleRealtime {
   const spaceId = useWorldStore((state) => state.spaceId);
   const worldId = useWorldStore((state) => state.worldId);
   const userId = useWorldStore((state) => state.userId);
+  const partnerUserId = useWorldStore((state) => state.partnerUserId);
   const manager = useRef<CoupleRealtimeManager | null>(null);
   const motion = useRef<PartnerMotion>(null!);
   motion.current ??= new PartnerMotion();
+
+  useEffect(() => {
+    manager.current?.setPreferredPartnerUserId(partnerUserId);
+    motion.current.reset();
+  }, [partnerUserId]);
 
   useEffect(() => {
     if (!spaceId || !worldId || !userId) return;
@@ -36,14 +43,28 @@ export function useCoupleRealtime(outfitRev: number, onSessionExpired?: () => vo
     let timer: ReturnType<typeof setTimeout> | undefined;
     let connected = false;
 
+    function fallbackOutfitFor(targetUserId: string): OutfitConfig {
+      const state = store();
+      if (targetUserId === userId) return state.localPlayer.outfit;
+      if (targetUserId === state.partnerUserId) return state.partner.outfit;
+      return (
+        state.spaceMembers.find((member) => member.userId === targetUserId)?.outfit ??
+        DEFAULT_OUTFIT
+      );
+    }
+
     function showPartner(presence: PresenceStatePayload) {
+      const parsed = parseEquipped(presence.outfit, store().partner.outfit);
       store().setPartnerPresence({
         online: true,
         id: presence.userId,
         worldId: presence.worldId,
         activity: presence.activity,
-        outfit: parseEquipped(presence.outfit, store().partner.outfit),
+        outfit: parsed,
       });
+      if (presence.outfitRev !== undefined) {
+        store().applyMemberOutfit(presence.userId, parsed, undefined, presence.outfitRev);
+      }
     }
 
     async function onPartnerPresence(presence: PresenceStatePayload | null) {
@@ -52,16 +73,44 @@ export function useCoupleRealtime(outfitRev: number, onSessionExpired?: () => vo
         store().setPartnerPresence(null);
         return;
       }
-      if (presence.userId !== store().partnerUserId) {
-        // Someone we have not met. Believe the membership table, not the channel.
-        const partner = await loadPartner(spaceId!, userId!).catch(() => null);
-        if (!active || partner?.partnerUserId !== presence.userId) return;
-        store().linkPartner(partner);
+      const currentPartnerId = store().partnerUserId;
+      if (presence.userId !== currentPartnerId) {
+        // Only adopt a newcomer when no partner is selected yet; verify via membership table.
+        if (currentPartnerId !== null) return;
+        const loaded = await loadPartner(spaceId!, userId!, presence.userId).catch(() => null);
+        if (!active || !loaded?.partnerUserId) return;
+        const isMember =
+          loaded.partnerUserId === presence.userId ||
+          loaded.spaceMembers.some((member) => member.userId === presence.userId);
+        if (!isMember) return;
+        store().linkPartner(loaded);
+        manager.current?.setPreferredPartnerUserId(loaded.partnerUserId);
+        if (loaded.partnerUserId !== presence.userId) return;
       }
       showPartner(presence);
     }
 
-    const { localPlayer } = store();
+    const { localPlayer, partner, partnerUserId: initialPartnerId, spaceMembers, outfitRevs } =
+      store();
+    const initialOutfits: Record<string, { outfit: OutfitConfig; rev: number }> = {
+      [userId]: {
+        outfit: localPlayer.outfit,
+        rev: Math.max(outfitRev, outfitRevs[userId] ?? 0),
+      },
+    };
+    for (const member of spaceMembers) {
+      initialOutfits[member.userId] = {
+        outfit: member.outfit,
+        rev: Math.max(member.outfitRev, outfitRevs[member.userId] ?? 0),
+      };
+    }
+    if (initialPartnerId && !initialOutfits[initialPartnerId]) {
+      initialOutfits[initialPartnerId] = {
+        outfit: partner.outfit,
+        rev: outfitRevs[initialPartnerId] ?? 0,
+      };
+    }
+
     const next = new CoupleRealtimeManager({
       spaceId,
       worldId,
@@ -70,15 +119,26 @@ export function useCoupleRealtime(outfitRev: number, onSessionExpired?: () => vo
       displayName: 'Player',
       activity: localPlayer.activity,
       outfit: localPlayer.outfit,
-      outfitRev,
+      outfitRev: initialOutfits[userId]!.rev,
+      initialOutfits,
+      preferredPartnerUserId: initialPartnerId,
       onPartnerPresence: (presence) => void onPartnerPresence(presence),
+      onOnlineMembersChange: (onlineUserIds) => {
+        store().setOnlineMembers(onlineUserIds);
+      },
       onPartnerMove: (sample) => partnerMotion.receive(sample, Date.now()),
-      onOutfit: ({ targetUserId, outfit }) => {
-        const { localPlayer: me, partner, partnerUserId } = store();
-        if (targetUserId === userId) store().setLocalOutfit(parseEquipped(outfit, me.outfit));
-        else if (targetUserId === partnerUserId) {
-          store().setPartnerOutfit(parseEquipped(outfit, partner.outfit));
-        }
+      onOutfit: ({ targetUserId, outfit, rev }) => {
+        const parsed = parseEquipped(outfit, fallbackOutfitFor(targetUserId));
+        store().applyMemberOutfit(targetUserId, parsed, undefined, rev);
+      },
+      onWardrobeChange: ({ userId: targetUserId, equipped, rev }) => {
+        const parsed = parseEquipped(equipped, fallbackOutfitFor(targetUserId));
+        store().applyMemberOutfit(
+          targetUserId,
+          parsed,
+          equipped as WardrobeState['equipped'],
+          rev,
+        );
       },
       // The manager also echoes our own messages, which the HUD already shows.
       onChat: ({ id, userId: sender, text }) => {
@@ -87,7 +147,9 @@ export function useCoupleRealtime(outfitRev: number, onSessionExpired?: () => vo
         audioEngine.play('ui.chatReceive');
       },
       onEmote: ({ id, userId: sender, emote }) => {
-        if (sender === store().partnerUserId) store().pushEmoteBubble({ id, playerId: sender, emote });
+        if (sender === store().partnerUserId) {
+          store().pushEmoteBubble({ id, playerId: sender, emote });
+        }
       },
       onStatusChange: (status) => {
         if (active) store().setConnectionStatus(status);

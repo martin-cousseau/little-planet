@@ -1,63 +1,147 @@
 import { parseEquipped } from '@/lib/outfitAdapter';
+import type { OutfitConfig } from '@/lib/realtime/interpolation';
 import {
   ensurePlayerBootstrap,
   getSpaceWardrobes,
   selectRows,
+  type Profile,
   type SpaceMember,
   type WardrobeState,
 } from '@/lib/supabase/client';
-import { DEFAULT_OUTFIT, type CoupleSession } from '@/store/worldStore';
+import {
+  DEFAULT_OUTFIT,
+  type CoupleSession,
+  type SpaceMemberSummary,
+} from '@/store/worldStore';
 
 export interface LoadedSession {
   session: CoupleSession;
   /** When the player's own outfit was saved, for ordering live changes. */
   outfitRev: number;
+  /** Persisted outfit revisions (Unix ms) for every hydrated space member. */
+  outfitRevs: Record<string, number>;
 }
 
-async function loadMembers(spaceId: string, userId: string) {
-  const [members, wardrobes] = await Promise.all([
+/** Deterministic ordering across all clients: `joined_at asc, user_id asc`. */
+export function sortSpaceMembers(members: readonly SpaceMember[]): SpaceMember[] {
+  return [...members].sort(
+    (a, b) =>
+      (a.joined_at ?? '').localeCompare(b.joined_at ?? '') ||
+      a.user_id.localeCompare(b.user_id),
+  );
+}
+
+function profilePresentation(profile: Profile | undefined): 'male' | 'female' | undefined {
+  const raw = profile?.avatar_config?.presentation;
+  return raw === 'female' || raw === 'male' ? raw : undefined;
+}
+
+/**
+ * The outfit comes from the player's own `wardrobe_state.equipped` row, with
+ * `profiles.avatar_config.presentation` used only as a fallback when `equipped`
+ * omits `presentation`. Nothing user-specific is hardcoded in code.
+ */
+function hydrateMemberOutfit(
+  member: SpaceMember | undefined,
+  wardrobes: readonly WardrobeState[],
+  profiles: readonly Profile[],
+): OutfitConfig {
+  if (!member) return { ...DEFAULT_OUTFIT };
+  const row = wardrobes.find((item) => item.user_id === member.user_id);
+  const profile = profiles.find((item) => item.id === member.user_id);
+  const pres = profilePresentation(profile);
+  const fallback: OutfitConfig = pres ? { ...DEFAULT_OUTFIT, presentation: pres } : DEFAULT_OUTFIT;
+  return parseEquipped(row?.equipped, fallback);
+}
+
+function equippedByUser(wardrobes: readonly WardrobeState[]) {
+  return Object.fromEntries(wardrobes.map((row) => [row.user_id, row.equipped]));
+}
+
+function revOf(userId: string, wardrobes: readonly WardrobeState[]): number {
+  const row = wardrobes.find((item) => item.user_id === userId);
+  return Date.parse(row?.updated_at ?? '') || 0;
+}
+
+async function loadProfiles(userIds: readonly string[]): Promise<Profile[]> {
+  if (userIds.length === 0) return [];
+  try {
+    const rows = await selectRows('profiles', {
+      filters: [{ column: 'id', op: 'in', value: [...userIds] }],
+    });
+    if (!Array.isArray(rows)) return [];
+    const allowed = new Set(userIds);
+    return rows.filter((row): row is Profile => typeof row?.id === 'string' && allowed.has(row.id));
+  } catch {
+    return [];
+  }
+}
+
+async function loadMembers(spaceId: string, userId: string, preferredPartnerUserId?: string | null) {
+  const [rawMembers, wardrobes] = await Promise.all([
     selectRows('space_members', {
       filters: [{ column: 'space_id', op: 'eq', value: spaceId }],
-      order: [{ column: 'joined_at', ascending: true }],
+      order: [
+        { column: 'joined_at', ascending: true },
+        { column: 'user_id', ascending: true },
+      ],
     }),
     getSpaceWardrobes(spaceId),
   ]);
+  const members = sortSpaceMembers(rawMembers);
+  const profiles = await loadProfiles(members.map((member) => member.user_id));
+
+  const me = members.find((member) => member.user_id === userId);
+  const others = members.filter((member) => member.user_id !== userId);
+
+  const outfitRevs: Record<string, number> = {};
+  for (const member of members) {
+    outfitRevs[member.user_id] = revOf(member.user_id, wardrobes);
+  }
+
+  const spaceMembers: SpaceMemberSummary[] = others.map((member, index) => {
+    const profile = profiles.find((item) => item.id === member.user_id);
+    const displayName = profile?.display_name?.trim() || `Member ${index + 1}`;
+    return {
+      userId: member.user_id,
+      role: member.role,
+      joinedAt: member.joined_at ?? '',
+      displayName,
+      outfit: hydrateMemberOutfit(member, wardrobes, profiles),
+      outfitRev: outfitRevs[member.user_id] ?? 0,
+      online: false,
+    };
+  });
+
+  const preferred = preferredPartnerUserId
+    ? others.find((member) => member.user_id === preferredPartnerUserId)
+    : undefined;
+  const partner = preferred ?? others[0];
+
   return {
-    me: members.find((member) => member.user_id === userId),
-    partner: members.find((member) => member.user_id !== userId),
+    me,
+    partner,
     wardrobes,
+    profiles,
+    spaceMembers,
+    outfitRevs,
   };
 }
 
 /**
- * The outfit comes from the player's own `wardrobe_state.equipped` row. A
- * wardrobe that has no look saved yet falls back to the generic neutral
- * placeholder; nothing about a player is decided in code.
- */
-function outfitOf(member: SpaceMember | undefined, wardrobes: WardrobeState[]) {
-  if (!member) return { ...DEFAULT_OUTFIT };
-  const row = wardrobes.find((item) => item.user_id === member.user_id);
-  return parseEquipped(row?.equipped, DEFAULT_OUTFIT);
-}
-
-function equippedByUser(wardrobes: WardrobeState[]) {
-  return Object.fromEntries(wardrobes.map((row) => [row.user_id, row.equipped]));
-}
-
-/**
- * The bootstrap RPC only returns ids, so the nickname, worlds and both
- * wardrobes are read right after it.
+ * The bootstrap RPC only returns ids, so the nickname, worlds and every
+ * member's wardrobe are read right after it.
  */
 export async function loadCoupleSession(): Promise<LoadedSession> {
   const { user_id: userId, space_id: spaceId, world_id: worldId } = await ensurePlayerBootstrap();
-  const [{ me, partner, wardrobes }, worlds] = await Promise.all([
+  const [{ me, partner, wardrobes, profiles, spaceMembers, outfitRevs }, worlds] = await Promise.all([
     loadMembers(spaceId, userId),
     selectRows('worlds', {
       filters: [{ column: 'space_id', op: 'eq', value: spaceId }],
       order: [{ column: 'sort_order', ascending: true }],
     }),
   ]);
-  const mine = wardrobes.find((row) => row.user_id === userId);
+  const outfitRev = outfitRevs[userId] ?? 0;
   return {
     session: {
       spaceId,
@@ -67,20 +151,33 @@ export async function loadCoupleSession(): Promise<LoadedSession> {
       partnerNickname: me?.partner_nickname ?? null,
       spawnIndex: me?.role === 'member' ? 1 : 0,
       worlds,
-      localOutfit: outfitOf(me, wardrobes),
-      partnerOutfit: outfitOf(partner, wardrobes),
+      localOutfit: hydrateMemberOutfit(me, wardrobes, profiles),
+      partnerOutfit: hydrateMemberOutfit(partner, wardrobes, profiles),
       wardrobes: equippedByUser(wardrobes),
+      spaceMembers,
+      outfitRevs,
     },
-    outfitRev: Date.parse(mine?.updated_at ?? '') || 0,
+    outfitRev,
+    outfitRevs,
   };
 }
 
-/** Looks the partner up again, for one who joined the space after we loaded it. */
-export async function loadPartner(spaceId: string, userId: string) {
-  const { partner, wardrobes } = await loadMembers(spaceId, userId);
+/** Looks the space members up again, e.g. when a partner joins after initial load. */
+export async function loadPartner(
+  spaceId: string,
+  userId: string,
+  preferredPartnerUserId?: string | null,
+) {
+  const { partner, wardrobes, profiles, spaceMembers, outfitRevs } = await loadMembers(
+    spaceId,
+    userId,
+    preferredPartnerUserId,
+  );
   return {
     partnerUserId: partner?.user_id ?? null,
-    partnerOutfit: outfitOf(partner, wardrobes),
+    partnerOutfit: hydrateMemberOutfit(partner, wardrobes, profiles),
     wardrobes: equippedByUser(wardrobes),
+    spaceMembers,
+    outfitRevs,
   };
 }

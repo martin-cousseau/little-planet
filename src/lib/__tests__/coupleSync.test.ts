@@ -13,13 +13,37 @@ let respond: (call: Call) => unknown;
 
 /** Answers like the /api/supabase proxy. Throwing a Response makes it the reply. */
 function backend(call: Call): unknown {
-  if (call.action === 'rpc') return { user_id: me, space_id: 'space', world_id: 'world' };
+  if (call.action === 'rpc' && call.name === 'ensure_player_bootstrap') {
+    return { user_id: me, space_id: 'space', world_id: 'world' };
+  }
+  if (call.action === 'rpc' && call.name === 'update_member_outfit') {
+    const args = call.args as {
+      p_space_id: string;
+      p_target_user_id: string;
+      p_outfit: Record<string, unknown>;
+    };
+    const existing = store().wardrobes[args.p_target_user_id] ?? {};
+    return [
+      {
+        user_id: args.p_target_user_id,
+        space_id: args.p_space_id,
+        equipped: { ...existing, ...args.p_outfit },
+        presets: [],
+        updated_at: '2026-01-03T00:00:00Z',
+      },
+    ];
+  }
   if (call.action === 'set_partner_nickname') return { partnerNickname: call.nickname };
   if (call.method !== 'select') return [{}];
   if (call.table === 'space_members') {
     return [
-      { user_id: me, role: 'owner', partner_nickname: 'Baby' },
-      { user_id: partner, role: 'member', partner_nickname: 'Private to them' },
+      { user_id: me, role: 'owner', joined_at: '2026-01-01T00:00:00Z', partner_nickname: 'Baby' },
+      {
+        user_id: partner,
+        role: 'member',
+        joined_at: '2026-01-01T00:01:00Z',
+        partner_nickname: 'Private to them',
+      },
     ];
   }
   if (call.table === 'wardrobe_state') {
@@ -28,13 +52,15 @@ function backend(call: Call): unknown {
       { user_id: me, equipped: { body: 'neutral', top: 'espresso-tee' }, updated_at: '2026-01-01T00:00:00Z' },
     ];
   }
+  if (call.table === 'profiles') return [];
   return [{ id: 'world' }];
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
-const channel = { sendChat: vi.fn(), sendEmote: vi.fn(), sendOutfit: vi.fn() };
+const channel = { sendChat: vi.fn(), sendEmote: vi.fn(), sendOutfit: vi.fn(), seedOutfit: vi.fn() };
 const onError = vi.fn();
-const saves = () => calls.filter((call) => call.method === 'update');
+const rpcSaves = () => calls.filter((call) => call.action === 'rpc' && call.name === 'update_member_outfit');
+const restUpdates = () => calls.filter((call) => call.method === 'update');
 
 beforeEach(() => {
   store().resetStore();
@@ -62,9 +88,13 @@ async function signIn() {
 }
 
 describe('loadCoupleSession', () => {
-  it('hydrates both outfits and only this player’s nickname', async () => {
+  it('hydrates both outfits, revisions and only this player’s nickname', async () => {
     const { loaded } = await signIn();
     expect(loaded.outfitRev).toBe(Date.parse('2026-01-01T00:00:00Z'));
+    expect(loaded.outfitRevs).toEqual({
+      [me]: Date.parse('2026-01-01T00:00:00Z'),
+      [partner]: Date.parse('2026-01-02T00:00:00Z'),
+    });
     expect(store()).toMatchObject({
       spaceId: 'space', worldId: 'world', userId: me, partnerUserId: partner, partnerNickname: 'Baby',
       localPlayer: { outfit: { ...DEFAULT_OUTFIT, top: 'espresso-tee' } },
@@ -74,7 +104,8 @@ describe('loadCoupleSession', () => {
 
   it('works before the partner has joined', async () => {
     respond = (call) => (call.table === 'space_members'
-      ? [{ user_id: me, role: 'owner', partner_nickname: null }] : backend(call));
+      ? [{ user_id: me, role: 'owner', joined_at: '2026-01-01T00:00:00Z', partner_nickname: null }]
+      : backend(call));
     await signIn();
     expect(store()).toMatchObject({ partnerUserId: null, partnerNickname: 'Partner' });
   });
@@ -94,21 +125,51 @@ describe('isNotConfigured', () => {
 
 describe('createCoupleSync', () => {
   it.each([['me', me], ['partner', partner]] as const)(
-    'broadcasts and saves an outfit for %s',
+    'broadcasts and saves an outfit via update_member_outfit RPC for %s',
     async (target, userId) => {
       const { sync } = await signIn();
       const outfit = { ...DEFAULT_OUTFIT, top: 'terracotta-hoodie' };
       sync.outfitChanged(outfit, target);
       await settle();
       expect(channel.sendOutfit).toHaveBeenCalledExactlyOnceWith(userId, outfit);
-      expect(saves()).toHaveLength(1);
-      expect(saves()[0]).toMatchObject({
-        table: 'wardrobe_state',
-        values: { equipped: target === 'me' ? { body: 'neutral', ...outfit } : outfit },
-        filters: [{ column: 'space_id', value: 'space' }, { column: 'user_id', value: userId }],
+      expect(rpcSaves()).toHaveLength(1);
+      expect(rpcSaves()[0]).toMatchObject({
+        action: 'rpc',
+        name: 'update_member_outfit',
+        args: {
+          p_space_id: 'space',
+          p_target_user_id: userId,
+          p_outfit: outfit,
+        },
       });
+      // Unknown keys like `body: 'neutral'` remain preserved in the returned equipped cache.
+      if (target === 'me') {
+        expect(store().wardrobes[me]).toMatchObject({ body: 'neutral', top: 'terracotta-hoodie' });
+      }
+      expect(channel.seedOutfit).toHaveBeenCalledOnce();
     },
   );
+
+  it('falls back to saveWardrobeState only when update_member_outfit RPC is missing (404 / PGRST202)', async () => {
+    const { sync } = await signIn();
+    respond = (call) => {
+      if (call.action === 'rpc' && call.name === 'update_member_outfit') {
+        throw Response.json({ error: { message: 'missing', code: 'PGRST202' } }, { status: 404 });
+      }
+      return backend(call);
+    };
+    const outfit = { ...DEFAULT_OUTFIT, top: 'sage-knit' };
+    sync.outfitChanged(outfit, 'partner');
+    await settle();
+    expect(rpcSaves()).toHaveLength(1);
+    expect(restUpdates()).toHaveLength(1);
+    expect(restUpdates()[0]).toMatchObject({
+      table: 'wardrobe_state',
+      values: { equipped: outfit },
+      filters: [{ column: 'space_id', value: 'space' }, { column: 'user_id', value: partner }],
+    });
+    expect(onError).not.toHaveBeenCalled();
+  });
 
   it('stores the last of several quick changes, never two at once', async () => {
     const { sync } = await signIn();
@@ -122,10 +183,12 @@ describe('createCoupleSync', () => {
     for (const top of ['sage-knit', 'espresso-tee', 'oat-turtleneck']) {
       sync.outfitChanged({ ...DEFAULT_OUTFIT, top }, 'partner');
     }
-    await vi.waitFor(() => expect(saves()).toHaveLength(2));
+    await vi.waitFor(() => expect(rpcSaves()).toHaveLength(2));
     await settle();
     await settle();
-    expect(saves().at(-1)).toMatchObject({ values: { equipped: { top: 'oat-turtleneck' } } });
+    expect(rpcSaves().at(-1)).toMatchObject({
+      args: { p_outfit: { top: 'oat-turtleneck' } },
+    });
     expect(channel.sendOutfit).toHaveBeenCalledTimes(3);
   });
 

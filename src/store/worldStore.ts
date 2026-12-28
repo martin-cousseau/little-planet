@@ -282,6 +282,17 @@ export type PartnerPresenceUpdate =
   | (Partial<Omit<PartnerState, 'online'>> & { online: boolean })
   | null;
 
+/** Summary of another member in the same space (supports 2+ member spaces). */
+export interface SpaceMemberSummary {
+  userId: string;
+  role: 'owner' | 'member';
+  joinedAt: string;
+  displayName: string;
+  outfit: OutfitConfig;
+  outfitRev: number;
+  online: boolean;
+}
+
 /** Everything a signed-in player needs, loaded once per sign-in. */
 export interface CoupleSession {
   spaceId: string;
@@ -297,6 +308,10 @@ export interface CoupleSession {
   partnerOutfit: OutfitConfig;
   /** Stored `equipped` JSON by user id, so that saving keeps unknown keys. */
   wardrobes: Record<string, WardrobeState['equipped']>;
+  /** All other members of the space in deterministic order (joined_at asc, user_id asc). */
+  spaceMembers?: SpaceMemberSummary[];
+  /** Persisted outfit revision timestamps (Unix ms) keyed by user id. */
+  outfitRevs?: Record<string, number>;
 }
 
 export interface WorldStoreState {
@@ -309,6 +324,10 @@ export interface WorldStoreState {
   partnerNickname: string;
   worlds: World[];
   wardrobes: Record<string, WardrobeState['equipped']>;
+  /** Other members in the space, ordered deterministically by joined_at asc, user_id asc. */
+  spaceMembers: SpaceMemberSummary[];
+  /** Newest known outfit revision (Unix ms) by user id. */
+  outfitRevs: Record<string, number>;
   connectionStatus: ConnectionStatus;
   currentHubId: string;
   hubs: HubSummary[];
@@ -326,7 +345,23 @@ export interface WorldStoreActions {
   ) => void;
   hydrateSession: (session: CoupleSession) => void;
   /** The partner joined after this player loaded the space. */
-  linkPartner: (partner: Pick<CoupleSession, 'partnerUserId' | 'partnerOutfit' | 'wardrobes'>) => void;
+  linkPartner: (
+    partner: Pick<CoupleSession, 'partnerUserId' | 'partnerOutfit' | 'wardrobes'> & {
+      spaceMembers?: SpaceMemberSummary[];
+      outfitRevs?: Record<string, number>;
+    },
+  ) => void;
+  /** Switches the active partner target in spaces with more than 2 members. */
+  selectPartner: (userId: string) => void;
+  /** Updates online indicators across `spaceMembers`. */
+  setOnlineMembers: (onlineUserIds: readonly string[]) => void;
+  /** Applies an incoming outfit update (broadcast or DB) to caches, members, and active avatars. */
+  applyMemberOutfit: (
+    userId: string,
+    outfit: OutfitConfig,
+    equipped?: WardrobeState['equipped'],
+    rev?: number,
+  ) => void;
   /** Blank resets to 'Partner'. */
   setPartnerNickname: (name: string | null) => void;
   setLocalOutfit: (outfit: OutfitConfig) => void;
@@ -361,11 +396,40 @@ function nextBubbleId(prefix: string, timestamp: number): string {
   return `${prefix}-${timestamp}-${bubbleSeq}`;
 }
 
-/** The slice of state that holds the outfit of `target`. */
+/** Merges an `OutfitConfig`'s known slots onto an existing `equipped` JSON record. */
+function mergeEquipped(
+  previous: WardrobeState['equipped'] | undefined,
+  outfit: OutfitConfig,
+): WardrobeState['equipped'] {
+  return {
+    ...(previous ?? {}),
+    skinTone: outfit.skinTone,
+    hairStyle: outfit.hairStyle,
+    hairColor: outfit.hairColor,
+    top: outfit.top,
+    bottom: outfit.bottom,
+    accessory: outfit.accessory,
+    ...(outfit.presentation ? { presentation: outfit.presentation } : {}),
+  };
+}
+
+/** The slice of state that holds the outfit of `target`, keeping `spaceMembers` aligned. */
 function withOutfit(state: WorldStoreState, target: AvatarTarget, outfit: OutfitConfig) {
-  return target === 'me'
-    ? { localPlayer: { ...state.localPlayer, outfit: { ...outfit } } }
-    : { partner: { ...state.partner, outfit: { ...outfit } } };
+  const copy = { ...outfit };
+  if (target === 'me') {
+    return { localPlayer: { ...state.localPlayer, outfit: copy } };
+  }
+  const partnerId = state.partnerUserId;
+  const spaceMembers =
+    partnerId && state.spaceMembers.some((member) => member.userId === partnerId)
+      ? state.spaceMembers.map((member) =>
+          member.userId === partnerId ? { ...member, outfit: { ...copy } } : member,
+        )
+      : state.spaceMembers;
+  return {
+    partner: { ...state.partner, outfit: copy },
+    spaceMembers,
+  };
 }
 
 function outfitOf(state: WorldStoreState, target: AvatarTarget): OutfitConfig {
@@ -381,6 +445,8 @@ function createInitialState(): WorldStoreState {
     partnerNickname: DEFAULT_PARTNER_NICKNAME,
     worlds: [],
     wardrobes: {},
+    spaceMembers: [],
+    outfitRevs: {},
     connectionStatus: 'offline-demo',
     currentHubId: 'university-atrium',
     hubs: DEFAULT_HUBS.map((hub) => ({ ...hub })),
@@ -423,13 +489,25 @@ export const useWorldStore = create<WorldStore>()((set, get) => ({
       },
     })),
 
-  hydrateSession: ({ spawnIndex, localOutfit, partnerOutfit, ...session }) =>
+  hydrateSession: ({
+    spawnIndex,
+    localOutfit,
+    partnerOutfit,
+    spaceMembers,
+    outfitRevs,
+    ...session
+  }) =>
     set(() => {
       // Start clean so that nothing of a previous player survives.
       const initial = createInitialState();
       return {
         ...initial,
         ...session,
+        spaceMembers: (spaceMembers ?? []).map((member) => ({
+          ...member,
+          outfit: { ...member.outfit },
+        })),
+        outfitRevs: { ...(outfitRevs ?? {}) },
         partnerNickname: normalizePartnerNickname(session.partnerNickname),
         localPlayer: {
           ...initial.localPlayer,
@@ -447,16 +525,91 @@ export const useWorldStore = create<WorldStore>()((set, get) => ({
       };
     }),
 
-  linkPartner: ({ partnerUserId, partnerOutfit, wardrobes }) =>
+  linkPartner: ({ partnerUserId, partnerOutfit, wardrobes, spaceMembers, outfitRevs }) =>
     set((state) => ({
       partnerUserId,
       wardrobes,
+      spaceMembers: spaceMembers
+        ? spaceMembers.map((member) => ({ ...member, outfit: { ...member.outfit } }))
+        : state.spaceMembers,
+      outfitRevs: outfitRevs ? { ...state.outfitRevs, ...outfitRevs } : state.outfitRevs,
       partner: {
         ...state.partner,
         id: partnerUserId ?? state.partner.id,
         outfit: { ...partnerOutfit },
       },
     })),
+
+  selectPartner: (userId) =>
+    set((state) => {
+      const target = state.spaceMembers.find((member) => member.userId === userId);
+      if (!target || state.partnerUserId === userId) return state;
+      return {
+        partnerUserId: target.userId,
+        partner: {
+          ...state.partner,
+          id: target.userId,
+          online: target.online,
+          outfit: { ...target.outfit },
+        },
+      };
+    }),
+
+  setOnlineMembers: (onlineUserIds) =>
+    set((state) => {
+      if (state.spaceMembers.length === 0) return state;
+      const onlineSet = new Set(onlineUserIds);
+      let changed = false;
+      const next = state.spaceMembers.map((member) => {
+        const online = onlineSet.has(member.userId);
+        if (online === member.online) return member;
+        changed = true;
+        return { ...member, online };
+      });
+      return changed ? { spaceMembers: next } : state;
+    }),
+
+  applyMemberOutfit: (userId, outfit, equipped, rev) =>
+    set((state) => {
+      const copy = { ...outfit };
+      const nextWardrobes = {
+        ...state.wardrobes,
+        [userId]: equipped ?? mergeEquipped(state.wardrobes[userId], copy),
+      };
+      const nextRev =
+        typeof rev === 'number' && Number.isFinite(rev)
+          ? Math.max(state.outfitRevs[userId] ?? 0, rev)
+          : state.outfitRevs[userId];
+      const nextOutfitRevs =
+        nextRev !== undefined
+          ? { ...state.outfitRevs, [userId]: nextRev }
+          : state.outfitRevs;
+
+      const isLocal = userId === state.userId || userId === state.localPlayer.id;
+      const isPartner =
+        userId === state.partnerUserId ||
+        (state.partnerUserId === null && userId === state.partner.id);
+
+      const nextSpaceMembers = state.spaceMembers.some((member) => member.userId === userId)
+        ? state.spaceMembers.map((member) =>
+            member.userId === userId
+              ? {
+                  ...member,
+                  outfit: { ...copy },
+                  outfitRev: nextRev ?? member.outfitRev,
+                }
+              : member,
+          )
+        : state.spaceMembers;
+
+      return {
+        wardrobes: nextWardrobes,
+        outfitRevs: nextOutfitRevs,
+        spaceMembers: nextSpaceMembers,
+        ...(isLocal ? { localPlayer: { ...state.localPlayer, outfit: copy } } : {}),
+        ...(isPartner ? { partner: { ...state.partner, outfit: copy } } : {}),
+      };
+    }),
 
   setPartnerNickname: (name) => set({ partnerNickname: normalizePartnerNickname(name) }),
 
@@ -475,7 +628,13 @@ export const useWorldStore = create<WorldStore>()((set, get) => ({
   applyOutfitPreset: (presetId, target = 'me') => {
     const preset = WARDROBE_CATALOG.sets.find((item) => item.id === presetId);
     if (!preset) return;
-    set((state) => withOutfit(state, target, preset.outfit));
+    set((state) => {
+      const existing = outfitOf(state, target);
+      const next: OutfitConfig = existing.presentation
+        ? { ...preset.outfit, presentation: existing.presentation }
+        : { ...preset.outfit };
+      return withOutfit(state, target, next);
+    });
   },
 
   setLocalActivity: (activity) =>

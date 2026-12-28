@@ -151,6 +151,15 @@ const rpc = z.discriminatedUnion('name', [
     name: z.literal('get_space_coin_balance'),
     args: z.strictObject({ p_space_id: z.uuid() }),
   }),
+  z.strictObject({
+    action: z.literal('rpc'),
+    name: z.literal('update_member_outfit'),
+    args: z.strictObject({
+      p_space_id: z.uuid(),
+      p_target_user_id: z.uuid(),
+      p_outfit: z.record(z.string(), z.json()),
+    }),
+  }),
 ]);
 
 const setPartnerNickname = z.strictObject({
