@@ -646,7 +646,7 @@ def _extract_hair_component_mask(
 
 
 ACCESSORY_ROIS = ("eyes", "head", "neck", "shoulder", "torso", "full")
-ACCESSORY_EXTRACTIONS = ("diff", "hat", "headset", "scarf", "camera", "ukulele", "held", "headwear")
+ACCESSORY_EXTRACTIONS = ("diff", "hat", "headset", "scarf", "camera", "ukulele", "held", "headwear", "eyewear")
 
 
 def accessory_roi_mask(cell_region: Dict[str, Any], roi: str) -> np.ndarray:
@@ -694,6 +694,10 @@ HELD_MATCH_DISTANCE = 30.0
 HELD_MIN_UNEXPLAINED_PIXELS = 20
 HELD_MIN_UNEXPLAINED_SHARE = 0.5
 HELD_SHARE_MIN_UNEXPLAINED_PIXELS = 12
+# Eyewear temple arms sit against hair and are partly explained by it at the held
+# default of 30. A tighter distance keeps those arms while still dropping detached
+# redrawn hair fragments, whose pixels stay within this distance of the hair.
+EYEWEAR_MATCH_DISTANCE = 18.0
 
 
 def _shift_cell(img: np.ndarray, dy: int, dx: int) -> np.ndarray:
@@ -1289,6 +1293,15 @@ def extract_region_sheet(
                     acc_cell = clean_held_accessory_cell(
                         acc_cell,
                         get_cell(base_arr, row, col),
+                    )
+                elif accessory_extraction == "eyewear":
+                    # Temple arms seen from behind are close in colour to the hair,
+                    # so eyewear uses a tighter match distance than the held default.
+                    # The shared held default is left unchanged.
+                    acc_cell = clean_held_accessory_cell(
+                        acc_cell,
+                        get_cell(base_arr, row, col),
+                        match_distance=EYEWEAR_MATCH_DISTANCE,
                     )
                 elif accessory_extraction != "diff":
                     raise ValueError(f"Unsupported accessory extraction: {accessory_extraction!r}")

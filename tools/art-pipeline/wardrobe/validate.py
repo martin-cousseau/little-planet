@@ -307,6 +307,112 @@ def _check_headwear_face_preservation(
     }
 
 
+
+# Eyewear covers the eyes, so the eye band is exempt. Everything else on the
+# face stays guarded: the brows above the band, and the cheeks, nose and mouth
+# below it. The band is derived from neckY so it follows each cell's head
+# position: neckY 50 gives rows 34..40.
+EYEWEAR_BAND_TOP_OFFSET = 16
+EYEWEAR_BAND_BOTTOM_OFFSET = 10
+EYEWEAR_PIXEL_DELTA = 28.0
+EYEWEAR_MAX_CHANGED_RATIO = 0.08
+EYEWEAR_MAX_MAE = 6.0
+EYEWEAR_FEATURE_LIGHTNESS = 0.30
+
+
+def _check_eyewear_face_preservation(
+    sheet_arr: np.ndarray,
+    base_arr: np.ndarray,
+    presentation: str,
+    regions: Optional[Dict[str, Any]],
+) -> tuple[List[str], Dict[str, Any]]:
+    """Check that eyewear leaves the face outside the eye band unchanged.
+
+    Front views only. The protected pixels are the base face-skin pixels and the
+    dark facial features inside the face box, excluding the eye band from
+    neckY - 16 to neckY - 10 inclusive, where the lenses and frames are expected
+    to cover the eyes. Brows above the band, and the cheeks, the skin below the
+    nose and the mouth below the band, must stay within a tight tolerance.
+    Hair is not protected. Back views have no face, so they are not checked here.
+    """
+    errors: List[str] = []
+    per_cell: List[Dict[str, Any]] = []
+    worst_ratio = 0.0
+    worst_mae = 0.0
+
+    for row in range(min(2, ROWS)):
+        for col in range(COLS):
+            cell = get_cell(sheet_arr, row, col)
+            base_cell = get_cell(base_arr, row, col)
+            if regions is not None and presentation in regions.get("presentations", {}):
+                creg = get_cell_region(regions, presentation, row, col)
+                neck_y = int(creg["neckY"])
+                face_box = creg.get("faceBox")
+            else:
+                neck_y = 48
+                face_box = [38, 28, 58, 46]
+            if face_box is None:
+                continue
+
+            fx0, fy0, fx1, fy1 = (int(v) for v in face_box)
+            yy, xx = np.indices((CELL_H, CELL_W))
+            opaque = base_cell[..., 3] > 128
+            in_box = (yy >= fy0) & (yy < fy1) & (xx >= fx0) & (xx < fx1)
+            skin = _classify_base_garments(base_cell, presentation, row)["face"]
+            _h, _s, lightness = rgb_to_hsl_numpy(base_cell[..., :3])
+            features = in_box & opaque & (lightness < EYEWEAR_FEATURE_LIGHTNESS)
+            band_top = neck_y - EYEWEAR_BAND_TOP_OFFSET
+            band_bottom = neck_y - EYEWEAR_BAND_BOTTOM_OFFSET
+            eye_band = (yy >= band_top) & (yy <= band_bottom)
+            protected = in_box & opaque & (skin | features) & ~eye_band
+            protected_px = int(np.count_nonzero(protected))
+            if protected_px == 0:
+                per_cell.append({
+                    "row": row,
+                    "col": col,
+                    "protectedPixels": 0,
+                    "faceChangedRatio": 0.0,
+                    "faceMae": 0.0,
+                })
+                continue
+
+            rgb_dist = np.linalg.norm(
+                cell[..., :3].astype(np.float32) - base_cell[..., :3].astype(np.float32),
+                axis=-1,
+            )
+            alpha_diff = np.abs(
+                cell[..., 3].astype(np.float32) - base_cell[..., 3].astype(np.float32)
+            )
+            changed = protected & ((rgb_dist > EYEWEAR_PIXEL_DELTA) | (alpha_diff > 64.0))
+            changed_ratio = float(np.count_nonzero(changed)) / float(protected_px)
+            mean_mae = float(np.mean(np.abs(
+                cell[..., :3].astype(np.float32) - base_cell[..., :3].astype(np.float32)
+            )[protected]))
+            worst_ratio = max(worst_ratio, changed_ratio)
+            worst_mae = max(worst_mae, mean_mae)
+            per_cell.append({
+                "row": row,
+                "col": col,
+                "eyeBand": [band_top, band_bottom],
+                "protectedPixels": protected_px,
+                "faceChangedRatio": round(changed_ratio, 4),
+                "faceMae": round(mean_mae, 2),
+            })
+            if changed_ratio > EYEWEAR_MAX_CHANGED_RATIO or mean_mae > EYEWEAR_MAX_MAE:
+                errors.append(
+                    f"Cell ({row},{col}) face pixels outside the eye band altered beyond eyewear tolerance: "
+                    f"changed={changed_ratio:.1%} (limit {EYEWEAR_MAX_CHANGED_RATIO:.1%}), "
+                    f"MAE={mean_mae:.1f} (limit {EYEWEAR_MAX_MAE:.1f})"
+                )
+
+    return errors, {
+        "mode": "eyewear",
+        "worstChangedRatio": round(worst_ratio, 4),
+        "worstMae": round(worst_mae, 2),
+        "cells": per_cell,
+    }
+
+
 def validate_sheet(
     sheet: Image.Image | np.ndarray,
     *,
@@ -324,6 +430,7 @@ def validate_sheet(
     require_all_cells: bool = True,
     hat_occlusion: Optional[np.ndarray] = None,
     headwear: bool = False,
+    eyewear: bool = False,
 ) -> ValidationReport:
     """Validate a 288x576 RGBA sheet (full sheet or extracted region patch).
 
@@ -452,7 +559,18 @@ def validate_sheet(
         eff_ratio = max(face_max_changed_ratio, 0.30) if slot == "accessory" else face_max_changed_ratio
         eff_mae = max(face_max_mae, 35.0) if slot == "accessory" else face_max_mae
 
-        if headwear and not is_patch:
+        if eyewear and not is_patch:
+            # Same reason as headwear: the registered source still contains
+            # Gemini's redraw, so the face is checked on the recomposited patch.
+            face_errors, face_metrics = [], {"mode": "eyewear", "checked": "recomposed-patch"}
+        elif eyewear:
+            face_errors, face_metrics = _check_eyewear_face_preservation(
+                eval_arr,
+                base_arr,
+                presentation or "female",
+                reg_data,
+            )
+        elif headwear and not is_patch:
             # The registered source still contains Gemini's small redraw of the
             # face. Those pixels are not part of the extracted headwear patch,
             # so the face is checked on the re-composited patch instead.
