@@ -391,7 +391,10 @@
       ],
       "group": "classic",
       "paletteHint": "#5B9E8D",
-      "sheets": {}
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_accessory_scarf_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_accessory_scarf_nb3_4x3.png"
+      }
     },
     {
       "id": "dinner-jacket",
@@ -417,6 +420,21 @@
       "paletteHint": "#3D4A63",
       "sheets": {
         "female": "/assets/characters/wardrobe/female_top_blazer_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "painters-apron-smock",
+      "slot": "top",
+      "label": "Painter's Apron Smock",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "creative",
+      "paletteHint": "#EDE2CE",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_top_painters-apron-smock_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_top_painters-apron-smock_nb3_4x3.png"
       }
     }
   ],

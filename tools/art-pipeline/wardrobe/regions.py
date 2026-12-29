@@ -645,8 +645,8 @@ def _extract_hair_component_mask(
     return connected | outline
 
 
-ACCESSORY_ROIS = ("eyes", "head", "torso", "full")
-ACCESSORY_EXTRACTIONS = ("diff", "hat", "headset")
+ACCESSORY_ROIS = ("eyes", "head", "neck", "torso", "full")
+ACCESSORY_EXTRACTIONS = ("diff", "hat", "headset", "scarf")
 
 
 def accessory_roi_mask(cell_region: Dict[str, Any], roi: str) -> np.ndarray:
@@ -656,7 +656,8 @@ def accessory_roi_mask(cell_region: Dict[str, Any], roi: str) -> np.ndarray:
       forehead, hairline and lower face, where redraw differences would otherwise leak
       into the accessory.
     - "head": rows above the neck line plus a small margin (glasses, hats, headbands, visors).
-    - "torso": from just above the neck line down to the feet (scarves, bags, held items).
+    - "neck": from just below the chin to just below the waist (scarves and other neckwear).
+    - "torso": from just above the neck line down to the feet (bags, held items).
     - "full": the whole cell (default, unchanged behaviour).
 
     The head and torso zones overlap by a few rows around the neck so a scarf or
@@ -674,6 +675,8 @@ def accessory_roi_mask(cell_region: Dict[str, Any], roi: str) -> np.ndarray:
         return (yy >= max(0, neck_y - 16)) & (yy <= neck_y - 4)
     if roi == "head":
         return yy < neck_y + overlap + 2
+    if roi == "neck":
+        return (yy >= max(0, neck_y - 6)) & (yy < int(cell_region["waistY"]) + 8)
     return yy >= max(0, neck_y - overlap - 2)
 
 
@@ -825,6 +828,45 @@ def clean_headset_cell(extracted: np.ndarray) -> np.ndarray:
     for comp in components:
         if int(comp.sum()) >= max(12, largest * 0.12):
             out[comp] = extracted[comp]
+    return out
+
+
+def extract_scarf_cell(
+    reg_cell: np.ndarray,
+    palette_hint: str,
+    *,
+    roi_mask: Optional[np.ndarray] = None,
+    min_component_pixels: int = 6,
+) -> np.ndarray:
+    """Extract a scarf by its palette, excluding redrawn hair, hands and clothing.
+
+    The scarf is composited over every top, so its patch must contain only the scarf.
+    Separate visible parts are kept because long hair can hide the middle of the wrap.
+    """
+    reg = to_rgba_array(reg_cell)
+    value = palette_hint.lstrip("#")
+    if len(value) != 6:
+        raise ValueError(f"Invalid scarf palette hint: {palette_hint!r}")
+    hint = np.array([[int(value[i : i + 2], 16) for i in (0, 2, 4)]], dtype=np.uint8)
+    hh, hs, hl = (float(a[0]) for a in rgb_to_hsl_numpy(hint))
+    h, s, l = rgb_to_hsl_numpy(reg[..., :3])
+    roi = np.ones((CELL_H, CELL_W), dtype=bool) if roi_mask is None else roi_mask
+    alpha = reg[..., 3] > 96
+    if hs >= 0.15:
+        hue_distance = np.abs((h - hh + 180.0) % 360.0 - 180.0)
+        color = (hue_distance <= 28.0) & (s >= max(0.12, hs * 0.4)) & (l >= 0.16)
+    else:
+        color = (s <= 0.22) & (np.abs(l - hl) < 0.28)
+    candidates = remove_small_components(
+        alpha & roi & color, min_size=max(1, min_component_pixels), connectivity=8
+    )
+    mask = binary_close(candidates, connectivity=8, iterations=1) & alpha & roi
+    mask |= candidates
+    mask = _fill_enclosed_holes(mask) & (reg[..., 3] > 32) & roi
+    outline = dilate_8(mask) & ~mask & (reg[..., 3] > 64) & roi
+    mask |= outline & ((l < 0.29) | color)
+    out = np.zeros_like(reg)
+    out[mask] = reg[mask]
     return out
 
 
@@ -1075,6 +1117,7 @@ def extract_region_sheet(
     accessory_roi: str = "full",
     accessory_extraction: str = "diff",
     accessory_palette: Optional[str] = None,
+    back_extend_below: Optional[int] = None,
 ) -> Image.Image:
     """Extract a slot patch (or full hair sheet) from a registered 288x576 RGBA sheet."""
     if slot not in VALID_EXTRACT_SLOTS:
@@ -1125,6 +1168,15 @@ def extract_region_sheet(
                         accessory_palette,
                         roi_mask=roi_mask,
                     )
+                elif accessory_extraction == "scarf":
+                    if not accessory_palette:
+                        raise ValueError("scarf extraction requires --palette-hint")
+                    acc_cell = extract_scarf_cell(
+                        get_cell(reg_arr, row, col),
+                        accessory_palette,
+                        roi_mask=roi_mask,
+                        min_component_pixels=min_component_pixels,
+                    )
                 elif accessory_extraction == "headset":
                     acc_cell = clean_headset_cell(acc_cell)
                 elif accessory_extraction != "diff":
@@ -1142,17 +1194,20 @@ def extract_region_sheet(
             cell_overlap = int(cell_region.get("overlapPx", 2) if overlap_px is None else overlap_px)
 
             if slot in ("top", "bottom", "shoes"):
+                cell_extend = extend_below
+                if slot == "top" and row >= 2 and back_extend_below is not None:
+                    cell_extend = back_extend_below
                 mask = build_cell_region_mask(
                     cell_region,
                     slot,
                     overlap_px=cell_overlap,
                     over_waist=over_waist,
-                    extend_below=extend_below,
+                    extend_below=cell_extend,
                 )
                 opaque = cell[..., 3] > 0
                 patch_mask = mask & opaque
                 if slot == "top" and base_sheet is not None:
-                    start_y = int(cell_region["waistY"]) + cell_overlap // 2 + max(0, extend_below)
+                    start_y = int(cell_region["waistY"]) + cell_overlap // 2 + max(0, cell_extend)
                     patch_mask = patch_mask | find_top_hem_extension(
                         cell,
                         get_cell(to_rgba_array(base_sheet), row, col),

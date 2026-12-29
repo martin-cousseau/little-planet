@@ -365,6 +365,7 @@ def run_pipeline(
     foot_tolerance: int = 1,
     over_waist: int = 0,
     extend_below: int = 0,
+    back_extend_below: Optional[int] = None,
     hair_front_output: Optional[Path] = None,
     accessory_roi: str = "full",
     accessory_extraction: str = "diff",
@@ -405,6 +406,7 @@ def run_pipeline(
         base_sheet=base_img,
         over_waist=over_waist,
         extend_below=extend_below,
+        back_extend_below=back_extend_below,
         accessory_roi=accessory_roi,
         accessory_extraction=accessory_extraction,
         accessory_palette=palette_hint,
@@ -601,12 +603,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Extend top region downward below waist by N pixels (long coats/dresses)",
     )
     parser.add_argument(
+        "--back-extend-below",
+        type=int,
+        default=None,
+        help="Override --extend-below for the back rows (aprons whose back ends at the waist)",
+    )
+    parser.add_argument(
         "--roi",
         choices=ACCESSORY_ROIS,
         default="full",
         help=(
             "Accessory slot only: limit diff extraction to the eye band (glasses), the head zone (hats, "
-            "headbands), the torso zone (scarves, bags, held items), or the full cell (default)"
+            "headbands), the neck and chest zone (scarves), the torso zone (bags, held items), or the full cell (default)"
         ),
     )
     parser.add_argument(
@@ -651,6 +659,7 @@ def main(argv: List[str] | None = None) -> int:
         foot_tolerance=args.foot_tolerance,
         over_waist=args.over_waist,
         extend_below=args.extend_below,
+        back_extend_below=args.back_extend_below,
         hair_front_output=args.hair_front_output,
         accessory_roi=args.roi,
         accessory_extraction=args.extraction,

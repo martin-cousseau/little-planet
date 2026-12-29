@@ -886,5 +886,81 @@ class TestHatExtractionAndValidation(unittest.TestCase):
         self.assertTrue(any("altered beyond tolerance" in e for e in rejected.errors))
 
 
+class TestScarfAndBackTopExtension(unittest.TestCase):
+    def setUp(self) -> None:
+        self.regions = load_regions()
+
+    def test_scarf_keeps_separated_neckwear_and_drops_other_changes(self) -> None:
+        green = (91, 158, 141, 255)
+        generated = np.zeros((SHEET_H, SHEET_W, 4), dtype=np.uint8)
+        base = generated.copy()
+        for row in range(ROWS):
+            for col in range(COLS):
+                region = get_cell_region(self.regions, "female", row, col)
+                neck = int(region["neckY"])
+                cell = make_synthetic_cell(row, col)
+                cell[neck - 16 : int(region["waistY"]) + 16, 20:76] = TOP_BLUE
+                set_cell(base, row, col, cell)
+                cell[neck : neck + 4, 38:45] = green
+                cell[neck : neck + 4, 51:58] = green
+                cell[neck - 15 : neck - 11, 40:48] = green
+                cell[int(region["waistY"]) + 12 : int(region["waistY"]) + 16, 40:48] = green
+                cell[neck + 10 : neck + 15, 38:45] = HAIR
+                cell[neck + 18, 55] = green
+                set_cell(generated, row, col, cell)
+
+        extracted = np.asarray(
+            extract_region_sheet(
+                generated, "female", "accessory", base_sheet=base,
+                regions=self.regions, accessory_roi="neck",
+                accessory_extraction="scarf", accessory_palette="#5B9E8D",
+            )
+        )
+        for row in range(ROWS):
+            for col in range(COLS):
+                region = get_cell_region(self.regions, "female", row, col)
+                neck = int(region["neckY"])
+                cell = get_cell(extracted, row, col)
+                expected = np.zeros((CELL_H, CELL_W), dtype=bool)
+                expected[neck : neck + 4, 38:45] = True
+                expected[neck : neck + 4, 51:58] = True
+                np.testing.assert_array_equal(cell[..., 3] > 0, expected)
+
+        with self.assertRaisesRegex(ValueError, "palette-hint"):
+            extract_region_sheet(
+                generated, "female", "accessory", base_sheet=base,
+                regions=self.regions, accessory_roi="neck", accessory_extraction="scarf",
+            )
+
+    def test_back_extension_can_differ_from_front(self) -> None:
+        base = np.zeros((SHEET_H, SHEET_W, 4), dtype=np.uint8)
+        for row in range(ROWS):
+            for col in range(COLS):
+                set_cell(base, row, col, make_synthetic_cell(row, col))
+
+        def extract(**kwargs: int) -> np.ndarray:
+            return np.asarray(
+                extract_region_sheet(
+                    base, "male", "top", base_sheet=base, regions=self.regions, **kwargs
+                )
+            )
+
+        front = extract(extend_below=14)
+        back = extract(extend_below=0)
+        combined = extract(extend_below=14, back_extend_below=0)
+        different = False
+        for row in range(ROWS):
+            for col in range(COLS):
+                expected = front if row < 2 else back
+                np.testing.assert_array_equal(
+                    get_cell(combined, row, col), get_cell(expected, row, col)
+                )
+                if row >= 2:
+                    different |= not np.array_equal(
+                        get_cell(front, row, col), get_cell(back, row, col)
+                    )
+        self.assertTrue(different)
+
+
 if __name__ == "__main__":
     unittest.main()

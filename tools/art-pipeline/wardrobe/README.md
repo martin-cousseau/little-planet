@@ -98,7 +98,7 @@ python3 tools/art-pipeline/wardrobe/process_garment.py \
   --contact-sheet tools/art-pipeline/tmp/female_round_glasses_contact.png
 
 # Scope the accessory difference to the head (glasses, hats, headbands).
-# Use --roi torso for scarves, bags and held items; --roi full (default) keeps the whole cell.
+# Use --roi neck for scarves and --roi torso for bags and held items; --roi full (default) keeps the whole cell.
 python3 tools/art-pipeline/wardrobe/process_garment.py \
   --input tools/art-pipeline/raw/female_round_glasses_raw.jpeg \
   --presentation female \
@@ -192,18 +192,20 @@ Each presentation (`male`, `female`) defines 12 per-cell entries in row-major or
 - **Outer hand columns (`leftArmMaxX`, `rightArmMinX`, `handBottomY`):** Columns outside `hipX` down to `handBottomY` belong to `top` and are excluded from `bottom`, preventing bottoms from overwriting sleeves/hands.
 - **Overrides:**
   - `--extend-below N`: extends `top` downward past `waistY` (coats, tunics, dresses).
+  - `--back-extend-below N`: overrides `--extend-below` for back rows 2 and 3. For an apron that hangs below the waist only in front, use `--extend-below 14 --back-extend-below 0`; automatic hem following still applies to every row.
   - `--over-waist N`: extends `bottom` upward above `waistY` (high-waisted trousers, overalls).
 - **Automatic top hem:** When a base sheet is available, `--slot top` extraction follows the generated garment below the nominal cut. For each torso column it walks up to 8 px downward, never reaching `shoeTopY`, while the generated pixel is closer to the generated top's colors than to the lower body's colors, and it includes the dark outline of the hem. This preserves curved and slightly longer hems without copying the generated trousers or skirt, so the top can be combined with any bottom. Use `--extend-below N` for coats, tunics and dresses that extend further; automatic following then starts after that extension.
 - **Accessories (`--slot accessory`):** Extracted per cell via alpha + RGB Euclidean delta thresholding against the base sheet, 1 px rim-jitter filtering, pure-NumPy connected-component speckle removal, and 1 px dark outline recovery.
-- **Accessory ROI (`--roi eyes|head|torso|full`):** Limits that difference to one body zone, so small redraw differences elsewhere on the body (hands, hems, silhouette jitter) are not kept as accessory pixels.
+- **Accessory ROI (`--roi eyes|head|neck|torso|full`):** Limits that difference to one body zone, so small redraw differences elsewhere on the body (hands, hems, silhouette jitter) are not kept as accessory pixels.
   - `eyes`: rows from `neckY - 16` to `neckY - 4` (glasses, sunglasses). Keeps redraw
     differences on the forehead, hairline and chin out of the extracted eyewear.
   - `head`: rows above `neckY + overlapPx + 2` (glasses, hats, headbands, visors).
-  - `torso`: rows from `neckY - overlapPx - 2` down to the feet (scarves, bags, held items).
+  - `neck`: rows from `neckY - 6` up to, but excluding, `waistY + 8` (scarves and other neckwear).
+  - `torso`: rows from `neckY - overlapPx - 2` down to the feet (bags, held items).
   - `full`: the whole cell. This is the default and matches earlier output.
   - The head and torso zones overlap by a few rows around the neck, so an item sitting on the neck line is not cut.
 
-- **Accessory extraction (`--extraction diff|hat|headset`):** The default `diff` compares the generated sheet with the base. `hat` extracts a crown hat such as the beret by the color given in `--palette-hint`, including areas where the hat is similar in color to the hair, and fills enclosed holes. Validation ignores only the upper-head pixels covered by that hat; the eyes and lower face are still checked. `headset` cleans the difference for a neutral charcoal headset, removing warm hair and skin fragments and small detached pieces. Held items should be generated in the base arm pose, because an accessory patch containing a moved arm would also carry the default top's sleeve over every other top.
+- **Accessory extraction (`--extraction diff|hat|headset|scarf`):** The default `diff` compares the generated sheet with the base. `hat` extracts a crown hat such as the beret by the color given in `--palette-hint`, including areas where the hat is similar in color to the hair, and fills enclosed holes. Validation ignores only the upper-head pixels covered by that hat; the eyes and lower face are still checked. `headset` cleans the difference for a neutral charcoal headset, removing warm hair and skin fragments and small detached pieces. `scarf` extracts neckwear by the color in `--palette-hint`, retaining separate visible parts where hair covers the wrap. Use it with `--roi neck`. Accessories are composited after tops and front hair. Held items should be generated in the base arm pose, because an accessory patch containing a moved arm would also carry the default top's sleeve over every other top.
 
 ## Runtime Compositing: Erase Before Paste
 
