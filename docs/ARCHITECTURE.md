@@ -14,7 +14,7 @@ Instead of a heavy WebGL/3D dependency, Little Planet v2 uses a lean pure-TypeSc
 2. **`depthSort.ts`** — Deterministic 3D AABB topological depth sorter for multi-tile furniture, stacked props and mezzanines.
 3. **`pathfinding.ts`** — Walk grid, stair interpolation, stackable surface heights, 8-direction A*, sliding and motion sampling.
 4. **`sunlitHubLevel.ts`** — Checks the level file and the asset catalog in `src/data/`, and derives the walk grid, stairs, floors, sprite placement, stations and pet anchors from them.
-5. **`modularHubArt.ts`** — Paints the still room. It is sorted once and cached as chunks of 512 device pixels per zoom level, with a small overview of the whole room behind them. Floor tiles are painted when they are first needed and kept in a bounded cache.
+5. **`modularHubArt.ts`** — Paints the still room. It is sorted once and cached as chunks of 512 device pixels per zoom level, with a small overview of the whole room behind them. Floor tiles are painted when they are first needed and kept in a bounded cache. `updateLayout()` takes another layout of the same room and paints only the parts of those chunks that it changes.
 6. **`renderer.ts` and `paperDoll.ts`** — Draw each frame: the cached room, then only the area around actors and furniture again, with everything in depth order. The local player shines through whatever covers them. Nobody else does.
 
 A scene without a `modularLayout` is drawn as a plain grid of blocks, which needs no images.
@@ -23,10 +23,13 @@ A scene without a `modularLayout` is drawn as a plain grid of blocks, which need
 
 The room is shown only when every sprite in `layout.requiredUrls` is there. `imageRetry.ts` asks for a missing sprite up to three times. `IsoRenderer` reports `loading`, `ready` or `failed` through `onRoomStatus`, and `retryRoom()` asks again for what is missing. Until the room is ready nothing in it can be seen, tapped or walked on. `WorldStage` covers it with `WorldStatusScreen`, while the HUD and chat stay usable.
 
+Before that, the stage needs to know how the space has arranged its room. `useBuildStore` keeps that in `edits`, which is `null` until the first snapshot of the shared layout has arrived. If it fails, `WorldStatusScreen` offers to try again. The daily check-in, a modal, waits until the room can be seen, so it never covers that. The default room is never shown in its place, because it could contain things that the space has deleted. Without Supabase, `edits` is the empty set at once.
+
 ### Integrating movement and the HUD
 
 - Create one `IsoRenderer(canvas, scene, { gestureTarget, onSpeechAnchors, onRoomStatus })` per mounted canvas. Use a positioned wrapper as the gesture target, with the canvas and `TouchStickOverlay` filling it. Keep interactive HUD controls above the overlay. Call `resize` with the wrapper's CSS size on layout changes and `destroy` on unmount.
-- Take the scene, the walk grid, the stations and the pet anchors from `createAtriumWorld()`. Do not move anybody before `renderer.roomReady`.
+- Take the scene, the walk grid, the stations and the pet anchors from `createAtriumWorld(edits)`. Do not move anybody before `renderer.roomReady`.
+- When `edits` changes, pass the scene of the new world to `renderer.setScene`, its grid and anchors to `PetSimulationController.setRoom`, and its stations to `OfflinePartnerAi.setStations`. Nothing is created anew. Whoever is under something new walks out with `stepOut` (`src/engine/layout/reachability.ts`), and birds follow their perch.
 - Give the overlay a stable `UnifiedMovementController`. In its `onTap(x, y)`, call `renderer.pickTile({ x, y })`. For a valid goal, call `controller.setPath(findPath(grid, local.position, goal, { allowNearestReachable: true }))`. Keyboard and stick movement cancel the route automatically.
 - In the simulation tick, apply the position, velocity and facing from `controller.step(local.position, dtSeconds, grid, local.facing)` to the local player. Set the walk action while moving. Pass updated snapshots to `renderer.setScene`. Use `renderer.start()` for automatic rendering or call `renderFrame(nowMs)` from the simulation loop.
 - Speech anchors and taps use canvas-local CSS pixels. Speech and emote expiry use Unix milliseconds. Animation phase offsets use seconds. Send world positions and velocities to peers so each client can project them with its own camera.
@@ -58,8 +61,10 @@ All Supabase API calls flow through a server-side HttpOnly cookie proxy (`app/ap
 Every world has one layout with one revision, which all members of its Space edit together.
 
 - **Assemblies:** `src/data/sunlitHubAssemblies.json` groups the sprites of the default map into things a player would move, each with a permanent ID. `scripts/generate-layout-registry.mjs` keeps the registry in PostgreSQL in step.
+- **Resolving:** `resolveLevel` (`src/engine/layout/resolve.ts`) works the edits into the default level before anything is drawn or derived from it. What is stored or deleted forever is not in the result, so it has no sprite, collision, station or perch. A turn is the mirror image of the sprite on the transposed tiles. Without edits, the result is the default map itself.
+- **Occupancy and reachability:** The walk grid, the preview and the server share `occupancy.ts`, `reachability.ts` and `validate.ts`. Nothing solid may stand on stairs or in front of them, or cut off more than three tiles of the room.
 - **Operations:** An edit is a list of plain operations (`src/engine/layout/ops.ts`) that can be applied, inverted, and rebased. The browser shows them at once on top of the last confirmed layout, so an edit that fails leaves no trace.
-- **Validation:** `POST /api/world-layout` loads the layout as the player, rebases the edit onto it, checks it with the same rules as the browser (`layoutCommit.ts`), and commits against exactly that revision. Heights, floors, and hosts are always derived and never accepted from a request. For now it only takes catalog furniture.
+- **Validation:** `POST /api/world-layout` loads the layout as the player, rebases the edit onto it, checks it with the same rules as the browser (`layoutCommit.ts`) on the floor of that very space, and commits against exactly that revision. Heights, floors, and hosts are always derived and never accepted from a request. For now it only takes catalog furniture.
 - **Conflicts:** Edits to different things all survive. Of two edits to the same thing the first one wins, and the other player is told. A mutation ID makes every retry safe.
 - **Database boundary:** PostgreSQL enforces membership, atomicity, revisions, known objects, and tombstones. It does not know the floor plan, so a member who calls the RPC directly could misplace things in their own Space, but cannot bring back what was deleted forever.
 - **Realtime:** `space:<id>:layout` announces new revisions of `world_layouts`. The browser then fetches the whole layout, also after a reconnect or when the tab becomes visible.

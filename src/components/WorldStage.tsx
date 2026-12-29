@@ -3,19 +3,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import { useStore } from 'zustand';
 import { createStore, type StoreApi } from 'zustand/vanilla';
-import { createAtriumWorld } from '@/engine/atriumWorld';
+import { createAtriumWorld, type AtriumWorld } from '@/engine/atriumWorld';
 import type { LoadStatus } from '@/engine/imageRetry';
+import { nearestReachable, stepOut } from '@/engine/layout/reachability';
 import { UnifiedMovementController } from '@/engine/input/stickController';
 import type { ScreenPoint, WorldPoint } from '@/engine/isoMath';
 import { OfflinePartnerAi } from '@/engine/offlinePartnerAi';
 import { resolveNb3Presentation } from '@/engine/paperDoll';
-import { findPath, isWalkable } from '@/engine/pathfinding';
-import { nearestWalkable } from '@/engine/petAi';
+import { findPath, type WalkGrid } from '@/engine/pathfinding';
 import { PetSimulationController } from '@/engine/petSimController';
 import { IsoRenderer } from '@/engine/renderer';
 import type { Direction8, FurniturePlacement, PlayerEntity, SpeechAnchor } from '@/engine/types';
 import { useBuildStore } from '@/features/build/buildStore';
 import { toEngineFurniture } from '@/features/build/nb3Furniture';
+import { avatarGrid } from '@/features/build/placement';
 import {
   CharacterInspectorCard,
   createLoadingInspectorViewModel,
@@ -276,8 +277,17 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
     footY?: number;
   } | null>(null);
   const [kissPhase, setKissPhase] = useState<KissPhase>('idle');
-  const [world] = useState(createAtriumWorld);
+  const edits = useBuildStore((state) => state.edits);
+  const layoutError = useBuildStore((state) => state.loadError);
+  /** Null until it is known how the space has arranged its room. The default room is never shown in its place. */
+  const world = useMemo(() => edits && createAtriumWorld(edits), [edits]);
+  const open = world !== null;
+  /** The latest room, which the running engine takes over on its next frame. */
+  const worldRef = useRef<AtriumWorld | null>(null);
+  /** Where avatars can walk, as of the last frame. */
+  const floorRef = useRef<WalkGrid | null>(null);
   const [roomStatus, setRoomStatus] = useState<LoadStatus>('loading');
+  const roomCovered = !open || roomStatus !== 'ready';
   const [controller] = useState(() => new UnifiedMovementController());
   const [anchors] = useState(() => createStore<Anchors>(() => ({})));
   const [notice, setNotice] = useState<string | null>(null);
@@ -376,10 +386,21 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
     return () => document.removeEventListener('focusin', onFocusIn);
   }, [controller]);
 
+  // Before the engine starts, because effects run in order.
+  useEffect(() => {
+    worldRef.current = world;
+  }, [world]);
+
+  // Starts once per room. A new arrangement of it is taken over by the running engine.
   useEffect(() => {
     const wrapper = wrapperRef.current;
     const canvas = canvasRef.current;
-    if (!wrapper || !canvas) return;
+    const opened = worldRef.current;
+    if (!open || !opened || !wrapper || !canvas) return;
+    let room = opened;
+    let arranged = useBuildStore.getState().placements;
+    let floor = avatarGrid(room.grid, arranged);
+    floorRef.current = floor;
     const store = useWorldStore.getState;
     const initialWorldState = store();
     const start = initialWorldState.localPlayer;
@@ -387,18 +408,15 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
       userId: initialWorldState.userId ?? start.id,
       spaceId: initialWorldState.spaceId ?? LOCAL_PREVIEW_SPACE_ID,
       worldId: initialWorldState.worldId ?? initialWorldState.currentHubId,
-      grid: world.grid,
+      grid: room.grid,
     });
     if (restoredPosition) {
       initialWorldState.setLocalPosition(restoredPosition);
     }
-    let position = restoredPosition ?? { x: start.x, y: start.y, z: start.z };
-    // A stored position can be from before a wall was built there.
-    if (!isWalkable(world.grid, Math.floor(position.x), Math.floor(position.y), position.z)) {
-      position = nearestWalkable(world.grid, position.x, position.y, position.z) ?? position;
-    }
+    // Something else may stand there by now.
+    const standing = ({ x, y, z }: WorldPoint) => nearestReachable(floor, { x, y, z }) ?? { x, y, z };
     const local: LocalMotion = {
-      position,
+      position: standing(restoredPosition ?? start),
       facing: toEngineFacing(start.dir),
       emote: null,
     };
@@ -406,9 +424,9 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
 
     const initialPartner = store().partner;
     const offlinePartner = new OfflinePartnerAi({
-      position: { x: initialPartner.x, y: initialPartner.y, z: initialPartner.z },
+      position: standing(initialPartner),
       facing: toEngineFacing(initialPartner.dir),
-      stations: world.stations,
+      stations: room.stations,
     });
     offlinePartnerRef.current = offlinePartner;
     partnerPosRef.current = { x: initialPartner.x, y: initialPartner.y, z: initialPartner.z };
@@ -458,8 +476,8 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
 
     const initialPetStore = usePetStore.getState();
     const petSim = new PetSimulationController({
-      baseGrid: world.grid,
-      anchors: world.petAnchors,
+      baseGrid: room.grid,
+      anchors: room.petAnchors,
       onRemovePet: (id) => usePetStore.getState().removePet(id),
       onCompleteDeath: (id) => usePetStore.getState().completePetDeath(id),
       onClaimNeglect: (id, pos) => void usePetStore.getState().claimNeglectDeath(id, pos),
@@ -509,7 +527,7 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
         });
       }
       // Offline partner wanders and naps independently of local player input.
-      const ai = offlinePartner.step(dt, world.grid);
+      const ai = offlinePartner.step(dt, floor);
       partnerPosRef.current = ai.position;
       return entity(partner.id, false, {
         position: ai.position,
@@ -556,7 +574,7 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
 
     const renderer = new IsoRenderer(
       canvas,
-      { ...world.scene, furniture: syncFurniture(), players: [localEntity('idle')], pets: [] },
+      { ...room.scene, furniture: syncFurniture(), players: [localEntity('idle')], pets: [] },
       {
         gestureTarget: wrapper,
         onSpeechAnchors: placeBubbles,
@@ -587,8 +605,25 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
       }
     }
 
+    /** Takes over what has been rearranged since the last frame. Everybody stays where they are, if they can. */
+    function followRoom() {
+      const { placements } = useBuildStore.getState();
+      const next = worldRef.current ?? room;
+      if (next === room && placements === arranged) return;
+      if (next !== room) {
+        room = next;
+        petSim.setRoom({ baseGrid: room.grid, anchors: room.petAnchors });
+        offlinePartner.setStations(room.stations);
+      }
+      arranged = placements;
+      floor = avatarGrid(room.grid, placements);
+      floorRef.current = floor;
+      controller.reroute(local.position, floor);
+    }
+
     function frame(now: number) {
       raf = requestAnimationFrame(frame);
+      followRoom();
       const dt = Math.min(MAX_STEP_SECONDS, Math.max(0, now - (previous ?? now)) / 1000);
       previous = now;
 
@@ -600,10 +635,18 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
       }
 
       let moving = false;
+      // Something was put right here. This cannot wait until build mode is closed.
+      const aside = renderer.roomReady && !kiss.isMovementLocked() ? stepOut(floor, local.position, dt) : null;
+      if (aside) {
+        controller.cancelPath();
+        moving = true;
+        local.position = aside.position;
+        local.facing = aside.facing;
+      }
       // Whoever arranges furniture stands still. The arrow keys move the furniture then.
       // Nobody walks through a room that they cannot see yet.
-      if (renderer.roomReady && !kiss.isMovementLocked() && !useBuildStore.getState().buildModeActive) {
-        const step = controller.step(local.position, dt, world.grid, local.facing);
+      if (!aside && renderer.roomReady && !kiss.isMovementLocked() && !useBuildStore.getState().buildModeActive) {
+        const step = controller.step(local.position, dt, floor, local.facing);
         moving = step.position.x !== local.position.x || step.position.y !== local.position.y;
         local.position = step.position;
         if (moving || steering) local.facing = step.facing;
@@ -624,7 +667,7 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
         localUserId: stateNow.userId ?? stateNow.localPlayer.id,
         partnerUserId: stateNow.partnerUserId ?? stateNow.partner.id,
         worldId: stateNow.worldId ?? undefined,
-        grid: world.grid,
+        grid: floor,
         manualSteering: steering,
         hasActivePath: controller.hasPath,
         reducedMotion,
@@ -710,11 +753,11 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
       });
 
       audioEngine.setListener(local.position, renderer.camera.zoom);
-      footsteps.update({ grid: world.grid, placements, actors: players, nowMs: now, zoom: renderer.camera.zoom });
+      footsteps.update({ grid: room.grid, placements, actors: players, nowMs: now, zoom: renderer.camera.zoom });
       petSounds.updateAmbient({ pets, listener: local.position, nowMs: now, zoom: renderer.camera.zoom });
 
       renderer.setScene({
-        ...world.scene,
+        ...room.scene,
         furniture,
         players,
         pets,
@@ -755,10 +798,15 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
       localRef.current = null;
       playersRef.current = [];
       partnerPosRef.current = null;
+      floorRef.current = null;
+      setRoomStatus('loading');
     };
-  }, [anchors, controller, manager, motion, world]);
+  }, [anchors, controller, manager, motion, open]);
 
-  const retryRoom = useCallback(() => rendererRef.current?.retryRoom(), []);
+  const retryRoom = useCallback(() => {
+    if (rendererRef.current) rendererRef.current.retryRoom();
+    else void useBuildStore.getState().refresh();
+  }, []);
 
   const openInspector = useCallback((target: InspectorTarget) => {
     const { spaceId, userId, worldId, partnerUserId, partnerNickname, localPlayer, partner } =
@@ -826,7 +874,8 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
     setPartnerMenu(null);
     const kiss = kissControllerRef.current;
     const local = localRef.current;
-    if (!kiss || !local) return;
+    const floor = floorRef.current;
+    if (!kiss || !local || !floor) return;
     const state = useWorldStore.getState();
     const result = kiss.requestKiss({
       nowMs: performance.now(),
@@ -836,7 +885,7 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
       localUserId: state.userId ?? state.localPlayer.id,
       partnerUserId: state.partnerUserId ?? state.partner.id,
       worldId: state.worldId ?? undefined,
-      grid: world.grid,
+      grid: floor,
     });
     if (result.started) {
       offlinePartnerRef.current?.setPaused(true);
@@ -844,13 +893,14 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
       if (result.setPath) controller.setPath(result.setPath);
       setKissPhase(result.phase);
     }
-  }, [controller, world]);
+  }, [controller]);
 
   const handleTap = useCallback(
     (x: number, y: number) => {
       const local = localRef.current;
       const renderer = rendererRef.current;
-      if (!local || !renderer?.roomReady) return;
+      const floor = floorRef.current;
+      if (!local || !floor || !renderer?.roomReady) return;
 
       // Pin Placement Mode captures the tapped world coordinate without walking or interacting.
       const pinState = usePinStore.getState();
@@ -863,10 +913,10 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
         if (!Number.isFinite(raw.x) || !Number.isFinite(raw.y)) return;
         const worldX = pickedTile
           ? Math.min(pickedTile.x + 0.999, Math.max(pickedTile.x + 0.001, raw.x))
-          : Math.min(world.grid.width + 2, Math.max(-2, raw.x));
+          : Math.min(floor.width + 2, Math.max(-2, raw.x));
         const worldY = pickedTile
           ? Math.min(pickedTile.y + 0.999, Math.max(pickedTile.y + 0.001, raw.y))
-          : Math.min(world.grid.height + 2, Math.max(-2, raw.y));
+          : Math.min(floor.height + 2, Math.max(-2, raw.y));
         setPartnerMenu(null);
         audioEngine.play('ui.inspectorTap');
         pinState.setPendingPoint({ x: worldX, y: worldY });
@@ -929,10 +979,10 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
 
       // Side faces have no tile. Aim for the ground behind them instead.
       const goal = renderer.pickTile({ x, y }) ?? renderer.screenToWorld({ x, y });
-      if (!world.grid.tiles[Math.floor(goal.y)]?.[Math.floor(goal.x)]) return;
-      controller.setPath(findPath(world.grid, local.position, goal, { allowNearestReachable: true }));
+      if (!floor.tiles[Math.floor(goal.y)]?.[Math.floor(goal.x)]) return;
+      controller.setPath(findPath(floor, local.position, goal, { allowNearestReachable: true }));
     },
-    [anchors, controller, openInspector, world],
+    [anchors, controller, openInspector],
   );
 
   const handleWrapperPointerMove = useCallback((event: PointerEvent<HTMLDivElement>) => {
@@ -968,7 +1018,8 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
 
   const handleFocusPartner = useCallback(() => {
     const local = localRef.current;
-    if (!local || !rendererRef.current?.roomReady) return;
+    const floor = floorRef.current;
+    if (!local || !floor || !rendererRef.current?.roomReady) return;
     setPartnerMenu(null);
     if (kissControllerRef.current?.cancelApproach()) {
       offlinePartnerRef.current?.setPaused(false);
@@ -977,9 +1028,9 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
     const target = partnerPosRef.current ?? useWorldStore.getState().partner;
     // Stop two tiles short. Any closer, one avatar would cover the other.
     controller.setPath(
-      findPath(world.grid, local.position, { x: target.x, y: target.y, z: target.z }, { allowNearestReachable: true }).slice(0, -2),
+      findPath(floor, local.position, { x: target.x, y: target.y, z: target.z }, { allowNearestReachable: true }).slice(0, -2),
     );
-  }, [controller, world]);
+  }, [controller]);
 
   const handleInspectPartner = useCallback(() => {
     setPartnerMenu(null);
@@ -1019,16 +1070,20 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
         <PetDeathOverlay ref={deathOverlayRef} />
         <Phase23Layer
           rendererRef={rendererRef}
-          grid={world.grid}
+          grid={world?.grid ?? null}
+          stations={world?.stations}
           inspectorOpen={inspector !== null}
+          roomCovered={roomCovered}
         />
       </div>
-      {roomStatus !== 'ready' && (
+      {roomCovered && (
         <WorldStatusScreen
           error={
-            roomStatus === 'failed'
-              ? 'We couldn’t load the room. Check your connection and try again.'
-              : undefined
+            !open
+              ? (layoutError ?? undefined)
+              : roomStatus === 'failed'
+                ? 'We couldn’t load the room. Check your connection and try again.'
+                : undefined
           }
           onRetry={retryRoom}
           quiet={quietLoading}

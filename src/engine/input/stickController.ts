@@ -1,5 +1,7 @@
 import { screenDirectionToIsoVelocity, velocityToDirection8, type WorldPoint } from '../isoMath';
-import { PLAYER_WALK_SPEED_TILES_PER_SEC, slideMove, stepPathFollower, type WalkGrid } from '../pathfinding';
+import {
+  findPath, isPathOpen, PLAYER_WALK_SPEED_TILES_PER_SEC, slideMove, stepPathFollower, type WalkGrid,
+} from '../pathfinding';
 import type { Direction8, MovementInputState } from '../types';
 
 export const STICK_DEADZONE_PX = 6;
@@ -78,6 +80,13 @@ export class UnifiedMovementController {
     this.path = [];
     this.pathInput = idle;
     this.options.onCancelPath?.();
+  }
+
+  /** After the room has changed: another way to the same place if something is on this one, or as close as one gets. */
+  reroute(position: WorldPoint, grid: WalkGrid) {
+    const goal = this.path.at(-1);
+    if (!goal || isPathOpen(grid, position, this.path)) return;
+    this.setPath(findPath(grid, position, goal, { allowNearestReachable: true }));
   }
 
   onKeyDown(key: string, editable = false) {

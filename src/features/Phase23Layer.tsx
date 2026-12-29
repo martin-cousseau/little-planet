@@ -4,6 +4,7 @@ import './phase23.css';
 
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { WalkGrid } from '@/engine/pathfinding';
+import type { HubStation } from '@/engine/sunlitHubLevel';
 import { useWorldStore } from '@/store/worldStore';
 import { BuildModeDrawer } from './build/BuildModeDrawer';
 import { BuildModeOverlay } from './build/BuildModeOverlay';
@@ -31,17 +32,19 @@ const DOCK: { panel: Exclude<FeaturePanel, 'none'>; label: string; icon: (props:
   { panel: 'life', label: 'Life Hub', icon: SproutIcon },
 ];
 
+const NO_STATIONS: readonly HubStation[] = [];
+
 /** Low-frequency foreground fallback refresh covering missed hints or standalone Gym sessions. */
 const REWARDS_FOREGROUND_REFRESH_MS = 60_000;
 
 /** Loads everything for whoever is signed in, and forgets it when they leave. */
-function useFeatureData(grid: WalkGrid) {
+function useFeatureData(grid: WalkGrid | null) {
   const spaceId = useWorldStore((state) => state.spaceId);
   const userId = useWorldStore((state) => state.userId);
   const worldId = useWorldStore((state) => state.worldId);
 
   useEffect(() => {
-    useBuildStore.getState().setGrid(grid);
+    if (grid) useBuildStore.getState().setGrid(grid);
   }, [grid]);
 
   useEffect(() => {
@@ -119,8 +122,8 @@ function useFeatureData(grid: WalkGrid) {
 }
 
 /** Opens the module that belongs to the place where the player stands. */
-function StationPill() {
-  const station = useWorldStore((state) => nearestStation(state.localPlayer));
+function StationPill({ stations }: { stations: readonly HubStation[] }) {
+  const station = useWorldStore((state) => nearestStation(stations, state.localPlayer));
   const open = useFeatureUi((state) => state.open);
   if (!station) return null;
   const { label, panel, tab } = STATION_ACTIONS[station];
@@ -141,9 +144,14 @@ function StationPill() {
 export interface Phase23LayerProps {
   /** Null until the stage has mounted its renderer. */
   rendererRef: RefObject<WorldView | null>;
-  grid: WalkGrid;
+  /** Null until it is known how the space has arranged its room. */
+  grid: WalkGrid | null;
+  /** The places in the room that open a module. */
+  stations?: readonly HubStation[];
   /** True while the character inspector card is open in WorldStage. */
   inspectorOpen?: boolean;
+  /** True while the loading or retry screen covers the room. */
+  roomCovered?: boolean;
 }
 
 /**
@@ -151,7 +159,13 @@ export interface Phase23LayerProps {
  * Mount it inside the element that takes the camera gestures, after the canvas
  * and the touch stick.
  */
-export function Phase23Layer({ rendererRef, grid, inspectorOpen = false }: Phase23LayerProps) {
+export function Phase23Layer({
+  rendererRef,
+  grid,
+  stations = NO_STATIONS,
+  inspectorOpen = false,
+  roomCovered = false,
+}: Phase23LayerProps) {
   const panel = useFeatureUi((state) => state.panel);
   const open = useFeatureUi((state) => state.open);
   const close = useFeatureUi((state) => state.close);
@@ -236,8 +250,8 @@ export function Phase23Layer({ rendererRef, grid, inspectorOpen = false }: Phase
   return (
     <>
       <div className="pointer-events-none absolute inset-0 isolate z-[1] overflow-hidden">
-        <BuildModeOverlay view={rendererRef} grid={grid} />
-        <MapPinsOverlay view={rendererRef} grid={grid} />
+        {grid && <BuildModeOverlay view={rendererRef} grid={grid} />}
+        {grid && <MapPinsOverlay view={rendererRef} grid={grid} />}
       </div>
 
       {!hudSheetOpen && (
@@ -274,16 +288,17 @@ export function Phase23Layer({ rendererRef, grid, inspectorOpen = false }: Phase
           </button>
         </nav>
       )}
-      {panel === 'none' && !hudSheetOpen && !gymOpen && !pinPlacementMode && <StationPill />}
+      {panel === 'none' && !hudSheetOpen && !gymOpen && !pinPlacementMode && <StationPill stations={stations} />}
 
-      <PinPlacementUi view={rendererRef} grid={grid} />
+      {grid && <PinPlacementUi view={rendererRef} grid={grid} />}
 
       {panel === 'build' && <BuildModeDrawer view={rendererRef} openerRef={buildButtonRef} onClose={close} />}
       {panel === 'pets' && <PetsDrawer onClose={close} />}
       {panel === 'life' && (
         <LifeModulesDrawer onClose={closeLife} fallbackFocusRef={lifeHubButtonRef} />
       )}
-      <DailyCheckInPrompt blocked={gymOpen || inspectorOpen} />
+      {/* A modal here would hide what went wrong with the room, and the way to try again. */}
+      <DailyCheckInPrompt blocked={gymOpen || inspectorOpen || roomCovered} />
       <GymTrackerModal
         isOpen={gymOpen}
         onClose={() => setGymOpen(false)}

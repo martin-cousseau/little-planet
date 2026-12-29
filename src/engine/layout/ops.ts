@@ -39,6 +39,11 @@ export interface FurnitureItem extends FurnitureGeometry {
 /** Where an object of the default map was moved to. */
 export interface ObjectPosition {
   level_id: string;
+  /**
+   * On the floor, the tile that the back corner of its footprint is on. On a host, half
+   * tiles from the back corner of the host as it stands by default, so that the object
+   * follows when the host is moved or turned.
+   */
   pos_x: number;
   pos_y: number;
   rotation: LayoutRotation;

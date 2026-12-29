@@ -13,17 +13,23 @@ export class RetryingImageSet {
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
   private disposed = false;
 
-  constructor(private readonly urls: readonly string[], private readonly load: ImageLoader) {
+  constructor(private urls: readonly string[], private readonly load: ImageLoader) {
     this.retry();
   }
 
   get status(): LoadStatus {
-    if (this.pending.size > 0) return 'loading';
+    if (this.urls.some(url => this.pending.has(url))) return 'loading';
     return this.urls.every(url => this.images.has(url)) ? 'ready' : 'failed';
   }
 
   get(url: string): SpriteImage | undefined {
     return this.images.get(url);
+  }
+
+  /** Changes which images are needed. Whatever has arrived is kept, and only what is missing is asked for. */
+  require(urls: readonly string[]) {
+    this.urls = urls;
+    this.retry();
   }
 
   /** Asks again for whatever is missing, and only for that. */

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { NO_EDITS } from '@/engine/layout/resolve';
 import { previewOf, useBuildStore } from '../buildStore';
 import { findCatalogItem } from '../catalog';
 import { draftPlacement, standAt, visibleFurniture } from '../layoutCommit';
@@ -404,6 +405,100 @@ describe('an item in hand', () => {
   });
 });
 
+describe('the room itself', () => {
+  it('is not known before the snapshot, and says why it could not be loaded', async () => {
+    vi.useFakeTimers();
+    database.moveObject('sofa', 20, 28);
+    store().reset();
+    expect(store()).toMatchObject({ edits: null, loadError: null });
+    const online = backend.intercept;
+    backend.intercept = async () => { throw new TypeError('offline'); };
+    void store().hydrate(LIVE_SCOPE);
+    expect(store().edits).toBeNull();
+    await vi.runAllTimersAsync();
+    expect(store().edits).toBeNull();
+    expect(store().loadError).toContain('couldn’t load your room');
+
+    backend.intercept = online;
+    const retried = store().refresh();
+    expect(store()).toMatchObject({ edits: null, loadError: null });
+    await vi.runAllTimersAsync();
+    await retried;
+    expect(store()).toMatchObject({
+      loadError: null, edits: { objects: [{ object_id: 'sofa', pos_x: 20, pos_y: 28 }], deletedObjectIds: [] },
+    });
+  });
+
+  it('is there as soon as the partner’s next change arrives, even if the first snapshot failed', async () => {
+    vi.useFakeTimers();
+    store().reset();
+    const online = backend.intercept;
+    backend.intercept = async () => { throw new TypeError('offline'); };
+    void store().hydrate(LIVE_SCOPE);
+    await vi.runAllTimersAsync();
+    backend.intercept = online;
+    database.moveObject('sofa', 20, 28);
+    store().catchUp(WORLD, database.revision);
+    await vi.runAllTimersAsync();
+    expect(store()).toMatchObject({ loadError: null, edits: { objects: [{ object_id: 'sofa' }] } });
+  });
+
+  it('stays what it was if a later refresh fails', async () => {
+    vi.useFakeTimers();
+    const { edits } = store();
+    expect(edits).toBe(NO_EDITS);
+    backend.intercept = async () => { throw new TypeError('offline'); };
+    void store().refresh();
+    await vi.runAllTimersAsync();
+    expect(store()).toMatchObject({ loadError: null });
+    expect(store().edits).toBe(edits);
+  });
+
+  it('stays the same object until something in it changes', async () => {
+    database.moveObject('sofa', 20, 28);
+    await settled();
+    const { edits } = store();
+    expect(edits!.objects).toHaveLength(1);
+    recolor(MINE, 'sage');
+    await settled();
+    expect(store().edits).toBe(edits);
+    database.moveObject('sofa', 21, 28);
+    await settled();
+    expect(store().edits).not.toBe(edits);
+  });
+
+  it('is the default one where there is no Supabase, and without a world', async () => {
+    store().reset();
+    await store().hydrate({ spaceId: null, userId: null, worldId: null });
+    expect(store().edits).toBe(NO_EDITS);
+    store().reset();
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', '');
+    await store().hydrate(LIVE_SCOPE);
+    expect(store()).toMatchObject({ loadError: null });
+    expect(store().edits).toBe(NO_EDITS);
+  });
+
+  it('says where furniture fits, in the browser and on the server', async () => {
+    // The planter in the middle of the room has made way for a sofa.
+    database.moveObject('sofa', 20, 28);
+    database.deletedObjectIds = ['atrium_planter'];
+    await settled();
+    const grid = layoutGrid(store().edits!);
+    store().setGrid(grid);
+    expect(place(SOFA, 21, 28)).toBeNull();
+    const { id } = place(SOFA, 21, 12)!;
+    await settled();
+    expect(saved(id)).toMatchObject({ tile_x: 21, tile_y: 12 });
+
+    // Another browser that has not heard of it is turned down.
+    store().setGrid(layoutGrid());
+    expect(place(TABLE, 21, 28)).not.toBeNull();
+    await settled();
+    expect(store().notice).toContain('That change wasn’t saved');
+    expect(database.furniture).toHaveLength(3);
+  });
+});
+
 describe('loading', () => {
   it('changes nothing before the layout has arrived, and tries again on the next tap', async () => {
     vi.useFakeTimers();
@@ -461,7 +556,7 @@ describe('any mix of edits by two players on a bad connection', () => {
       if (luck === 1) throw new TypeError('answer lost');
       return response;
     };
-    const quiet = { onChange() {}, onForeignChange() {}, onDrop() {}, onProblem() {} };
+    const quiet = { onChange() {}, onForeignChange() {}, onDrop() {}, onProblem() {}, onUnavailable() {} };
     const players = [new LayoutSync(WORLD, quiet), new LayoutSync(WORLD, quiet)];
     const refreshAll = () => Promise.all(players.map((player) => player.refresh()));
     let loading = refreshAll();

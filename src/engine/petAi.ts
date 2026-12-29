@@ -2,6 +2,7 @@ import { velocityToDirection8, type WorldPoint } from './isoMath';
 import {
   findPath, getElevationAt, isWalkable, stepPathFollower, tileAt, type WalkGrid,
 } from './pathfinding';
+import { isReachable, nearestReachable, stepOut } from './layout/reachability';
 import type {
   CharacterAction, Direction8, PetDeathStage, PetEntity, PetMood, PetPalette,
   PetRoutineState, PetSpecies,
@@ -584,6 +585,32 @@ export function unfreezePetFromDeath(state: PetAiState, grid: WalkGrid): PetAiSt
     hop: null,
     stateTimerSec: 0.8,
   };
+}
+
+/**
+ * Brings a bird along when the room is rearranged. If its perch has moved it flies after
+ * it, and if the perch is gone it flies to the closest other one, or to the floor. Whoever
+ * is on the ground needs nothing: `stepPetAi` looks at the floor on every step.
+ */
+export function followPerch(state: PetAiState, grid: WalkGrid, anchors: readonly PetAnchorPoint[]): PetAiState {
+  const { flight, position, called } = state;
+  if (state.routineState === 'dying') return state;
+  const goal = flight
+    ? { id: flight.targetAnchorId, at: flight.to, onPerch: flight.landingIsPerch }
+    : { id: state.perchAnchorId, at: position, onPerch: state.isPerched };
+  if (!goal.onPerch) {
+    if (!flight || isReachable(grid, flight.to)) return state;
+    const floor = nearestReachable(grid, flight.to);
+    return floor ? startFlightArc(state, floor, null, false, called) : state;
+  }
+  const perches = anchorsForGrid(grid, anchors, 'perch');
+  const same = perches.find(({ id }) => id === goal.id);
+  if (same && same.x === goal.at.x && same.y === goal.at.y && same.z === goal.at.z) return state;
+  const distance = ({ x, y }: PetAnchorPoint) => Math.hypot(x - position.x, y - position.y);
+  const perch = same ?? [...perches].sort((a, b) => distance(a) - distance(b))[0];
+  if (perch) return startFlightArc(state, { x: perch.x, y: perch.y, z: perch.z }, perch.id, true, called);
+  const floor = nearestReachable(grid, position);
+  return floor ? startFlightArc(state, floor, null, false, called) : state;
 }
 
 // --- Species Decision Helpers -----------------------------------------------
@@ -1536,21 +1563,23 @@ export function stepPetAi(state: PetAiState, dtSeconds: number, ctx: PetStepCont
     return next;
   }
 
-  // Ground furniture unstick guard: if furniture was placed under a grounded pet, slide to nearestWalkable
-  if (!isWalkable(ctx.grid, Math.floor(next.position.x), Math.floor(next.position.y), next.position.z)) {
-    const free = nearestWalkable(ctx.grid, next.position.x, next.position.y, next.position.z);
-    if (!free) return next;
+  // Something was put where a grounded pet is. It walks out from under it.
+  const aside = stepOut(ctx.grid, { x: next.position.x, y: next.position.y, z: next.groundZ }, dt);
+  if (aside) {
     return {
       ...next,
-      position: free,
-      groundZ: free.z,
+      position: aside.position,
+      groundZ: aside.position.z,
+      facing: aside.facing,
       arcOffsetZ: 0,
       path: [],
       speed: 0,
       hop: null,
       called: false,
-      routineState: 'idle',
-      action: 'idle',
+      pendingAnchorId: null,
+      pendingArrivalState: null,
+      routineState: aside.arrived ? 'idle' : 'walk',
+      action: aside.arrived ? 'idle' : 'walk',
       stateTimerSec: 0.35,
     };
   }

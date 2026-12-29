@@ -650,6 +650,10 @@ describe('roaming', () => {
     const pet = born('sofa', 'cat', { x: 20.5, y: 24.5 });
     const floor = { ...grid, tiles: grid.tiles.map((row, y) => row.map((tile, x) =>
       (x >= 20 && x < 24 && y >= 24 && y < 26 ? { ...tile, walkable: false } : tile))) };
-    run(pet, 120, ({ position }) => expect(onFloor(floor, position)).toBe(true), floor);
+    // It walks out and does not jump: at most half a tile per step.
+    const out = run(pet, 1, (now, before) =>
+      expect(Math.hypot(now.position.x - before.position.x, now.position.y - before.position.y)).toBeLessThan(0.5), floor);
+    expect(onFloor(floor, out.position)).toBe(true);
+    run(out, 120, ({ position }) => expect(onFloor(floor, position)).toBe(true), floor);
   });
 });

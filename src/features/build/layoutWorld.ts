@@ -1,17 +1,13 @@
 import levelJson from '@/data/sunlitHubLevel.json';
-import { createAtriumWorld } from '@/engine/atriumWorld';
+import type { LayoutEdits } from '@/engine/layout/resolve';
 import type { WalkGrid } from '@/engine/pathfinding';
+import { resolveWalkGrid } from '@/engine/sunlitHubLevel';
 
-/**
- * The room as the shared layout sees it. This is the only place where layouts
- * touch the engine, so that the browser and the route judge a spot the same way.
- */
+/** The room as the shared layout sees it, so that the browser and the route judge a spot the same way. */
 
-let grid: WalkGrid | undefined;
-
-/** The floor plan of the default map, built once per process. */
-export function layoutGrid(): WalkGrid {
-  return (grid ??= createAtriumWorld().grid);
+/** Where one can walk in a space with these edits, or on the default map. Without any furniture. */
+export function layoutGrid(edits?: LayoutEdits): WalkGrid {
+  return resolveWalkGrid(edits);
 }
 
 /** The floors of the default map, from the lowest to the highest. */

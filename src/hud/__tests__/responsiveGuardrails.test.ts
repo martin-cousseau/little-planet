@@ -1876,7 +1876,8 @@ describe('HUD overlays, shared keyboard inset, and tap-target guardrails (LIT-13
     }
 
     // 2. Phase23Layer world tools dock buttons & StationPill
-    const firstStation = loadSunlitHub().stations[0]!;
+    const { stations } = loadSunlitHub();
+    const firstStation = stations[0]!;
     useWorldStore.getState().setLocalPosition({
       x: firstStation.x,
       y: firstStation.y,
@@ -1884,7 +1885,7 @@ describe('HUD overlays, shared keyboard inset, and tap-target guardrails (LIT-13
     });
     const grid = buildWalkGrid(24, 24, Array.from({ length: 24 }, () => Array(24).fill(0)));
     const phaseView = await mount(
-      createElement(Phase23Layer, { rendererRef: createRef<WorldView | null>(), grid }),
+      createElement(Phase23Layer, { rendererRef: createRef<WorldView | null>(), grid, stations }),
     );
     try {
       const dockButtons = [

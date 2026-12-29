@@ -43,6 +43,8 @@ const assemblySchema = z.strictObject({
   station: z.string().min(1).optional(),
   /** The perches that move with it. */
   perches: z.array(z.string().min(1)).default([]),
+  /** The spots on the floor next to it that pets like because of it. */
+  spots: z.array(z.string().min(1)).default([]),
   /** The retired assembly whose place it takes. */
   replaces: assemblyId.optional(),
 });
@@ -65,17 +67,19 @@ export const assembliesSchema = z.strictObject({
   if (gone.size !== retired.length) fail('An id is retired twice');
   const owners = {
     member: new Map<string, string>(), station: new Map<string, string>(), perch: new Map<string, string>(),
+    spot: new Map<string, string>(),
   };
   const own = (kind: keyof typeof owners, id: string, assembly: string) => {
     const owner = owners[kind].get(id);
     if (owner) fail(`The ${kind} "${id}" belongs to both "${owner}" and "${assembly}"`);
     owners[kind].set(id, assembly);
   };
-  for (const { id, members, station, perches, rotations, host, replaces, placement, movable, deletable } of assemblies) {
+  for (const { id, members, station, perches, spots, rotations, host, replaces, placement, movable, deletable } of assemblies) {
     if (gone.has(id)) fail(`"${id}" is retired and cannot be used again`);
     for (const member of members) own('member', member, id);
     if (station) own('station', station, id);
     for (const perch of perches) own('perch', perch, id);
+    for (const spot of spots) own('spot', spot, id);
     if (new Set(rotations).size !== rotations.length || !rotations.includes(0)) {
       fail(`"${id}" needs distinct rotations that include the authored one`);
     }

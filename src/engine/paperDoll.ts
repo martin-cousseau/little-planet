@@ -19,7 +19,7 @@ export function sheetCell(facing: Direction8, action: CharacterAction, walkFrame
   return { x: col * CELL_SIZE, y: row * CELL_SIZE };
 }
 
-type Sheet = HTMLCanvasElement | OffscreenCanvas;
+export type Sheet = HTMLCanvasElement | OffscreenCanvas;
 export type PixelContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 export type SpriteImage = HTMLImageElement | ImageBitmap | Sheet;
 export type ImageLoader = (url: string) => Promise<SpriteImage>;

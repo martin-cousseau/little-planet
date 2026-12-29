@@ -1,4 +1,7 @@
 import { worldToScreen, screenToWorld, type CameraState, type ScreenPoint, type WorldPoint } from '@/engine/isoMath';
+import { tilesIn } from '@/engine/layout/occupancy';
+import { LEVEL_TOLERANCE } from '@/engine/layout/reachability';
+import { isStairLanding } from '@/engine/layout/validate';
 import { getElevationAt, type WalkGrid } from '@/engine/pathfinding';
 import { findCatalogItem, type CatalogItem, type Rotation } from './catalog';
 import { WORLD_PIXELS } from './furnitureArt';
@@ -54,7 +57,8 @@ export function levelForTile(grid: WalkGrid, tile: ScreenPoint, level: string): 
   return levelIdAt(top.elevation);
 }
 
-export type PreviewReason = 'outside' | 'stairs' | 'covered' | 'blocked' | 'uneven' | 'occupied';
+export type PreviewReason =
+  'outside' | 'stairs' | 'covered' | 'blocked' | 'uneven' | 'occupied' | 'landing' | 'cutoff';
 
 export const PREVIEW_REASONS: Record<PreviewReason, string> = {
   outside: 'Out of bounds',
@@ -63,6 +67,8 @@ export const PREVIEW_REASONS: Record<PreviewReason, string> = {
   blocked: 'Blocked tile',
   uneven: 'Uneven floor',
   occupied: 'Overlaps furniture',
+  landing: 'In front of the stairs',
+  cutoff: 'Blocks the way',
 };
 
 export interface PreviewCell extends ScreenPoint {
@@ -91,10 +97,7 @@ export function previewPlacement(
   level: string,
   ignoreId?: string,
 ): PlacementPreview {
-  const { width, depth } = rotatedSize(item, rotation);
-  const tiles = Array.from({ length: width * depth }, (_, i) => ({
-    x: origin.x + (i % width), y: origin.y + Math.floor(i / width),
-  }));
+  const tiles = tilesIn({ x: origin.x, y: origin.y, ...rotatedSize(item, rotation) });
   const at = ({ x, y }: ScreenPoint) => grid.tiles[y]?.[x];
   const center = centerTile(item, rotation, origin);
   const base = at(center);
@@ -122,9 +125,16 @@ export function previewPlacement(
   }
   if (check.reason === 'occupied') {
     const single = { ...item, footprint: { ...item.footprint, width: 1, depth: 1 } };
-    return refuse('occupied', (tile) => !checkPlacement(grid, placements, single, tile.x, tile.y, 0, ignoreId).ok);
+    const taken = (tile: ScreenPoint) => {
+      const alone = checkPlacement(grid, placements, single, tile.x, tile.y, 0, ignoreId);
+      return !alone.ok && alone.reason === 'occupied';
+    };
+    return refuse('occupied', taken);
   }
-  return refuse('uneven', (tile) => Math.abs(at(tile)!.elevation - floor) > 0.15);
+  if (check.reason === 'landing') return refuse('landing', (tile) => isStairLanding(grid, at(tile)!));
+  // No single tile is to blame.
+  if (check.reason === 'cutoff') return refuse('cutoff', () => true);
+  return refuse('uneven', (tile) => Math.abs(at(tile)!.elevation - floor) > LEVEL_TOLERANCE);
 }
 
 /** The spot closest to a tile where the item fits on the level, or null if it fits nowhere. */
@@ -215,18 +225,6 @@ export interface LevelTiles {
   landings: ScreenPoint[];
 }
 
-/** Open floor next to either end of a flight of stairs. */
-function isLanding(grid: WalkGrid, x: number, y: number): boolean {
-  const here = grid.tiles[y]![x]!;
-  return ([[1, 0], [-1, 0], [0, 1], [0, -1]] as const).some(([dx, dy]) => {
-    const slope = grid.tiles[y + dy]?.[x + dx]?.stairSlope;
-    if (!slope || slope.axis !== (dx ? 'x' : 'y')) return false;
-    // The edge that the two tiles share: the start of the slope if it lies behind this tile's far side.
-    const edge = dx + dy > 0 ? slope.zStart : slope.zEnd;
-    return Math.abs(edge - here.elevation) < 0.15;
-  });
-}
-
 /** Sorts the tiles of one level by what they are good for. */
 export function levelTiles(grid: WalkGrid, level: string): LevelTiles {
   const result: LevelTiles = { open: [], blocked: [], stairs: [], landings: [] };
@@ -245,9 +243,9 @@ export function levelTiles(grid: WalkGrid, level: string): LevelTiles {
         // Only where the upper floor does not hide it.
         const rise = tile.elevation - under.elevation;
         const above = grid.tiles[Math.floor(y + 0.5 + rise)]?.[Math.floor(x + 0.5 + rise)];
-        if (!above || Math.abs(above.elevation - tile.elevation) > 0.15) result.blocked.push({ x, y });
+        if (!above || Math.abs(above.elevation - tile.elevation) > LEVEL_TOLERANCE) result.blocked.push({ x, y });
       } else if (tile.walkable) {
-        (isLanding(grid, x, y) ? result.landings : result.open).push({ x, y });
+        (isStairLanding(grid, tile) ? result.landings : result.open).push({ x, y });
       } else {
         // The inside of a wall is no news. Only what borders on open floor is marked.
         let near = false;
@@ -283,9 +281,6 @@ export function furnitureTiles(
     if (item?.stackable && other.surface !== undefined) return [];
     const floor = getElevationAt(grid, placed.tile_x, placed.tile_y);
     if (levelIdAt(floor) !== level || placed.elevation > floor + 0.2) return [];
-    const { width, depth } = rotatedSize(other, placed.rotation);
-    return Array.from({ length: width * depth }, (_, i) => ({
-      x: placed.tile_x + (i % width), y: placed.tile_y + Math.floor(i / width),
-    }));
+    return tilesIn({ x: placed.tile_x, y: placed.tile_y, ...rotatedSize(other, placed.rotation) });
   });
 }

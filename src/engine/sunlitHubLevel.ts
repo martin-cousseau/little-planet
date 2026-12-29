@@ -5,6 +5,10 @@ import {
   ELEVATION_STEPS_PER_METRE, footprintToAABB, projectAABBToScreenBounds, TILE_HEIGHT, TILE_WIDTH, tileToWorld,
   uniformSpriteLayout, worldToScreen,
 } from './isoMath';
+import { SUNLIT_LAYOUT } from './layout/definitions';
+import { takenBy, tilesIn, type TileRect } from './layout/occupancy';
+import { cutsOff, isReachable, nearestReachable } from './layout/reachability';
+import { NO_EDITS, resolveLevel, type LayoutEdits } from './layout/resolve';
 import { getElevationAt, type WalkGrid } from './pathfinding';
 import { PET_ANCHOR_TAGS, type PetAnchorPoint } from './petAi';
 import { logical } from './pixelBlock';
@@ -24,8 +28,6 @@ export const STATION_IDS = [
   'espresso_bar', 'living_nook', 'goals_desk', 'botanical_pet_corner', 'reading_bookshelf', 'world_portal',
 ] as const;
 
-/** A tile is blocked once something solid covers more than this much of it, along both axes. */
-export const COLLISION_INSET = 0.3;
 /** In a room with real stairs nobody climbs a platform edge. In elevation steps. */
 export const MODULAR_MAX_STEP = 0.3;
 /** How far below its surface a mezzanine is sorted, so that feet on its edge stay on top. */
@@ -103,8 +105,8 @@ const petAnchorFields = {
   tags: z.array(z.enum(PET_ANCHOR_TAGS)).min(1),
 };
 const petAnchorSchema = z.discriminatedUnion('kind', [
-  /** On the highest floor there, whose height the walk grid knows. */
-  z.strictObject({ ...petAnchorFields, kind: z.literal('walkable') }),
+  /** On the highest floor there, or on the one closest to `z`. The walk grid knows the exact height. */
+  z.strictObject({ ...petAnchorFields, kind: z.literal('walkable'), z: finite.optional() }),
   z.strictObject({ ...petAnchorFields, kind: z.literal('perch'), z: finite }),
 ]);
 
@@ -156,7 +158,11 @@ export const sunlitHubLevelSchema = z.strictObject({
 });
 
 export type SunlitHubAssets = z.infer<typeof sunlitHubAssetsSchema>;
-export type SunlitHubLevel = z.infer<typeof sunlitHubLevelSchema>;
+type AuthoredLevel = z.infer<typeof sunlitHubLevelSchema>;
+/** `taken` comes with moving an object. See `StandingObject`. */
+type LevelObject = AuthoredLevel['props'][number] & { taken?: TileRect | null };
+/** The authored level, or that of a space that has moved things around in it. */
+export type SunlitHubLevel = Omit<AuthoredLevel, 'segments' | 'props'> & { segments: LevelObject[]; props: LevelObject[] };
 export type HubStation = SunlitHubLevel['stations'][number];
 export type StationId = HubStation['id'];
 type Placement = z.infer<typeof placementSchema>;
@@ -227,7 +233,10 @@ function deriveFloors(level: SunlitHubLevel) {
     ({ base: covering(x, y, 'base'), deck: covering(x, y, 'mezzanine') })));
 }
 
-function deriveWalkGrid(level: SunlitHubLevel, stairs: readonly StairSlope[]) {
+const slopesOf = (level: SunlitHubLevel) =>
+  level.stairs.flatMap(link => link.tiles.map((tile): StairSlope => ({ ...tile, axis: link.axis, flight: link.id })));
+
+function deriveWalkGrid(level: SunlitHubLevel, stairs = slopesOf(level)) {
   const { cols, rows } = level.grid;
   const floors = deriveFloors(level);
   const makeTile = (x: number, y: number, floor: SunlitHubLevel['levels'][number] | undefined): WalkTile =>
@@ -236,16 +245,13 @@ function deriveWalkGrid(level: SunlitHubLevel, stairs: readonly StairSlope[]) {
   const deck = floors.map((row, y) => row.map((tile, x) => (tile.deck ? makeTile(x, y, tile.deck) : undefined)));
 
   const isDeck = new Map(level.levels.map(l => [l.id, l.floorRenderLayer === 'mezzanine']));
-  for (const { solid, levelId, tileX, tileY, footprint: size } of [...level.segments, ...level.props]) {
-    if (!solid) continue;
-    const tiles = isDeck.get(levelId) ? deck : base;
-    for (let y = Math.floor(tileY); y < tileY + size.depth; y++) {
-      for (let x = Math.floor(tileX); x < tileX + size.width; x++) {
-        const tile = tiles[y]?.[x];
-        const coversX = Math.min(x + 1, tileX + size.width) - Math.max(x, tileX);
-        const coversY = Math.min(y + 1, tileY + size.depth) - Math.max(y, tileY);
-        if (tile && coversX > COLLISION_INSET && coversY > COLLISION_INSET) tile.walkable = false;
-      }
+  for (const object of [...level.segments, ...level.props]) {
+    if (!object.solid) continue;
+    const tiles = isDeck.get(object.levelId) ? deck : base;
+    const taken = takenBy(object);
+    for (const { x, y } of taken ? tilesIn(taken) : []) {
+      const tile = tiles[y]?.[x];
+      if (tile) tile.walkable = false;
     }
   }
   for (const slope of stairs) {
@@ -307,16 +313,24 @@ function backEdgeSlabs(floors: ReturnType<typeof deriveFloors>): ModularFloorSla
   return slabs;
 }
 
+type AssetCatalog = ReadonlyMap<string, SunlitHubAssets['assets'][number]>;
+
+const parseAssets = (input: unknown): AssetCatalog =>
+  new Map(sunlitHubAssetsSchema.parse(input).assets.map(a => [a.id, a]));
+
 export function buildModularHub(levelInput: unknown, assetsInput: unknown): ModularHub {
-  const level = sunlitHubLevelSchema.parse(levelInput);
-  const assets = new Map(sunlitHubAssetsSchema.parse(assetsInput).assets.map(a => [a.id, a]));
+  return compileHub(sunlitHubLevelSchema.parse(levelInput), parseAssets(assetsInput));
+}
+
+/** `room` is what the camera and the cached floors go by. It stays the same if something along the edge is gone. */
+function compileHub(level: SunlitHubLevel, assets: AssetCatalog, room?: ScreenBounds): ModularHub {
   const asset = (assetId: string, user: string) => {
     const found = assets.get(assetId);
     if (!found) throw new Error(`"${user}" uses unknown asset "${assetId}"`);
     return found;
   };
 
-  const stairs = level.stairs.flatMap(link => link.tiles.map((tile): StairSlope => ({ ...tile, axis: link.axis, flight: link.id })));
+  const stairs = slopesOf(level);
   const { grid, floorHeightmap, underHeightmap, floors } = deriveWalkGrid(level, stairs);
 
   const levels = level.levels.map((l): ModularLevelDef => ({
@@ -367,12 +381,15 @@ export function buildModularHub(levelInput: unknown, assetsInput: unknown): Modu
   const faceBounds = levels.flatMap(l => l.platformFaces.map(f =>
     flatBounds(f.tileX, f.tileY, f.axis === 'x' ? f.length : 0, f.axis === 'y' ? f.length : 0, l.elevationSteps - f.drop)));
   return {
-    grid, floorHeightmap, stairs, stations: level.stations,
-    petAnchors: level.petAnchors.map(a => ({ ...a, z: a.kind === 'perch' ? a.z : getElevationAt(grid, a.x, a.y) })),
+    grid, floorHeightmap, stairs,
+    // Something else may stand there now. The place that it opens is still next to it.
+    stations: level.stations.map(station =>
+      (isReachable(grid, station) ? station : { ...station, ...nearestReachable(grid, station) })),
+    petAnchors: level.petAnchors.map(a => ({ ...a, z: a.kind === 'perch' ? a.z : getElevationAt(grid, a.x, a.y, a.z) })),
     layout: {
       levels, objects, slabs, underHeightmap, backdropColor: level.backdropColor,
       stairs: level.stairs.map((link): ModularStairLink => ({ ...link })),
-      bounds: union([...floorBounds, ...faceBounds, ...objects.map(o => o.screenBounds)]),
+      bounds: union([...floorBounds, ...faceBounds, ...objects.map(o => o.screenBounds), ...(room ? [room] : [])]),
       requiredUrls: [...new Set([
         ...levels.flatMap(l => l.tileRegions.map(r => r.spriteUrl)), ...objects.map(o => o.spriteUrl),
       ])],
@@ -380,11 +397,68 @@ export function buildModularHub(levelInput: unknown, assetsInput: unknown): Modu
   };
 }
 
-let hub: ModularHub | undefined;
+let source: { level: SunlitHubLevel; assets: AssetCatalog; hub: ModularHub } | undefined;
 
-/** Parsed and derived once. Throws if the level or the catalog is invalid. */
+function defaultHub() {
+  if (!source) {
+    const level = sunlitHubLevelSchema.parse(levelJson);
+    const assets = parseAssets(assetCatalogJson);
+    source = { level, assets, hub: compileHub(level, assets) };
+  }
+  return source;
+}
+
+/** The default map, parsed and derived once. Throws if the level or the catalog is invalid. */
 export function loadSunlitHub(): ModularHub {
-  return hub ??= buildModularHub(levelJson, assetCatalogJson);
+  return defaultHub().hub;
+}
+
+/**
+ * Moved objects that would cut off part of the room. The rules for a new spot refuse that,
+ * but PostgreSQL does not know the floor plan, so a member who calls it directly can save
+ * anything in their own space. Such an object is drawn and can be walked through. Going by
+ * id gives both players the same result.
+ */
+function obstructions(level: SunlitHubLevel, edits: LayoutEdits, moved: readonly string[]): ReadonlySet<string> {
+  const passable = new Set(moved);
+  if (moved.length === 0) return passable;
+  const gridOf = () => deriveWalkGrid(resolveLevel(level, SUNLIT_LAYOUT, edits, passable).level).grid;
+  let open = gridOf();
+  for (const id of moved) {
+    passable.delete(id);
+    const next = gridOf();
+    if (cutsOff(open, next)) passable.add(id);
+    else open = next;
+  }
+  return passable;
+}
+
+/** The default level with everything where a space has put it, whether or not that makes sense. */
+export function arrangeLevel(edits: LayoutEdits): SunlitHubLevel {
+  return resolveLevel(defaultHub().level, SUNLIT_LAYOUT, edits).level;
+}
+
+/** The same, made safe to walk in. */
+function safeLevel(edits: LayoutEdits): SunlitHubLevel {
+  const { level } = defaultHub();
+  const resolved = resolveLevel(level, SUNLIT_LAYOUT, edits);
+  const passable = obstructions(level, edits, resolved.moved);
+  return passable.size > 0 ? resolveLevel(level, SUNLIT_LAYOUT, edits, passable).level : resolved.level;
+}
+
+/** Only where one can walk, for checking a spot many times a second. */
+export function resolveWalkGrid(edits: LayoutEdits = NO_EDITS): WalkGrid {
+  const { level, hub } = defaultHub();
+  const arranged = safeLevel(edits);
+  return arranged === level ? hub.grid : deriveWalkGrid(arranged).grid;
+}
+
+/** The map of one space: the default one with everything where the space has put it. */
+export function resolveSunlitHub(edits: LayoutEdits = NO_EDITS): ModularHub {
+  const { level, assets, hub } = defaultHub();
+  const arranged = safeLevel(edits);
+  // Without edits it is the default map itself, and not only one that looks the same.
+  return arranged === level ? hub : compileHub(arranged, assets, hub.layout.bounds);
 }
 
 /**

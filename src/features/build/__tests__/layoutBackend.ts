@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import { vi } from 'vitest';
+import type { ObjectOverride } from '@/engine/layout/ops';
 import { POST } from '../../../../app/api/world-layout/route';
 import { draftPlacement, type LayoutSqlOp } from '../layoutCommit';
 import type { LayoutPlacement } from '../layoutContracts';
@@ -29,6 +30,9 @@ type RpcBody = Record<string, unknown>;
 export class FakeDatabase {
   revision = 0;
   furniture: LayoutPlacement[] = [];
+  /** Edits to the default map. */
+  objects: ObjectOverride[] = [];
+  deletedObjectIds: string[] = [];
   readonly receipts = new Map<string, { revision: number; ops: string }>();
   readonly calls: { name: string; body: RpcBody }[] = [];
   /** Runs before a call, to throw, or to let somebody else be faster. */
@@ -39,6 +43,17 @@ export class FakeDatabase {
     this.furniture = edit(this.furniture, ++this.revision);
   }
 
+  /** Somebody else has moved an object of the default map. */
+  moveObject(object_id: string, pos_x: number, pos_y: number): void {
+    const others = this.objects.filter((object) => object.object_id !== object_id);
+    this.change((rows, revision) => {
+      this.objects = [...others, {
+        object_id, revision, state: 'placed', pos_x, pos_y, level_id: 'ground', host_key: null, rotation: 0,
+      }];
+      return rows;
+    });
+  }
+
   recolor(id: string, variant: string): void {
     this.change((rows, layout_revision) =>
       rows.map((row) => (row.id === id ? { ...row, variant, layout_revision } : row)));
@@ -47,7 +62,8 @@ export class FakeDatabase {
   snapshot(mutationId: unknown): RpcBody {
     return structuredClone({
       world_id: WORLD, space_id: SPACE, layout_id: 'sunlit-conservatory-coffee-loft', base_version: 1,
-      revision: this.revision, furniture: this.furniture, objects: [], deleted_object_ids: [],
+      revision: this.revision, furniture: this.furniture,
+      objects: this.objects, deleted_object_ids: this.deletedObjectIds,
       committed_revision: this.receipts.get(mutationId as string)?.revision ?? null,
     });
   }

@@ -237,16 +237,20 @@ describe('PetSimulationController', () => {
       placed_by: null,
       updated_at: new Date(WALL_START_MS).toISOString(),
     };
-    const [after] = sim.step({
+    const placements = [sofaPlacement];
+    const step = (frame: number) => sim.step({
       dtSeconds: 0.05,
-      nowMs: 100,
-      wallNowMs: WALL_START_MS + 100,
+      nowMs: 100 + frame * 50,
+      wallNowMs: WALL_START_MS + 100 + frame * 50,
       players: [],
-      placements: [sofaPlacement],
+      placements,
       pets: store.getState().pets,
       call: null,
       reaperTrigger: null,
     });
+    let [after] = step(0);
+    expect(after!.action).toBe('walk');
+    for (let frame = 1; frame < 20; frame++) [after] = step(frame);
     expect(Math.floor(after!.position.x) !== tx || Math.floor(after!.position.y) !== ty).toBe(true);
     expect(isWalkable(grid, Math.floor(after!.position.x), Math.floor(after!.position.y))).toBe(true);
     sim.destroy();

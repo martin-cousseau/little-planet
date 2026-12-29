@@ -97,7 +97,7 @@ export async function commitWorldLayout(
     }
     // Somebody else has removed it already, which is all that was asked for.
     if (rebased.ops.length === 0) return snapshot;
-    const plan = planLayoutOps(layoutGrid(), snapshot.furniture, rebased.ops);
+    const plan = planLayoutOps(layoutGrid(snapshot), snapshot.furniture, rebased.ops);
     if (!plan.ok) {
       throw new LayoutRejectionError(422, 'LAYOUT_REFUSED', { snapshot, keys: [plan.key], reason: plan.reason });
     }

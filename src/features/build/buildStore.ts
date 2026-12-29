@@ -3,6 +3,7 @@ import type { ScreenPoint } from '@/engine/isoMath';
 import {
   furnitureKey, invertOps, opKey, rebaseOps, revisionOf, withBaseRevision, type FurniturePatch,
 } from '@/engine/layout/ops';
+import { editsKey, NO_EDITS, type LayoutEdits } from '@/engine/layout/resolve';
 import type { WalkGrid } from '@/engine/pathfinding';
 import { audioEngine } from '@/lib/audio';
 import { liveScope, type FeatureScope } from '@/lib/supabase/features';
@@ -35,6 +36,13 @@ const NO_SCOPE: FeatureScope = { spaceId: null, userId: null, worldId: null };
 
 interface BuildState {
   buildModeActive: boolean;
+  /**
+   * How this space has changed the default map. Null until that is known, and until then
+   * the room must not be shown. The same object as long as the map stays the same.
+   */
+  edits: LayoutEdits | null;
+  /** Why `edits` is still missing, if asking for it has failed. */
+  loadError: string | null;
   /** Where the avatar can walk. Furniture only goes on tiles that are open here. */
   grid: WalkGrid | null;
   /** The item that the next tap places. */
@@ -133,6 +141,13 @@ export function handOf(state: Pick<
   return placement && item ? { item, variant: placement.variant, rotation, placementId: placement.id } : null;
 }
 
+/** Keeps the old edits if the new ones give the same map, so that nobody builds that again. */
+function editsOf(layout: LayoutEdits, known: LayoutEdits | null): LayoutEdits {
+  const key = editsKey(layout);
+  return [known, NO_EDITS].find((edits) => edits && editsKey(edits) === key) ??
+    { objects: layout.objects, deletedObjectIds: layout.deletedObjectIds };
+}
+
 let lastPreview: { key: readonly unknown[]; preview: PlacementPreview } | null = null;
 
 /**
@@ -158,6 +173,8 @@ const clamp = (value: number, size: number) => Math.min(size + AIM_MARGIN, Math.
 function initialState(): BuildState {
   return {
     buildModeActive: false,
+    edits: null,
+    loadError: null,
     grid: null,
     ...NOTHING_CHOSEN,
     level: DEFAULT_LEVEL,
@@ -182,6 +199,7 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
         const placements = grid ? settlePlacements(grid, known) : known;
         set((state) => ({
           placements,
+          ...(sync.ready ? { edits: editsOf(layout, state.edits), loadError: null } : {}),
           ...(placements.some((row) => row.id === state.selectedPlacementId)
             ? {}
             // A new item in hand has nothing to do with the selection.
@@ -203,6 +221,7 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
         return { undoStack: state.undoStack.filter(kept), redoStack: state.redoStack.filter(kept) };
       }),
       onProblem: (notice) => set({ notice }),
+      onUnavailable: (loadError) => set({ loadError }),
     });
   }
 
@@ -291,10 +310,15 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
         scope = next;
         sync = startSync();
       }
+      // Without a world to ask for, this is the default map.
+      if (sync.ready && !get().edits) set({ edits: NO_EDITS });
       await get().refresh();
     },
 
-    refresh: () => sync.refresh(),
+    refresh() {
+      if (get().loadError) set({ loadError: null });
+      return sync.refresh();
+    },
 
     catchUp(worldId, revision) {
       if (worldId === scope.worldId) void sync.catchUp(revision);

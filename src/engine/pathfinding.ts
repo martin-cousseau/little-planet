@@ -143,13 +143,17 @@ function blockedLine(
   return undefined;
 }
 
+/** The floor of the neighboring column that one straight step leads to, if it can be made. */
+export function stepBetween(grid: WalkGrid, from: WalkTile | undefined, tx: number, ty: number): WalkTile | undefined {
+  if (!from) return undefined;
+  const middle = (from.x === tx ? tx : ty) + 0.5;
+  return stepTo(grid, from, tx, ty, middle - BODY_RADIUS, middle + BODY_RADIUS);
+}
+
 /** Where a straight step between the middles of two neighboring tiles ends, if it can be made. */
 function neighborOf(grid: WalkGrid, a: WalkTile | undefined, tx: number, ty: number): WalkTile | undefined {
   if (!a || Math.max(Math.abs(a.x - tx), Math.abs(a.y - ty)) !== 1) return undefined;
-  if (a.x === tx || a.y === ty) {
-    const middle = (a.x === tx ? tx : ty) + 0.5;
-    return stepTo(grid, a, tx, ty, middle - BODY_RADIUS, middle + BODY_RADIUS);
-  }
+  if (a.x === tx || a.y === ty) return stepBetween(grid, a, tx, ty);
   // Right over the corner, where the body touches the end of all four edges.
   const x = Math.max(a.x, tx);
   const y = Math.max(a.y, ty);
@@ -165,6 +169,17 @@ export function canMoveBetween(
   grid: WalkGrid, x: number, y: number, tx: number, ty: number, z?: number,
 ): boolean {
   return neighborOf(grid, tileAt(grid, x, y, z), tx, ty) !== undefined;
+}
+
+/** Whether a path from `findPath` can still be walked to its end, after the room has changed. */
+export function isPathOpen(grid: WalkGrid, from: WorldPoint, path: readonly WorldPoint[]): boolean {
+  let [x, y, z] = [Math.floor(from.x), Math.floor(from.y), from.z];
+  return path.every((next) => {
+    const [tx, ty] = [Math.floor(next.x), Math.floor(next.y)];
+    const open = x === tx && y === ty ? isWalkable(grid, tx, ty, next.z) : canMoveBetween(grid, x, y, tx, ty, z);
+    [x, y, z] = [tx, ty, next.z];
+    return open;
+  });
 }
 
 type TilePoint = Pick<WorldPoint, 'x' | 'y'>;

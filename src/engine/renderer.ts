@@ -45,7 +45,7 @@ import {
 import { block, logical } from './pixelBlock';
 import { stairUnder } from './sunlitHubLevel';
 import type {
-  FurniturePlacement, PetAnchor, PetEntity, PlayerEntity, RenderableItem,
+  FurniturePlacement, ModularWorldLayout, PetAnchor, PetEntity, PlayerEntity, RenderableItem,
   RenderLayer, ScreenBounds, SpeechAnchor, WorldSceneState,
 } from './types';
 
@@ -473,12 +473,18 @@ export class IsoRenderer {
     return this.view;
   }
 
-  /** Replace the floorHeightmap/stairs arrays when their contents change. */
+  /**
+   * Replace the floorHeightmap/stairs arrays when their contents change. Another layout of
+   * the same hub is swapped in place: the room stays on screen, and so does the camera.
+   */
   setScene(scene: WorldSceneState) {
     const changedHub = this.scene.hubId !== scene.hubId;
     this.scene = scene;
     if (!changedHub) {
-      if (this.modular?.layout !== scene.modularLayout) this.loadRoom();
+      const layout = scene.modularLayout;
+      if (this.modular?.layout === layout) return;
+      if (this.modular && layout) this.updateRoom(this.modular, layout);
+      else this.loadRoom();
       return;
     }
     this.images.clear();
@@ -515,6 +521,12 @@ export class IsoRenderer {
     const images = layout && new RetryingImageSet(layout.requiredUrls, this.options.imageLoader ?? loadImage);
     this.roomImages = images;
     this.modular = layout && new ModularHubArt(layout, url => images?.get(url), this.options.canvasFactory);
+  }
+
+  /** The next frame shows the new layout. A sprite that was not needed before appears once it has loaded. */
+  private updateRoom(modular: ModularHubArt, layout: ModularWorldLayout) {
+    this.roomImages?.require(layout.requiredUrls);
+    modular.updateLayout(layout);
   }
 
   /** Whether the room can be seen. A plain grid needs no images and always can. */

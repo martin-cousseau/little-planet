@@ -358,7 +358,7 @@ describe('stations', () => {
 
   it('every station opens its module', () => {
     expect(stations.map(({ id, x, y, z }) => {
-      const found = nearestStation({ x, y, z })!;
+      const found = nearestStation(stations, { x, y, z })!;
       const { panel, tab } = STATION_ACTIONS[found];
       return [id, found, tab ?? panel];
     })).toEqual([
@@ -372,8 +372,8 @@ describe('stations', () => {
   });
 
   it('stays quiet away from them, and on another floor', () => {
-    expect(nearestStation({ x: 20.5, y: 22.5, z: 0 })).toBeNull();
+    expect(nearestStation(stations, { x: 20.5, y: 22.5, z: 0 })).toBeNull();
     const desk = stations.find((station) => station.id === 'goals_desk')!;
-    expect(nearestStation({ x: desk.x, y: desk.y, z: 0 })).toBeNull();
+    expect(nearestStation(stations, { x: desk.x, y: desk.y, z: 0 })).toBeNull();
   });
 });

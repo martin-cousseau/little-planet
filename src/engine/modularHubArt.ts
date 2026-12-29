@@ -1,23 +1,29 @@
 import { sortRenderables } from './depthSort';
-import { ELEVATION_STEP_PX, TILE_HEIGHT, TILE_WIDTH, worldToScreen } from './isoMath';
-import { createCanvas, getPixelContext, type PixelContext, type SpriteImage } from './paperDoll';
+import { ELEVATION_STEP_PX, projectAABBToScreenBounds, TILE_HEIGHT, TILE_WIDTH, worldToScreen } from './isoMath';
+import { createCanvas, getPixelContext, type PixelContext, type Sheet, type SpriteImage } from './paperDoll';
 import { logical } from './pixelBlock';
 import type {
-  MapObjectPlacement, ModularFloorSlab, ModularLevelDef, ModularWorldLayout, RenderableItem, ScreenBounds,
+  AABB3D, MapObjectPlacement, ModularFloorSlab, ModularLevelDef, ModularWorldLayout, RenderableItem, ScreenBounds,
 } from './types';
 
 /** Canvas pixels per world pixel in the cached floors. */
 const FLOOR_CACHE_SCALE = 1.5;
 /** World pixels that floor tiles overlap, so that no seam shows between them. */
 const TILE_OVERLAP = 0.75;
+/** The name of the ground floor among the cached floors, next to the ids of the slabs. */
+const BASE_FLOOR = 'base';
 /** Device pixels along one side of a finished piece of the room. */
 const CHUNK_SIZE = 512;
 /** Pieces painted per frame, so that neither zooming nor walking ever costs a frame. */
 const CHUNKS_PER_FRAME = 2;
 /** The longer side of the small picture of the whole room that shows where a piece is missing. */
 const OVERVIEW_SIZE = 2048;
+/** Canvas pixels around a changed part that are painted again with it, because sprites are placed on whole ones. */
+const CHANGE_MARGIN = 2;
 const SHADOW_COLOR = '#180e0a';
 const CONTACT_SHADOW_ALPHA = 0.16;
+/** World pixels. */
+const SHADOW_OUTLINE = TILE_HEIGHT / 5;
 /** Floor tiles that are kept, at up to 1 MB each. More than that only if a single frame shows more. */
 export const MAX_FLOOR_TILES = 32;
 
@@ -28,6 +34,8 @@ export type MapDrawable = RenderableItem & { kind: 'map_object'; screenBounds: S
 /** A piece of a cached floor. */
 interface FloorTile {
   canvas: SpriteImage;
+  /** In world pixels. */
+  bounds: ScreenBounds;
   /** The last frame that showed it on screen. */
   shownAt: number;
 }
@@ -48,7 +56,7 @@ export interface DeviceView extends DeviceOrigin {
 /** The room without anybody in it, cut into squares of device pixels at one zoom level. */
 interface ChunkSet {
   scale: number;
-  chunks: Map<string, SpriteImage>;
+  chunks: Map<string, Sheet>;
 }
 
 interface Cell {
@@ -85,12 +93,65 @@ function quad(ctx: PixelContext, x: number, y: number, width: number, depth: num
   polygon(ctx, [[x, y], [x + width, y], [x + width, y + depth], [x, y + depth]], z);
 }
 
+/** Half the width of a round shadow, in world pixels. */
+const roundShadowRadius = ({ xMin, xMax, yMin, yMax }: AABB3D) =>
+  (xMax - xMin + yMax - yMin) * TILE_WIDTH / 4 * Math.SQRT1_2;
+
+function shadowBounds({ aabb }: MapObjectPlacement): ScreenBounds {
+  const { left, right, top, bottom } = projectAABBToScreenBounds({ ...aabb, zMax: aabb.zMin }, logical);
+  const radius = roundShadowRadius(aabb);
+  const x = (left + right) / 2;
+  const y = (top + bottom) / 2;
+  return {
+    left: Math.min(left, x - radius) - SHADOW_OUTLINE, right: Math.max(right, x + radius) + SHADOW_OUTLINE,
+    top: Math.min(top, y - radius / 2) - SHADOW_OUTLINE, bottom: Math.max(bottom, y + radius / 2) + SHADOW_OUTLINE,
+  };
+}
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/** The parts of the screen where two items have changed places in the drawing order. */
+function swappedAreas(before: readonly MapDrawable[], after: readonly MapDrawable[]): ScreenBounds[] {
+  const rankAfter = new Map(after.map(({ id }, rank) => [id, rank]));
+  const stayed = before.filter(({ id }) => rankAfter.has(id));
+  const areas: ScreenBounds[] = [];
+  stayed.forEach(({ id, screenBounds: a }, i) => {
+    const rank = rankAfter.get(id)!;
+    for (const { id: other, screenBounds: b } of stayed.slice(i + 1)) {
+      if (rankAfter.get(other)! > rank || !overlaps(a, b)) continue;
+      areas.push({
+        left: Math.max(a.left, b.left), right: Math.min(a.right, b.right),
+        top: Math.max(a.top, b.top), bottom: Math.min(a.bottom, b.bottom),
+      });
+    }
+  });
+  return areas;
+}
+
+/** Everything in a layout that is drawn, back to front. */
+function sortLayout({ objects, slabs }: ModularWorldLayout): Record<'decals' | 'items', MapDrawable[]> {
+  const decals: MapDrawable[] = [];
+  const items: MapDrawable[] = [];
+  for (const placement of objects) {
+    const { id, parentId, aabb, screenBounds } = placement;
+    const item: MapDrawable = { kind: 'map_object', id, parentId, aabb, screenBounds, placement };
+    (placement.layer === 'floor_decal' ? decals : items).push(item);
+  }
+  for (const slab of slabs) {
+    const { id, aabb, screenBounds } = slab;
+    items.push({ kind: 'map_object', id, aabb, screenBounds, slab });
+  }
+  const ranked = (list: MapDrawable[]) => sortRenderables(list).map((item, rank) => ({ ...item, rank }));
+  return { decals: ranked(decals), items: ranked(items) };
+}
+
 /**
  * Paints the static room of a ModularWorldLayout.
  *
- * Only actors move, so the room itself is sorted once and painted once per zoom
- * level, into chunks. A frame copies the chunks and then repaints just the few
- * sprites around each actor, with the actor sorted in between.
+ * Only actors move, so the room itself is sorted once per layout and painted once per
+ * zoom level, into chunks. A frame copies the chunks and then repaints just the few
+ * sprites around each actor, with the actor sorted in between. Another layout repaints
+ * the parts of the chunks that it changes.
  */
 export class ModularHubArt {
   private readonly sprites = new Map<MapObjectPlacement, CutSprite>();
@@ -100,33 +161,64 @@ export class ModularHubArt {
   private screen?: PixelContext;
   private frame = 0;
   /** The same objects on every frame, back to front. */
-  readonly decals: MapDrawable[];
-  readonly items: MapDrawable[];
+  decals: readonly MapDrawable[];
+  items: readonly MapDrawable[];
   private shown?: ChunkSet;
   /** The chunks of a new zoom level, until there are enough of them to fill the view. */
   private pending?: ChunkSet;
   /** Undefined until it is painted, null where offscreen canvases are not available. */
-  private overview?: { canvas: SpriteImage; scale: number } | null;
+  private overview?: { canvas: Sheet; scale: number } | null;
+  /** Images that an updated layout needs and that have not arrived. */
+  private missing: string[] = [];
 
   constructor(
-    readonly layout: ModularWorldLayout,
+    public layout: ModularWorldLayout,
     private readonly image: (url: string) => SpriteImage | undefined,
     private readonly canvasFactory: typeof createCanvas = createCanvas,
   ) {
-    const decals: MapDrawable[] = [];
-    const items: MapDrawable[] = [];
-    for (const placement of layout.objects) {
-      const { id, parentId, aabb, screenBounds } = placement;
-      const item: MapDrawable = { kind: 'map_object', id, parentId, aabb, screenBounds, placement };
-      (placement.layer === 'floor_decal' ? decals : items).push(item);
+    ({ decals: this.decals, items: this.items } = sortLayout(layout));
+  }
+
+  /**
+   * Shows another layout from the next frame on. The finished pieces of the room stay, and
+   * only what has changed is painted again, so there is never a frame without the room.
+   */
+  updateLayout(layout: ModularWorldLayout) {
+    const before = { layout: this.layout, decals: this.decals, items: this.items };
+    this.layout = layout;
+    ({ decals: this.decals, items: this.items } = sortLayout(layout));
+    // Halved and cut images depend on nothing but the image and are still good.
+    this.sprites.clear();
+    this.missing = layout.requiredUrls.filter(url => !this.image(url));
+
+    const ground = ({ levels, slabs, backdropColor }: ModularWorldLayout) => [levels, slabs, backdropColor];
+    if (!same(ground(before.layout), ground(layout))) {
+      this.forgetRoom();
+      return;
     }
-    for (const slab of layout.slabs) {
-      const { id, aabb, screenBounds } = slab;
-      items.push({ kind: 'map_object', id, aabb, screenBounds, slab });
+    const old = new Map(before.layout.objects.map(object => [object.id, object]));
+    const changed: MapObjectPlacement[] = [];
+    for (const object of layout.objects) {
+      const previous = old.get(object.id);
+      old.delete(object.id);
+      if (same(previous, object)) continue;
+      changed.push(object);
+      if (previous) changed.push(previous);
     }
-    const ranked = (list: MapDrawable[]) => sortRenderables(list).map((item, rank) => ({ ...item, rank }));
-    this.decals = ranked(decals);
-    this.items = ranked(items);
+    changed.push(...old.values());
+    const shadows = changed.filter(({ shadow }) => shadow !== 'none').map(shadowBounds);
+
+    const moved = !same(before.layout.bounds, layout.bounds);
+    for (const [key, tile] of this.floorTiles) {
+      // The ground floor is cut into tiles from the corner of the room.
+      const shifted = moved && key.startsWith(`${BASE_FLOOR}|`);
+      if (shifted || shadows.some(area => overlaps(area, tile.bounds))) this.floorTiles.delete(key);
+    }
+    if (moved) this.overview = undefined;
+    this.repaint([
+      ...changed.map(({ screenBounds }) => screenBounds), ...shadows,
+      ...swappedAreas(before.decals, this.decals), ...swappedAreas(before.items, this.items),
+    ]);
   }
 
   /** Paints the picture of the whole room. Call it once every image is there. */
@@ -142,6 +234,7 @@ export class ModularHubArt {
   drawStill(ctx: PixelContext, view: DeviceView, settled: boolean): boolean {
     this.screen = ctx;
     this.frame++;
+    this.showArrivals();
     this.prepare();
     if (!this.overview) return false;
     this.updateChunks(view, settled);
@@ -164,6 +257,31 @@ export class ModularHubArt {
       if (chunk) ctx.drawImage(chunk, view.originX + column * size, view.originY + row * size, size, size);
     }
     return true;
+  }
+
+  /** Adds the sprites that an updated layout had to leave out. */
+  private showArrivals() {
+    const arrived = new Set(this.missing.filter(url => this.image(url)));
+    if (arrived.size === 0) return;
+    this.missing = this.missing.filter(url => !arrived.has(url));
+    const { levels, objects } = this.layout;
+    if (levels.some(level => level.tileRegions.some(region => arrived.has(region.spriteUrl)))) this.forgetRoom();
+    else this.repaint(objects.filter(({ spriteUrl }) => arrived.has(spriteUrl)).map(({ screenBounds }) => screenBounds));
+  }
+
+  /** Paints some parts of the room again, in every finished piece that shows them. */
+  private repaint(areas: readonly ScreenBounds[]) {
+    if (areas.length === 0) return;
+    for (const set of [this.shown, this.pending]) {
+      if (!set) continue;
+      for (const [key, chunk] of set.chunks) {
+        const [column, row] = key.split(',').map(Number);
+        this.paintAreas(chunk, column! * CHUNK_SIZE, row! * CHUNK_SIZE, set.scale, areas);
+      }
+    }
+    if (!this.overview) return;
+    const { canvas, scale } = this.overview;
+    this.paintAreas(canvas, this.layout.bounds.left * scale, this.layout.bounds.top * scale, scale, areas);
   }
 
   private updateChunks(view: DeviceView, settled: boolean) {
@@ -221,28 +339,56 @@ export class ModularHubArt {
   }
 
   /** Everything that never moves inside a rectangle of device pixels. */
-  private paintStill(left: number, top: number, width: number, height: number, scale: number): SpriteImage | null {
+  private paintStill(left: number, top: number, width: number, height: number, scale: number): Sheet | null {
     const canvas = this.canvasFactory(width, height);
     const ctx = getPixelContext(canvas);
     if (!canvas || !ctx || typeof ctx.clip !== 'function') return null;
-    ctx.fillStyle = this.layout.backdropColor;
-    ctx.fillRect(0, 0, width, height);
-    ctx.imageSmoothingEnabled = false;
-    const origin = { scale, originX: -Math.round(left), originY: -Math.round(top) };
-    ctx.setTransform(scale, 0, 0, scale, origin.originX, origin.originY);
-    const area = {
-      left: left / scale, right: (left + width) / scale, top: top / scale, bottom: (top + height) / scale,
-    };
-    this.drawBase(ctx, origin, [area]);
-    for (const item of [...this.decals, ...this.items]) {
-      if (overlaps(item.screenBounds, area)) this.draw(ctx, item, origin, [area]);
-    }
+    this.paintPart(ctx, left, top, scale, [{ left: 0, right: width, top: 0, bottom: height }]);
     return canvas;
+  }
+
+  /** Paints the areas, in world pixels, again on a canvas that `paintStill` has made. */
+  private paintAreas(canvas: Sheet, left: number, top: number, scale: number, areas: readonly ScreenBounds[]) {
+    const [originX, originY] = [-Math.round(left), -Math.round(top)];
+    const parts = areas.map(area => ({
+      left: Math.max(0, Math.floor(area.left * scale) + originX - CHANGE_MARGIN),
+      right: Math.min(canvas.width, Math.ceil(area.right * scale) + originX + CHANGE_MARGIN),
+      top: Math.max(0, Math.floor(area.top * scale) + originY - CHANGE_MARGIN),
+      bottom: Math.min(canvas.height, Math.ceil(area.bottom * scale) + originY + CHANGE_MARGIN),
+    })).filter(part => part.left < part.right && part.top < part.bottom);
+    const ctx = getPixelContext(canvas);
+    if (parts.length === 0 || !ctx) return;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.beginPath();
+    for (const part of parts) ctx.rect(part.left, part.top, part.right - part.left, part.bottom - part.top);
+    ctx.clip();
+    this.paintPart(ctx, left, top, scale, parts);
+    ctx.restore();
+  }
+
+  /** Paints at least `parts` of a canvas whose corner is `left` and `top`, all of it in device pixels. */
+  private paintPart(ctx: PixelContext, left: number, top: number, scale: number, parts: readonly ScreenBounds[]) {
+    const origin = { scale, originX: -Math.round(left), originY: -Math.round(top) };
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = this.layout.backdropColor;
+    for (const part of parts) ctx.fillRect(part.left, part.top, part.right - part.left, part.bottom - part.top);
+    ctx.imageSmoothingEnabled = false;
+    ctx.setTransform(scale, 0, 0, scale, origin.originX, origin.originY);
+    // Whatever is rounded to whole device pixels can reach one pixel further than its bounds.
+    const areas = parts.map(part => ({
+      left: (part.left - 1 - origin.originX) / scale, right: (part.right + 1 - origin.originX) / scale,
+      top: (part.top - 1 - origin.originY) / scale, bottom: (part.bottom + 1 - origin.originY) / scale,
+    }));
+    this.drawBase(ctx, origin, areas);
+    for (const item of [...this.decals, ...this.items]) {
+      if (areas.some(area => overlaps(item.screenBounds, area))) this.draw(ctx, item, origin, areas);
+    }
   }
 
   /** The terrace, the ground floor and the lounge, with every shadow on them, at least inside `areas`. */
   drawBase(ctx: PixelContext, origin: DeviceOrigin, areas?: readonly ScreenBounds[]) {
-    this.drawFloor(ctx, 'base', this.layout.bounds, target => this.paintBase(target), origin, areas);
+    this.drawFloor(ctx, BASE_FLOOR, this.layout.bounds, target => this.paintBase(target), origin, areas);
   }
 
   /**
@@ -279,8 +425,14 @@ export class ModularHubArt {
   clear() {
     this.sprites.clear();
     this.mips.clear();
-    this.floorTiles.clear();
+    this.forgetRoom();
+    this.missing = [];
     this.screen = undefined;
+  }
+
+  /** Drops everything that was painted. The next frame paints the picture of the whole room before it shows anything. */
+  private forgetRoom() {
+    this.floorTiles.clear();
     this.shown = this.pending = this.overview = undefined;
   }
 
@@ -362,7 +514,7 @@ export class ModularHubArt {
           top: top + y / FLOOR_CACHE_SCALE, bottom: top + (y + h) / FLOOR_CACHE_SCALE,
         };
         if (areas && !areas.some(area => overlaps(area, part))) continue;
-        const tile = this.floorTile(`${key}|${x},${y}`, w, h, (target) => {
+        const tile = this.floorTile(`${key}|${x},${y}`, w, h, part, (target) => {
           target.setTransform(
             FLOOR_CACHE_SCALE, 0, 0, FLOOR_CACHE_SCALE, -left * FLOOR_CACHE_SCALE - x, -top * FLOOR_CACHE_SCALE - y);
           paint(target);
@@ -385,7 +537,7 @@ export class ModularHubArt {
 
   /** Null where offscreen canvases are not available. */
   private floorTile(
-    key: string, width: number, height: number, paint: (ctx: PixelContext) => void,
+    key: string, width: number, height: number, bounds: ScreenBounds, paint: (ctx: PixelContext) => void,
   ): FloorTile | null {
     let tile = this.floorTiles.get(key);
     if (tile) this.floorTiles.delete(key);
@@ -395,7 +547,7 @@ export class ModularHubArt {
       if (!canvas || !ctx || typeof ctx.clip !== 'function') return null;
       paint(ctx);
       this.dropFloorTiles();
-      tile = { canvas, shownAt: -Infinity };
+      tile = { canvas, bounds, shownAt: -Infinity };
     }
     this.floorTiles.set(key, tile);
     return tile;
@@ -489,7 +641,7 @@ export class ModularHubArt {
     ctx.save();
     ctx.globalAlpha = CONTACT_SHADOW_ALPHA;
     ctx.fillStyle = ctx.strokeStyle = SHADOW_COLOR;
-    ctx.lineWidth = TILE_HEIGHT / 5;
+    ctx.lineWidth = SHADOW_OUTLINE;
     ctx.lineJoin = 'round';
     for (const { shadow, levelId, aabb } of this.layout.objects) {
       if (shadow === 'none' || levelId !== level.id) continue;
@@ -498,7 +650,7 @@ export class ModularHubArt {
       if (shadow === 'box') quad(ctx, aabb.xMin, aabb.yMin, width, depth, aabb.zMin);
       else {
         const p = worldToScreen({ x: aabb.xMin + width / 2, y: aabb.yMin + depth / 2, z: aabb.zMin }, logical);
-        const radius = (width + depth) * TILE_WIDTH / 4 * Math.SQRT1_2;
+        const radius = roundShadowRadius(aabb);
         ctx.beginPath();
         ctx.ellipse(p.x, p.y, radius, radius / 2, 0, 0, Math.PI * 2);
       }

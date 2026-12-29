@@ -2,7 +2,10 @@ import { sortRenderables } from '@/engine/depthSort';
 import {
   projectAABBToScreenBounds, screenToWorld, type CameraState, type ScreenPoint,
 } from '@/engine/isoMath';
-import { isWalkable, type WalkGrid } from '@/engine/pathfinding';
+import { tilesIn } from '@/engine/layout/occupancy';
+import { cutsOff, withBlocked, wouldCutOff } from '@/engine/layout/reachability';
+import { checkFloor, type SpotProblem } from '@/engine/layout/validate';
+import type { WalkGrid } from '@/engine/pathfinding';
 import type { AABB3D, ScreenBounds } from '@/engine/types';
 import type { WorldPlacement } from '@/lib/supabase/client';
 import { findCatalogItem, type CatalogItem, type Rotation } from './catalog';
@@ -12,24 +15,30 @@ import { WORLD_PIXELS } from './furnitureArt';
 export type Placed = Pick<
   WorldPlacement,
   'id' | 'catalog_item_id' | 'tile_x' | 'tile_y' | 'elevation' | 'rotation'
->;
+> & {
+  /** Null or missing for what has not been touched since layouts became shared. */
+  level_id?: string | null;
+};
 
 export type PlacementCheck =
   /** `ground` is the floor below, and `host` the table that a small thing stands on. */
   | { ok: true; elevation: number; ground: number; host: Placed | null }
-  | { ok: false; reason: 'blocked' | 'uneven' | 'occupied' };
+  | { ok: false; reason: 'blocked' | 'uneven' | 'occupied' | 'landing' | 'cutoff' };
 
 export const PLACEMENT_REASONS: Record<Extract<PlacementCheck, { ok: false }>['reason'], string> = {
   blocked: 'That spot isn’t open floor.',
   uneven: 'The floor isn’t level there.',
   occupied: 'Something is already there.',
+  landing: 'The way to the stairs has to stay clear.',
+  cutoff: 'Nobody could get past it there.',
+};
+
+const FLOOR_REASONS: Partial<Record<SpotProblem, 'uneven' | 'landing'>> = {
+  uneven: 'uneven', stairs: 'uneven', landing: 'landing',
 };
 
 /** The column keeps two decimals. Rounding here keeps local and stored rows the same. */
 const roundElevation = (elevation: number) => Math.round(elevation * 100) / 100;
-
-/** Floor boards and rugs differ by a hair. A step does not. */
-const LEVEL_TOLERANCE = 0.15;
 
 export function rotatedSize(item: CatalogItem, rotation: Rotation) {
   const { width, depth } = item.footprint;
@@ -43,11 +52,7 @@ export function originForTile(item: CatalogItem, rotation: Rotation, tile: Scree
 }
 
 function tilesOf(item: CatalogItem, rotation: Rotation, x: number, y: number): ScreenPoint[] {
-  const { width, depth } = rotatedSize(item, rotation);
-  return Array.from({ length: width * depth }, (_, i) => ({
-    x: x + (i % width),
-    y: y + Math.floor(i / width),
-  }));
+  return tilesIn({ x, y, ...rotatedSize(item, rotation) });
 }
 
 function covers(placed: Placed, item: CatalogItem, tile: ScreenPoint): boolean {
@@ -67,7 +72,8 @@ function occupants(placements: readonly Placed[], tile: ScreenPoint, ignoreId?: 
 /**
  * Whether an item fits with its back corner on (x, y), and at which height it
  * would stand. Every tile below it has to be open, level floor. Rugs go under
- * furniture, and small things go on top of tables.
+ * furniture, and small things go on top of tables. What people have to walk around
+ * may neither stand in front of the stairs nor cut off a part of the room.
  */
 export function checkPlacement(
   grid: WalkGrid,
@@ -79,13 +85,13 @@ export function checkPlacement(
   ignoreId?: string,
 ): PlacementCheck {
   const tiles = tilesOf(item, rotation, x, y);
-  if (!tiles.every((tile) => isWalkable(grid, tile.x, tile.y))) return { ok: false, reason: 'blocked' };
-  const floor = tiles.map((tile) => grid.tiles[tile.y]![tile.x]!);
-  const heights = floor.map((tile) => tile.elevation);
-  const ground = Math.max(...heights);
-  if (floor.some((tile) => tile.stairSlope) || ground - Math.min(...heights) > LEVEL_TOLERANCE) {
-    return { ok: false, reason: 'uneven' };
-  }
+  const refusal = (solid: boolean): PlacementCheck | null => {
+    const wrong = checkFloor(grid, tiles, { solid });
+    return wrong && { ok: false, reason: FLOOR_REASONS[wrong.problem] ?? 'blocked' };
+  };
+  const wrong = refusal(false);
+  if (wrong) return wrong;
+  const ground = Math.max(...tiles.map((tile) => grid.tiles[tile.y]![tile.x]!.elevation));
 
   let elevation = ground;
   let host: Placed | null = null;
@@ -98,9 +104,13 @@ export function checkPlacement(
     elevation = table.placed.elevation + table.item.surface!;
     host = table.placed;
   }
-  // The column keeps two decimals. Rounding here keeps local and stored rows the same.
+  if (item.layer === 'world' && !host) {
+    const blocksStairs = refusal(true);
+    if (blocksStairs) return blocksStairs;
+    const before = avatarGrid(grid, placements.filter(({ id }) => id !== ignoreId));
+    if (wouldCutOff(before, tiles)) return { ok: false, reason: 'cutoff' };
+  }
   return { ok: true, elevation: roundElevation(elevation), ground, host };
-
 }
 
 /**
@@ -172,20 +182,48 @@ export function pickPlacementTile(
   return floorTile;
 }
 
-/** The walk grid with the furniture in it. Pets go around what players may pass through. */
+const solidTiles = ({ catalog_item_id, rotation, tile_x, tile_y }: Placed): ScreenPoint[] => {
+  const item = findCatalogItem(catalog_item_id);
+  return item?.layer === 'world' ? tilesOf(item, rotation, tile_x, tile_y) : [];
+};
+
+/** The walk grid with all of the furniture in it. Pets have always walked around every piece. */
 export function withFurniture(grid: WalkGrid, placements: readonly Placed[]): WalkGrid {
-  const solid = placements.filter(({ catalog_item_id }) => findCatalogItem(catalog_item_id)?.layer === 'world');
-  if (solid.length === 0) return grid;
-  const tiles = grid.tiles.slice();
-  for (const { catalog_item_id, rotation, tile_x, tile_y } of solid) {
-    for (const { x, y } of tilesOf(findCatalogItem(catalog_item_id)!, rotation, tile_x, tile_y)) {
-      const row = tiles[y];
-      if (!row?.[x]) continue;
-      if (row === grid.tiles[y]) tiles[y] = row.slice();
-      tiles[y]![x] = { ...row[x], walkable: false };
-    }
+  return withBlocked(grid, placements.flatMap(solidTiles));
+}
+
+/**
+ * The walk grid for people.
+ *
+ * Decision (LIT-159): furniture is solid for people once somebody has placed or moved it
+ * in a shared layout. That is when `checkPlacement` made sure that it leaves a way around,
+ * and when the row got its `level_id`. Before, people could walk through all furniture, so
+ * rooms were arranged without any regard for that. Making those rows solid could lock
+ * somebody in, so they keep their place and stay passable until they are next moved.
+ *
+ * A piece can also have been valid when it was put down and be in the way now, because the
+ * room around it has changed. It is let through as well: being able to walk through a chair
+ * is odd, but being stuck behind it is worse. Going by id gives both players the same result.
+ */
+export function avatarGrid(grid: WalkGrid, placements: readonly Placed[]): WalkGrid {
+  const solid = placements.filter(({ level_id }) => level_id != null);
+  // An item in hand is checked on every tile that it passes, among furniture that stays the same.
+  if (lastAvatarGrid?.grid !== grid || lastAvatarGrid.solid.length !== solid.length ||
+      lastAvatarGrid.solid.some((placed, i) => placed !== solid[i])) {
+    lastAvatarGrid = { grid, solid, result: solidGrid(grid, solid) };
   }
-  return { ...grid, tiles };
+  return lastAvatarGrid.result;
+}
+
+let lastAvatarGrid: { grid: WalkGrid; solid: readonly Placed[]; result: WalkGrid } | undefined;
+
+function solidGrid(grid: WalkGrid, solid: readonly Placed[]): WalkGrid {
+  const all = withFurniture(grid, solid);
+  if (all === grid || !cutsOff(grid, all)) return all;
+  return [...solid].sort((a, b) => (a.id < b.id ? -1 : 1)).reduce((open, placed) => {
+    const tiles = solidTiles(placed);
+    return wouldCutOff(open, tiles) ? open : withBlocked(open, tiles);
+  }, grid);
 }
 
 /** z-index steps between two pieces of furniture. Pets fit in between. */

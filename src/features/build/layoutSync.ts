@@ -23,6 +23,8 @@ export interface LayoutSyncEvents {
   /** These edits have been taken back. */
   onDrop: (mutationIds: ReadonlySet<string>) => void;
   onProblem: (message: string) => void;
+  /** There is no layout yet, and asking for it has failed. Nobody can tell what the room looks like. */
+  onUnavailable: (message: string) => void;
 }
 
 const EMPTY: FurnitureLayout = { revision: 0, furniture: [], objects: [], deletedObjectIds: [] };
@@ -165,8 +167,14 @@ export class LayoutSync {
       this.show();
     } catch (error) {
       if (this.stopped) return;
-      if (isNotConfigured(error)) this.goLocal();
-      else if (!quiet) this.events.onProblem(syncMessage(error, 'Your furniture couldn’t be loaded.'));
+      if (isNotConfigured(error)) {
+        this.goLocal();
+        return;
+      }
+      if (!this.ready) {
+        this.events.onUnavailable(syncMessage(error, 'We couldn’t load your room.'));
+      }
+      if (!quiet) this.events.onProblem(syncMessage(error, 'Your furniture couldn’t be loaded.'));
     }
   }
 

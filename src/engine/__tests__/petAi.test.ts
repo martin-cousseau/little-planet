@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ATRIUM_SPAWNS, createAtriumWorld } from '../atriumWorld';
+import { nearestReachable } from '../layout/reachability';
 import { findPath, getElevationAt, isWalkable, type WalkGrid } from '../pathfinding';
 import {
   applyPetCall,
@@ -8,7 +9,6 @@ import {
   DYING_SETTLE_SECONDS,
   freezePetForDeath,
   LOVED_SECONDS,
-  nearestWalkable,
   random,
   stepPetAi,
   type PetAiState,
@@ -291,7 +291,7 @@ describe('species-specific deterministic pet AI', () => {
     const afterGlow = simulate(patted, LOVED_SECONDS + 0.5, () => {});
     expect(afterGlow.mood).not.toBe('loved');
 
-    // Placing furniture on a grounded pet immediately relocates it to nearestWalkable
+    // A grounded pet under new furniture walks out to the closest free tile
     const blockedGrid: WalkGrid = {
       ...grid,
       tiles: grid.tiles.map((row, y) =>
@@ -299,9 +299,14 @@ describe('species-specific deterministic pet AI', () => {
       ),
     };
     const trappedCat = createPetAiState({ id: 'sofa-cat', species: 'cat', x: 21.5, y: 21.5, mood: 'happy', energy: 80 }, grid, petAnchors);
-    const freed = stepPetAi(trappedCat, 0.05, { grid: blockedGrid, players: [], anchors: petAnchors });
+    const free = nearestReachable(blockedGrid, trappedCat.position)!;
+    const leaving = stepPetAi(trappedCat, 0.05, { grid: blockedGrid, players: [], anchors: petAnchors });
+    expect(leaving).toMatchObject({ action: 'walk', routineState: 'walk' });
+    const freed = simulate(trappedCat, 0.6, (now, before) => {
+      expect(Math.hypot(now.position.x - before.position.x, now.position.y - before.position.y)).toBeLessThan(0.3);
+    }, { grid: blockedGrid });
     expect(isWalkable(blockedGrid, Math.floor(freed.position.x), Math.floor(freed.position.y))).toBe(true);
-    expect(nearestWalkable(blockedGrid, 21.5, 21.5)).not.toBeNull();
+    expect(Math.hypot(freed.position.x - free.x, freed.position.y - free.y)).toBeLessThan(1);
 
     // Perched owl is unaffected by ground furniture placement
     const perch = petAnchors.find((a) => a.id === 'perch_olive_bough_w')!;

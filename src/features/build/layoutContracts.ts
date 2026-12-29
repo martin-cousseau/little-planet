@@ -94,7 +94,7 @@ export const layoutSnapshotSchema = z.object({
 });
 export type LayoutSnapshot = z.infer<typeof layoutSnapshotSchema>;
 
-export const REFUSAL_REASONS = ['blocked', 'uneven', 'occupied', 'carrying', 'unknown'] as const;
+export const REFUSAL_REASONS = ['blocked', 'uneven', 'occupied', 'landing', 'cutoff', 'carrying', 'unknown'] as const;
 export type RefusalReason = (typeof REFUSAL_REASONS)[number];
 
 /** Comes with a 409, 410 or 422, next to the code. */

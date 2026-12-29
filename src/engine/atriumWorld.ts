@@ -1,7 +1,8 @@
 import type { WorldPoint } from './isoMath';
 import type { WalkGrid } from './pathfinding';
 import type { PetAnchorPoint } from './petAi';
-import { loadSunlitHub, type HubStation } from './sunlitHubLevel';
+import type { LayoutEdits } from './layout/resolve';
+import { resolveSunlitHub, type HubStation } from './sunlitHubLevel';
 import type { WorldSceneState } from './types';
 
 /** The Sunlit Conservatory & Coffee Loft, the room that everybody starts in. */
@@ -27,8 +28,9 @@ export interface AtriumWorld {
   petAnchors: readonly PetAnchorPoint[];
 }
 
-export function createAtriumWorld(): AtriumWorld {
-  const { grid, floorHeightmap, stairs, stations, petAnchors, layout } = loadSunlitHub();
+/** The room as one space has arranged it, or the default one. Everything that depends on the room comes from here. */
+export function createAtriumWorld(edits?: LayoutEdits): AtriumWorld {
+  const { grid, floorHeightmap, stairs, stations, petAnchors, layout } = resolveSunlitHub(edits);
   return {
     grid, stations, petAnchors,
     scene: {

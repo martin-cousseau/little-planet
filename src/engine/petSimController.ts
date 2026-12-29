@@ -9,6 +9,7 @@ import {
   applyPetCall,
   applyPetPat,
   createPetAiState,
+  followPerch,
   freezePetForDeath,
   stepPetAi,
   toPetEntity,
@@ -42,10 +43,15 @@ export interface PetSoundEvent {
   nowMs: number;
 }
 
-export interface PetSimulationOptions {
+/** What pets know of the room. */
+export interface PetRoom {
+  /** Without furniture. */
   baseGrid: WalkGrid;
   /** Favorite spots and perches. */
   anchors: readonly PetAnchorPoint[];
+}
+
+export interface PetSimulationOptions extends PetRoom {
   onRemovePet: (petId: string) => void;
   /** Called once when a death sequence finishes; falls back to `onRemovePet` if omitted. */
   onCompleteDeath?: (petId: string) => void;
@@ -87,7 +93,7 @@ function stageLocalElapsedMs(stage: PetDeathStage, totalElapsedMs: number): numb
  * the local player & `OfflinePartnerAi`, outputting `PetEntity[]` for `IsoRenderer`.
  */
 export class PetSimulationController {
-  private readonly baseGrid: WalkGrid;
+  private room: PetRoom;
   private lastPlacementsRef: readonly Placed[] | null = null;
   private effectiveGrid: WalkGrid;
   private readonly runtimes = new Map<string, PetRuntime>();
@@ -99,7 +105,7 @@ export class PetSimulationController {
   private handledReaperId: number | undefined;
 
   constructor(private readonly options: PetSimulationOptions) {
-    this.baseGrid = options.baseGrid;
+    this.room = { baseGrid: options.baseGrid, anchors: options.anchors };
     this.effectiveGrid = options.baseGrid;
     this.handledCallId = options.initialCallId;
     this.handledReaperId = options.initialReaperId;
@@ -113,6 +119,13 @@ export class PetSimulationController {
         options.onRemovePet(petId);
       }
     });
+  }
+
+  /** The room has been rearranged. Every pet stays who it is, and walks or flies out of the way. */
+  setRoom({ baseGrid, anchors }: PetRoom): void {
+    this.room = { baseGrid, anchors };
+    // The next step works out the grid again.
+    this.lastPlacementsRef = null;
   }
 
   getPetPosition(petId: string): WorldPoint | null {
@@ -154,10 +167,14 @@ export class PetSimulationController {
       return [];
     }
 
-    // Recompute furniture-aware walk grid ONLY when the Zustand placements reference changes.
+    const { baseGrid, anchors } = this.room;
+    // Recompute furniture-aware walk grid ONLY when the room or the Zustand placements reference changes.
     if (placements !== this.lastPlacementsRef) {
       this.lastPlacementsRef = placements;
-      this.effectiveGrid = placements.length === 0 ? this.baseGrid : withFurniture(this.baseGrid, placements);
+      this.effectiveGrid = placements.length === 0 ? baseGrid : withFurniture(baseGrid, placements);
+      for (const runtime of this.runtimes.values()) {
+        runtime.state = followPerch(runtime.state, this.effectiveGrid, anchors);
+      }
     }
 
     let deathChanged = false;
@@ -209,7 +226,7 @@ export class PetSimulationController {
             energy: pet.energy,
           },
           this.effectiveGrid,
-          this.options.anchors,
+          anchors,
         );
         this.runtimes.set(pet.id, {
           state,
@@ -230,7 +247,7 @@ export class PetSimulationController {
           x: record.tileX,
           y: record.tileY,
           grid: this.effectiveGrid,
-          anchors: this.options.anchors,
+          anchors,
         });
         this.syncedDeathIds.add(petId);
         this.syncedDeathCoords.set(petId, { x: record.tileX, y: record.tileY });
@@ -254,7 +271,7 @@ export class PetSimulationController {
             x: record.tileX,
             y: record.tileY,
             grid: this.effectiveGrid,
-            anchors: this.options.anchors,
+            anchors,
           });
           this.syncedDeathCoords.set(petId, { x: record.tileX, y: record.tileY });
         }
@@ -303,7 +320,7 @@ export class PetSimulationController {
           runtime.state = freezePetForDeath(runtime.state);
         }
         // Horizontal coordinates stay frozen; airborne owls/bunnies settle to groundZ over 0.15s.
-        runtime.state = stepPetAi(runtime.state, dt, { grid: this.effectiveGrid, players, anchors: this.options.anchors });
+        runtime.state = stepPetAi(runtime.state, dt, { grid: this.effectiveGrid, players, anchors });
       } else {
         // React to pats initiated from canvas tap, PetsDrawer button, or partner sync.
         if (pet.last_petted_at && pet.last_petted_at !== runtime.lastPettedAt) {
@@ -336,7 +353,7 @@ export class PetSimulationController {
         }
 
         // Advance species-specific deterministic state machine.
-        runtime.state = stepPetAi(runtime.state, dt, { grid: this.effectiveGrid, players, anchors: this.options.anchors });
+        runtime.state = stepPetAi(runtime.state, dt, { grid: this.effectiveGrid, players, anchors });
 
         // Throttled vitals sync back to store (only updates PetsDrawer when open).
         const moodChanged = runtime.state.mood !== pet.mood;

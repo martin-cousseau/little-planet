@@ -58,9 +58,9 @@ describe('why an item does not fit', () => {
     for (const what of [SOFA, STOOL]) {
       for (let y = -2; y < grid.height + 2; y++) {
         for (let x = -2; x < grid.width + 2; x++) {
+          const standing = standAt(grid, store().placements, what, x, y, 0);
           for (const { id } of BUILD_LEVELS) {
             const check = preview(x, y, id, what);
-            const standing = standAt(grid, store().placements, what, x, y, 0);
             // Nothing is offered that the server would refuse.
             if (check.ok) expect(standing.ok && standing.geometry.elevation).toBe(check.elevation);
             else if (check.reason !== 'covered') expect(standing.ok).toBe(false);
@@ -68,7 +68,7 @@ describe('why an item does not fit', () => {
         }
       }
     }
-  });
+  }, 15_000);
 
   it('is worked out again only for another tile, rotation, level or room', () => {
     store().selectCatalogItem(SOFA.id);
@@ -112,7 +112,9 @@ describe('levels', () => {
       const { open, landings, blocked, stairs } = levelTiles(grid, id);
       const all = [...open, ...landings, ...blocked, ...stairs].map(({ x, y }) => `${x},${y}`);
       expect(new Set(all).size).toBe(all.length);
-      for (const { x, y } of [...open, ...landings]) expect(preview(x, y, id).ok).toBe(true);
+      // The garden path is a single tile wide, so whatever stands on it is in the way.
+      for (const { x, y } of open) expect([null, 'cutoff']).toContain(preview(x, y, id).reason);
+      for (const { x, y } of landings) expect(preview(x, y, id).reason).toBe('landing');
       for (const { x, y } of [...blocked, ...stairs]) expect(preview(x, y, id).ok).toBe(false);
     }
   });

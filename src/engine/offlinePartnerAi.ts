@@ -1,5 +1,6 @@
 import type { WorldPoint } from './isoMath';
-import { findPath, getElevationAt, stepPathFollower, type WalkGrid } from './pathfinding';
+import { stepOut } from './layout/reachability';
+import { findPath, getElevationAt, isPathOpen, stepPathFollower, type WalkGrid } from './pathfinding';
 import type { HubStation, StationId } from './sunlitHubLevel';
 import type { CharacterAction, Direction8 } from './types';
 
@@ -57,7 +58,9 @@ export class OfflinePartnerAi {
   private headingToNap = false;
   private paused = false;
   private lastStationId: StationId | null = null;
-  private readonly stations: readonly HubStation[];
+  private stations: readonly HubStation[];
+  /** The grid of the last step. */
+  private grid?: WalkGrid;
   private readonly rng: () => number;
   private walkableCache: { grid: WalkGrid; tiles: WorldPoint[] } | null = null;
 
@@ -92,6 +95,11 @@ export class OfflinePartnerAi {
     }
   }
 
+  /** The room has been rearranged. */
+  setStations(stations: readonly HubStation[]): void {
+    this.stations = stations;
+  }
+
   /** Turns the offline partner immediately (e.g., face-to-face lock during a kiss). */
   setFacing(facing: Direction8): void {
     this.facing = facing;
@@ -112,6 +120,21 @@ export class OfflinePartnerAi {
     if (this.paused) return this.pose;
     const dt = Math.max(0, dtSeconds);
     if (dt === 0) return this.pose;
+
+    const aside = stepOut(grid, this.position, dt);
+    if (aside) {
+      // Something was put right here. Ends in a pause, like any other walk without a path.
+      this.position = aside.position;
+      this.facing = aside.facing;
+      this.mode = 'wander';
+      this.path = [];
+      this.headingToNap = false;
+      return this.pose;
+    }
+    if (grid !== this.grid) {
+      this.grid = grid;
+      if (!isPathOpen(grid, this.position, this.path)) this.enterPause(0.4, 1.2);
+    }
 
     if (this.mode === 'wander') {
       this.stepWander(dt, grid);

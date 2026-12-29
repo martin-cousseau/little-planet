@@ -3,6 +3,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAtriumWorld } from '@/engine/atriumWorld';
 import { worldToScreen, screenToWorld } from '@/engine/isoMath';
+import type { WalkGrid } from '@/engine/pathfinding';
 import { deriveCamera } from '../../shared/worldView';
 import type { LayoutPlacement } from '../layoutContracts';
 import { FakeDatabase, LIVE_SCOPE, mockLayoutBackend, placed, testId } from './layoutBackend';
@@ -10,7 +11,7 @@ import { useBuildStore } from '../buildStore';
 import { CATALOG, CATALOG_CATEGORIES, findCatalogItem, type Rotation } from '../catalog';
 import { furnitureArt } from '../furnitureArt';
 import {
-  checkPlacement, depthOrder, originForTile, pickPlacementTile, settlePlacements, withFurniture, type Placed,
+  avatarGrid, checkPlacement, depthOrder, originForTile, pickPlacementTile, settlePlacements, withFurniture, type Placed,
 } from '../placement';
 
 vi.mock('server-only', () => ({}));
@@ -238,7 +239,7 @@ describe('settling on a floor that has changed', () => {
   const row = (id: string, catalog_item_id: string, elevation: number, at = OPEN, rotation: Rotation = 0): Placed =>
     ({ id, catalog_item_id, tile_x: at.x, tile_y: at.y, elevation, rotation });
   const heights = (rows: readonly Placed[]) => Object.fromEntries(rows.map(({ id, elevation }) => [id, elevation]));
-  const LOUNGE = { x: 12, y: 30 };
+  const LOUNGE = { x: 11, y: 30 };
   /** Inside the back wall, where nothing can be placed any more. */
   const WALL = { x: 20, y: 0 };
 
@@ -359,5 +360,29 @@ describe('projection', () => {
     expect(floor.tiles[24]![20]!.walkable).toBe(false);
     expect(floor.tiles[27]![21]!.walkable).toBe(true);
     expect(grid.tiles[24]![20]!.walkable).toBe(true);
+  });
+});
+
+describe('walking around furniture', () => {
+  const sofa = (id: string, tile_x: number, tile_y: number, level_id: string | null): Placed =>
+    ({ id, catalog_item_id: SOFA, tile_x, tile_y, elevation: 0, rotation: 0, level_id });
+  const isOpen = (floor: WalkGrid, x: number, y: number) => floor.tiles[y]![x]!.walkable;
+
+  it('is for what was placed in a shared layout. Older rows stay where they are, and passable', () => {
+    const rows = [sofa('old', 20, 24, null), sofa('new', 20, 28, 'ground')];
+    const people = avatarGrid(grid, rows);
+    expect([isOpen(people, 20, 24), isOpen(people, 20, 28)]).toEqual([true, false]);
+    // Pets have always walked around everything.
+    const pets = withFurniture(grid, rows);
+    expect([isOpen(pets, 20, 24), isOpen(pets, 20, 28)]).toEqual([false, false]);
+    expect(avatarGrid(grid, rows)).toBe(people);
+    expect(avatarGrid(grid, [rows[0]!])).toBe(grid);
+  });
+
+  it('never locks anybody in, not even if the room has changed around it', () => {
+    // A single row of floor, and a sofa in the middle of it.
+    const corridor = { ...grid, under: undefined, tiles: grid.tiles.map((tiles, y) =>
+      tiles.map((tile) => (y === 24 ? tile : { ...tile, walkable: false }))) };
+    expect(isOpen(avatarGrid(corridor, [sofa('across', 24, 24, 'ground')]), 24, 24)).toBe(true);
   });
 });
