@@ -691,6 +691,46 @@
     animation: lp-pin-unwrap 240ms var(--lp-ease-spring);
   }
 
+  /* Deleting an object of the map forever (LIT-161) */
+  .lp-delete-dialog {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100dvh;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    border: 0;
+    padding: calc(var(--safe-top) + 16px) calc(var(--safe-right) + 16px) calc(var(--safe-bottom) + 16px)
+      calc(var(--safe-left) + 16px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    background: transparent;
+    color: var(--lp-glass-ink);
+    pointer-events: auto;
+    outline: none;
+  }
+
+  .lp-delete-dialog[open] {
+    display: flex;
+  }
+
+  .lp-delete-dialog::backdrop {
+    background: rgba(18, 13, 11, 0.55);
+  }
+
+  /* An auto margin centers it, and unlike centering keeps the top in reach on a low screen. */
+  .lp-delete-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    width: 100%;
+    max-width: 440px;
+    margin: auto;
+    border-radius: 24px;
+    padding: 20px;
+  }
+
   /* Daily check-in first-visit prompt (LIT-142) */
   .lp-checkin-prompt-dialog {
     position: fixed;

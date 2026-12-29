@@ -51,6 +51,8 @@ export function useBuildKeys(onClose: () => void): void {
       if (event.defaultPrevented || event.isComposing) return;
       // A dialog on top, such as the daily check-in, keeps its keys.
       if (event.target instanceof HTMLElement && event.target.closest('dialog, [aria-modal="true"]')) return;
+      // The focus can be lost for a moment. Nothing may change behind the question either way.
+      if (useBuildStore.getState().deletion) return;
       if (!handleKey(event, onClose)) return;
       event.preventDefault();
       event.stopPropagation();

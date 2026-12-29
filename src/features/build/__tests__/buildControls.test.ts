@@ -252,7 +252,7 @@ describe('an object of the original map', () => {
     expect(store().selectedKey).toBe(SOFA_KEY);
     expect(targetOf(SOFA_KEY)!.getAttribute('aria-pressed')).toBe('true');
     const names = [...document.querySelectorAll('[data-build-card] [role="toolbar"] button')].map((one) => one.textContent);
-    expect(names).toEqual(['Store', 'Rotate', 'Move']);
+    expect(names).toEqual(['Store', 'Rotate', 'Move', 'More']);
   });
 
   it('is dragged with the mouse, and saved where it is dropped', async () => {
@@ -468,7 +468,7 @@ describe('the toolbar and the palette', () => {
     expect(document.body.textContent).toContain('Nothing by that name.');
   });
 
-  it('has an empty Stored tab, and nowhere a way to delete for good', async () => {
+  it('has an empty Stored tab, and no way to delete furniture for good, which is in the catalog again', async () => {
     await place(SOFA, 20, 24);
     await act(async () => { store().select(furnitureKey(store().placements[0]!.id)); });
     expect(document.body.textContent).not.toMatch(/delete|forever/i);

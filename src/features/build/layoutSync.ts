@@ -1,9 +1,10 @@
 import {
-  applyOps, changedKeys, opKey, revisionOf, withBaseRevision, type LayoutOp, type LayoutState,
+  applyOps, changedKeys, newlyDeleted, opKey, revisionOf, withBaseRevision, type LayoutOp, type LayoutState,
 } from '@/engine/layout/ops';
 import { isNotConfigured, RequestError } from '@/lib/supabase/client';
-import { commitLayoutOps, fetchLayoutSnapshot, layoutRejection } from '@/lib/supabase/worldLayout';
+import { commitLayoutOps, deleteLayoutObject, fetchLayoutSnapshot, layoutRejection } from '@/lib/supabase/worldLayout';
 import { createSyncQueue, newId, syncMessage } from '../shared/sync';
+import type { Deletion } from './arrange';
 import { REFUSALS } from './layoutCommit';
 import type { LayoutPlacement, LayoutSnapshot } from './layoutContracts';
 
@@ -20,12 +21,26 @@ export interface LayoutSyncEvents {
   onChange: (layout: FurnitureLayout) => void;
   /** Somebody else changed these, so an older version of them must not come back. */
   onForeignChange: (keys: ReadonlySet<string>) => void;
+  /** These objects of the map are gone for good, whoever has deleted them. Comes before `onForeignChange`. */
+  onDeleted: (objectIds: readonly string[]) => void;
   /** These edits have been taken back. */
   onDrop: (mutationIds: ReadonlySet<string>) => void;
   onProblem: (message: string) => void;
   /** There is no layout yet, and asking for it has failed. Nobody can tell what the room looks like. */
   onUnavailable: (message: string) => void;
 }
+
+/** What has become of a request to delete something for good. */
+export type DeletionResult =
+  | { status: 'deleted' }
+  /** It is no longer what the player was told, so they have to be asked again. */
+  | { status: 'changed' }
+  /** Nobody was reached, and it is not kept for later. If it was `sent`, it may have got through. */
+  | { status: 'offline'; sent: boolean }
+  | { status: 'failed'; message: string };
+
+/** Whether the browser knows that there is no connection. */
+export const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
 
 const EMPTY: FurnitureLayout = { revision: 0, furniture: [], objects: [], deletedObjectIds: [] };
 /** Waits before asking again, for a connection that is gone only for a moment. */
@@ -48,6 +63,17 @@ function problemMessage(error: unknown): string {
     case 'LAYOUT_LIMIT_REACHED': return 'There’s no room for more furniture here.';
     case 'LAYOUT_CLIENT_OUTDATED': return 'The map has been updated. Reload to keep arranging.';
     default: return syncMessage(error, 'That change wasn’t saved.');
+  }
+}
+
+function deletionProblem(error: unknown): string {
+  switch (error instanceof RequestError ? error.code : undefined) {
+    case 'LAYOUT_OBJECT_LOCKED': return 'This belongs to the building, so it can’t be deleted.';
+    case 'LAYOUT_NOT_MIGRATED': return 'Deleting forever isn’t set up on this server yet. You can store it instead.';
+    case 'LAYOUT_CLIENT_OUTDATED': return 'The map has been updated. Reload before you delete anything.';
+    case 'LAYOUT_BUSY': return 'The room keeps changing right now. Nothing was deleted. Try again in a moment.';
+    default: return error instanceof RequestError && error.status === 401
+      ? syncMessage(error, '') : 'It couldn’t be deleted. Try again in a moment.';
   }
 }
 
@@ -95,6 +121,11 @@ export class LayoutSync {
     return this.confirmed !== null;
   }
 
+  /** Whether there is no server behind this, only the local preview. */
+  get local(): boolean {
+    return this.worldId === null;
+  }
+
   /** Drops whatever is still to come. An edit that is on its way may still arrive at the server. */
   stop(): void {
     this.stopped = true;
@@ -112,9 +143,9 @@ export class LayoutSync {
 
   /** Picks up what others have changed. Edits that were made before are sent first. */
   refresh(): Promise<void> {
-    this.waitingRefresh ??= this.queue.run(() => {
+    this.waitingRefresh ??= this.queue.run(async () => {
       this.waitingRefresh = null;
-      return this.load();
+      await this.load();
     });
     return this.waitingRefresh;
   }
@@ -123,6 +154,44 @@ export class LayoutSync {
   catchUp(revision: number): Promise<void> {
     return this.queue.run(async () => {
       if ((this.confirmed?.revision ?? -1) < revision) await this.load(true);
+    });
+  }
+
+  /** Sends every edit so far, and asks for the layout as it is now. False if there is no answer. */
+  check(): Promise<boolean> {
+    return this.queue.run(() => this.load(true));
+  }
+
+  /**
+   * Deletes an object of the map for good. Unlike an edit, this is not shown before the server
+   * has confirmed it, is tried once, and is forgotten if it does not get through.
+   */
+  deleteForever(objectId: string, told: Deletion): Promise<DeletionResult> {
+    return this.queue.run(async (): Promise<DeletionResult> => {
+      const { worldId } = this;
+      if (this.stopped || worldId === null || isOffline()) return { status: 'offline', sent: false };
+      try {
+        const snapshot = await deleteLayoutObject(worldId, newId(), objectId, told);
+        if (!this.stopped) {
+          this.accept(snapshot);
+          this.show();
+        }
+        return { status: 'deleted' };
+      } catch (error) {
+        if (this.stopped) return { status: 'offline', sent: true };
+        const rejection = layoutRejection(error);
+        if (rejection) {
+          this.accept(rejection.snapshot);
+          this.show();
+          return { status: 'changed' };
+        }
+        // Without an answer it may have been deleted all the same.
+        const reached = await this.load(true);
+        if (this.confirmed?.deletedObjectIds.includes(objectId)) return { status: 'deleted' };
+        const refused = error instanceof RequestError && error.status < 500;
+        return reached || refused
+          ? { status: 'failed', message: deletionProblem(error) } : { status: 'offline', sent: true };
+      }
     });
   }
 
@@ -156,26 +225,29 @@ export class LayoutSync {
     return request();
   }
 
-  private async load(quiet = false): Promise<void> {
+  /** Whether the server has answered. */
+  private async load(quiet = false): Promise<boolean> {
     const { worldId } = this;
-    if (this.stopped || worldId === null) return;
+    if (this.stopped || worldId === null) return false;
     try {
       const snapshot = await this.withRetries(() => fetchLayoutSnapshot(worldId));
-      if (this.stopped) return;
+      if (this.stopped) return false;
       // Nothing has happened since. Whoever compares the list by identity can rest.
-      if (this.confirmed?.revision === snapshot.revision) return;
+      if (this.confirmed?.revision === snapshot.revision) return true;
       this.accept(snapshot);
       this.show();
+      return true;
     } catch (error) {
-      if (this.stopped) return;
+      if (this.stopped) return false;
       if (isNotConfigured(error)) {
         this.goLocal();
-        return;
+        return false;
       }
       if (!this.ready) {
         this.events.onUnavailable(syncMessage(error, 'We couldn’t load your room.'));
       }
       if (!quiet) this.events.onProblem(syncMessage(error, 'Your furniture couldn’t be loaded.'));
+      return false;
     }
   }
 
@@ -216,6 +288,8 @@ export class LayoutSync {
         (op.kind === 'furniture.delete' ? revision === null : revision === snapshot.committedRevision);
       if (ours) foreign.delete(key);
     }
+    const deleted = newlyDeleted(before, snapshot);
+    if (deleted.length > 0) this.events.onDeleted(deleted);
     if (foreign.size > 0) this.events.onForeignChange(foreign);
   }
 

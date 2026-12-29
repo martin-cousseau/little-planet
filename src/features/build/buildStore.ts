@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import type { ScreenPoint, WorldPoint } from '@/engine/isoMath';
 import { findAssembly } from '@/engine/layout/definitions';
 import {
-  furnitureKey, invertOps, opKey, rebaseOps, revisionOf, withBaseRevision,
+  furnitureKey, invertOps, objectKey, opKey, rebaseOps, revisionOf, withBaseRevision,
 } from '@/engine/layout/ops';
 import { NO_EDITS, type LayoutEdits } from '@/engine/layout/resolve';
 import { pointOn } from '@/engine/layout/tabletops';
@@ -13,8 +13,8 @@ import { liveScope, type FeatureScope } from '@/lib/supabase/features';
 import { memoizeLast } from '../shared/memoizeLast';
 import { LOCAL_OWNER, newId } from '../shared/sync';
 import {
-  carriedBy, isObjectKey, levelOf, moveFurniture, moveObject, positionOf, removeFurniture, rowOf, store as putAway,
-  type ArrangeOp,
+  carriedBy, deletionOf, isArrangeable, isObjectKey, levelOf, moveFurniture, moveObject, needsDeleted, positionOf,
+  removeFurniture, rowOf, store as putAway, type ArrangeOp, type Deletion,
 } from './arrange';
 import {
   centerTile, DEFAULT_LEVEL, levelCenter, levelForTile, nearestFit, nextFacing, previewPlacement, topsIn,
@@ -26,7 +26,7 @@ import {
   draftPlacement, planLayoutOps, REFUSALS, visibleFurniture, withGeometry, type LayoutContents,
 } from './layoutCommit';
 import { toRequestOps, type LayoutPlacement } from './layoutContracts';
-import { LayoutSync } from './layoutSync';
+import { isOffline, LayoutSync } from './layoutSync';
 import { layoutEdits, layoutRoom, levelElevation, type BuildRoom } from './layoutWorld';
 import { rotatedSize, settlePlacements } from './placement';
 
@@ -42,6 +42,23 @@ interface HistoryStep {
  * After a key, a finger or a drag it waits where it is.
  */
 export type AimSource = 'start' | 'hover' | 'pointer' | 'key';
+
+/** A question that is waiting for an answer: whether to delete an object of the map for good. */
+export interface DeletionQuestion {
+  objectId: string;
+  /** What the player is told, and what the server compares before it deletes anything. */
+  told: Deletion;
+  /**
+   * checking: makes sure that this is how the room is right now. ready: may be confirmed.
+   * offline: cannot be confirmed until there is a connection. preview: there is no planet to
+   * delete it from. Nothing is ever kept for later.
+   */
+  status: 'checking' | 'ready' | 'deleting' | 'offline' | 'preview';
+  /** Why the player is asked again, or what has gone wrong. */
+  problem: string | null;
+  /** Goes up whenever the player is asked anew. */
+  round: number;
+}
 
 const NO_SCOPE: FeatureScope = { spaceId: null, userId: null, worldId: null };
 
@@ -85,6 +102,7 @@ interface BuildState {
   redoStack: HistoryStep[];
   /** Why the last tap did nothing, or what could not be saved. */
   notice: string | null;
+  deletion: DeletionQuestion | null;
 }
 
 interface BuildActions {
@@ -126,6 +144,16 @@ interface BuildActions {
   removeSelected: () => boolean;
   /** Puts the selected item away, with everything on it. */
   storeSelected: () => boolean;
+  /** Asks whether to delete an object of the map for good. False for what cannot be deleted. */
+  askToDelete: (key: string) => boolean;
+  /** Looks at the room again, and lets the player confirm if there is a connection. */
+  recheckDeletion: () => Promise<void>;
+  /** Deletes what the player was asked about. There is no way back. */
+  confirmDeletion: () => Promise<boolean>;
+  /** Leaves everything as it is. Too late once it has been confirmed. */
+  cancelDeletion: () => void;
+  /** Puts it away instead, which can be undone. */
+  storeInstead: () => boolean;
   undo: () => boolean;
   redo: () => boolean;
   setNotice: (notice: string | null) => void;
@@ -227,6 +255,33 @@ function putBack({ layout, selectedKey, homeLevel }: BuildState): Partial<BuildS
   return { ...EMPTY_HAND, level: level ?? homeLevel, ...(level === null && { selectedKey: null }) };
 }
 
+/** Whether players may delete something for good. The database has the last word. */
+export function isDeletable(key: string | null): key is string {
+  const assembly = key !== null && isObjectKey(key) ? findAssembly(key.slice(2)) : undefined;
+  return assembly !== undefined && isArrangeable(assembly);
+}
+
+const isSameDeletion = (a: Deletion, b: Deletion) =>
+  a.revision === b.revision && a.childKeys.join() === b.childKeys.join();
+
+const ASK_AGAIN = 'Somebody just changed this. Nothing was deleted. Check it again before you go on.';
+
+const NO_ANSWER = 'No answer came back, so it may or may not be gone. You’ll see as soon as you’re connected again.';
+
+/** A question about a room that has changed is asked again, with what is true now. */
+function askedAgain(question: DeletionQuestion | null, layout: LayoutContents): DeletionQuestion | null {
+  if (!question) return null;
+  const told = deletionOf(layout, question.objectId);
+  // It is gone. Whoever has deleted it says so.
+  if (!told) return question.status === 'deleting' ? question : null;
+  if (isSameDeletion(told, question.told)) return question;
+  // While that is still being checked, nobody could have confirmed anything.
+  if (question.status === 'checking') return { ...question, told };
+  return { ...question, told, problem: ASK_AGAIN, round: question.round + 1 };
+}
+
+const labelOf = (objectId: string) => findAssembly(objectId)?.label ?? 'Something';
+
 function initialState(): BuildState {
   return {
     buildModeActive: false,
@@ -240,6 +295,7 @@ function initialState(): BuildState {
     undoStack: [],
     redoStack: [],
     notice: null,
+    deletion: null,
   };
 }
 
@@ -258,13 +314,27 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
         const settled = new Map(placements.map((row) => [row.id, row]));
         const layout = { furniture: furniture.map((row) => settled.get(row.id) ?? row), objects, deletedObjectIds };
         set((state) => ({
-          layout, placements,
+          layout, placements, deletion: askedAgain(state.deletion, layout),
           ...(sync.ready ? { edits, loadError: null } : {}),
           // A new item in hand has nothing to do with the selection.
           ...(state.selectedKey && !isThere(layout, state.selectedKey, state.moving)
             ? { ...EMPTY_HAND, selectedKey: null } : {}),
         }));
       },
+      onDeleted: (objectIds) => set((state) => {
+        // Nothing may bring it back, or put something on it again.
+        const possible = ({ ops }: HistoryStep) => !ops.some((op) => needsDeleted(op, objectIds));
+        const { selectedKey, deletion, homeLevel } = state;
+        const lost = objectIds.find((id) => objectKey(id) === selectedKey);
+        const own = deletion?.status === 'deleting' && objectIds.includes(deletion.objectId);
+        const known = lost ?? objectIds.find((id) => id === deletion?.objectId);
+        return {
+          undoStack: state.undoStack.filter(possible),
+          redoStack: state.redoStack.filter(possible),
+          ...(lost !== undefined && { ...EMPTY_HAND, selectedKey: null, level: homeLevel }),
+          ...(known !== undefined && !own && { notice: `“${labelOf(known)}” was just deleted forever.` }),
+        };
+      }),
       onForeignChange: (keys) => set((state) => {
         const untouched = ({ ops }: HistoryStep) => !ops.some((op) => keys.has(opKey(op)));
         // Putting it down now would undo what the partner has just done to it.
@@ -437,9 +507,9 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
     },
 
     enter: (level = DEFAULT_LEVEL) =>
-      set({ ...NOTHING_CHOSEN, buildModeActive: true, level, homeLevel: level, undoStack: [], redoStack: [], notice: null }),
+      set({ ...NOTHING_CHOSEN, buildModeActive: true, level, homeLevel: level, undoStack: [], redoStack: [], notice: null, deletion: null }),
 
-    done: () => set({ ...NOTHING_CHOSEN, buildModeActive: false, undoStack: [], redoStack: [], notice: null }),
+    done: () => set({ ...NOTHING_CHOSEN, buildModeActive: false, undoStack: [], redoStack: [], notice: null, deletion: null }),
 
     cancel() {
       let undone = false;
@@ -650,6 +720,73 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
       set({ ...NOTHING_CHOSEN, notice: null });
       playAt('build.remove', at);
       return true;
+    },
+
+    askToDelete(key) {
+      const { layout, buildModeActive } = get();
+      const told = isDeletable(key) ? deletionOf(layout, key.slice(2)) : null;
+      if (!buildModeActive || !told) return false;
+      set((state) => ({
+        ...(state.moving ? putBack(state) : {}), notice: null,
+        deletion: { objectId: key.slice(2), told, status: 'checking', problem: null, round: 0 },
+      }));
+      void get().recheckDeletion();
+      return true;
+    },
+
+    async recheckDeletion() {
+      const asked = get().deletion;
+      if (!asked || asked.status === 'deleting') return;
+      const answer = (status: DeletionQuestion['status']) =>
+        set(({ deletion }) => (deletion ? { deletion: { ...deletion, status, problem: null } } : {}));
+      if (sync.local) return answer('preview');
+      if (isOffline()) return answer('offline');
+      answer('checking');
+      const mine = sync;
+      const fresh = await mine.check();
+      const now = get().deletion;
+      if (sync !== mine || now?.objectId !== asked.objectId || now.status !== 'checking') return;
+      answer(fresh ? 'ready' : mine.local ? 'preview' : 'offline');
+    },
+
+    async confirmDeletion() {
+      const { deletion } = get();
+      // Also the second press of a double click.
+      if (deletion?.status !== 'ready') return false;
+      const { objectId, told } = deletion;
+      const at = centerOf(objectKey(objectId));
+      set({ deletion: { ...deletion, status: 'deleting', problem: null } });
+      const mine = sync;
+      const result = await mine.deleteForever(objectId, told);
+      if (sync !== mine) return result.status === 'deleted';
+      if (result.status === 'deleted') {
+        set({ deletion: null, notice: `“${labelOf(objectId)}” is gone for good.` });
+        playAt('build.remove', at);
+        return true;
+      }
+      set((state) => {
+        const now = state.deletion;
+        if (now?.objectId !== objectId) return {};
+        const round = now.round + 1;
+        if (result.status === 'offline') {
+          return { deletion: { ...now, status: 'offline', problem: result.sent ? NO_ANSWER : null, round } };
+        }
+        const problem = result.status === 'changed' ? ASK_AGAIN : result.message;
+        return { deletion: { ...now, status: 'ready', problem, round } };
+      });
+      return false;
+    },
+
+    cancelDeletion: () => set(({ deletion }) => (deletion?.status === 'deleting' ? {} : { deletion: null })),
+
+    storeInstead() {
+      const { deletion, layout } = get();
+      if (!deletion || deletion.status === 'deleting') return false;
+      const key = objectKey(deletion.objectId);
+      set({ deletion: null });
+      if (levelOf(layout, key) === null) return false;
+      get().select(key);
+      return get().storeSelected();
     },
 
     undo() {

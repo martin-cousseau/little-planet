@@ -406,7 +406,7 @@ function combineSignal(userSignal?: AbortSignal): { signal: AbortSignal; cleanup
 export async function postJson<T>(
   path: string,
   body: object,
-  options: { signal?: AbortSignal; keepalive?: boolean } = {},
+  options: { method?: 'POST' | 'DELETE'; signal?: AbortSignal; keepalive?: boolean } = {},
 ): Promise<T> {
   const useKeepalive = options.keepalive === true;
   const { signal, cleanup } = useKeepalive
@@ -414,7 +414,7 @@ export async function postJson<T>(
     : combineSignal(options.signal);
   try {
     const response = await fetch(path, {
-      method: 'POST',
+      method: options.method ?? 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
       credentials: 'same-origin',

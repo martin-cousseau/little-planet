@@ -1,14 +1,15 @@
 'use client';
 
 import { useMemo, useState, type ReactNode } from 'react';
+import { findAssembly } from '@/engine/layout/definitions';
 import { ChevronDownIcon } from '@/hud/icons';
 import { useVisualViewportInset } from '@/hud/useVisualViewportInset';
 import { audioEngine } from '@/lib/audio';
-import { PutAwayIcon, SearchIcon } from '../shared/icons';
+import { PutAwayIcon, SearchIcon, TrashIcon } from '../shared/icons';
 import { ICON_BUTTON, QUIET } from '../shared/ui';
-import { storedThings } from './arrange';
-import { isMapItem } from './buildItem';
-import { itemOf, useBuildStore } from './buildStore';
+import { isObjectKey, storedThings } from './arrange';
+import { isMapItem, type BuildItem } from './buildItem';
+import { isDeletable, itemOf, useBuildStore } from './buildStore';
 import { CATALOG, CATALOG_CATEGORIES, type CatalogCategory } from './catalog';
 import { FurnitureSprite } from './FurnitureSprite';
 import { MapObjectIcon } from './MapObjectIcon';
@@ -29,17 +30,21 @@ const LEGEND = [
   { kind: 'landing', label: 'Landing' },
 ] as const;
 
-function PaletteItem({ label, chosen, onChoose, children }: {
+function PaletteItem({ label, chosen, onChoose, disabled = false, corner, children }: {
   label: string;
   chosen: boolean;
   onChoose: () => void;
+  disabled?: boolean;
+  /** On top of the picture. */
+  corner?: ReactNode;
   children: ReactNode;
 }) {
   return (
-    <li className="shrink-0">
+    <li className="relative shrink-0">
       <button
         type="button"
         aria-pressed={chosen}
+        disabled={disabled}
         onClick={() => {
           audioEngine.play('ui.inspectorTap');
           onChoose();
@@ -47,12 +52,13 @@ function PaletteItem({ label, chosen, onChoose, children }: {
         className={`flex w-full flex-col items-center gap-1 rounded-2xl px-1.5 pb-2 pt-1.5 text-center text-[11px] font-medium leading-tight transition-colors ${
           chosen
             ? 'bg-[var(--lp-glass-ink)]/14 text-[var(--lp-glass-ink)]'
-            : `${QUIET} hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)]`
+            : `${QUIET} enabled:hover:bg-[var(--lp-glass-wash)] enabled:hover:text-[var(--lp-glass-ink)] disabled:cursor-default disabled:opacity-60`
         }`}
       >
         <span className="block h-[54px] w-full">{children}</span>
         {label}
       </button>
+      {corner}
     </li>
   );
 }
@@ -128,13 +134,24 @@ function Catalog() {
   );
 }
 
+interface StoredEntry {
+  key: string;
+  label: string;
+  /** Null for what can only wait. */
+  item: BuildItem | null;
+  variant: string | null;
+}
+
 /** What has been put away. It stays here until it is put down again. */
 function Stored() {
   const layout = useBuildStore((state) => state.layout);
   const heldKey = useBuildStore((state) => (state.moving ? state.selectedKey : null));
-  const things = useMemo(() => storedThings(layout).flatMap((key) => {
+  const things = useMemo(() => storedThings(layout).flatMap((key): StoredEntry[] => {
     const thing = itemOf(layout, key);
-    return thing ? [{ key, ...thing }] : [];
+    if (thing) return [{ key, label: thing.item.label, ...thing }];
+    // What hangs on a wall can only wait for now (LIT-162), but nobody should think that it is lost.
+    const label = isObjectKey(key) ? findAssembly(key.slice(2))?.label : undefined;
+    return label ? [{ key, label: `${label} (can’t be hung yet)`, item: null, variant: null }] : [];
   }), [layout]);
 
   if (things.length === 0) {
@@ -148,18 +165,30 @@ function Stored() {
   }
   return (
     <ul aria-label="Stored things" className="lp-build-items">
-      {things.map(({ key, item, variant }) => (
+      {things.map(({ key, label, item, variant }) => (
         <PaletteItem
           key={key}
-          label={item.label}
+          label={label}
           chosen={key === heldKey}
+          disabled={!item}
+          corner={isDeletable(key) && (
+            <button
+              type="button"
+              onClick={() => useBuildStore.getState().askToDelete(key)}
+              aria-label={`Delete ${label} forever`}
+              title="Delete forever…"
+              className={`${ICON_BUTTON} !absolute right-0 top-0`}
+            >
+              <TrashIcon size={14} />
+            </button>
+          )}
           onChoose={() => {
             const { takeStored, stepBack } = useBuildStore.getState();
             if (key === heldKey) stepBack();
             else takeStored(key);
           }}
         >
-          {isMapItem(item) ? <MapObjectIcon objectId={item.objectId} /> : <FurnitureSprite item={item} variant={variant} />}
+          {!item || isMapItem(item) ? <MapObjectIcon objectId={key.slice(2)} /> : <FurnitureSprite item={item} variant={variant} />}
         </PaletteItem>
       ))}
     </ul>

@@ -8,6 +8,7 @@ import { BuildActionCard } from './BuildActionCard';
 import { BuildPalette } from './BuildPalette';
 import { useBuildStore } from './buildStore';
 import { BuildToolbar, type BuildToolbarProps } from './BuildToolbar';
+import { DeleteForeverDialog } from './DeleteForeverDialog';
 import { useBuildKeys } from './useBuildKeys';
 
 const NOTICE_MS = 6000;
@@ -48,6 +49,7 @@ export function BuildModeDrawer(props: BuildToolbarProps) {
         <BuildActionCard />
         <BuildPalette />
       </div>
+      <DeleteForeverDialog />
     </>,
     document.body,
   );

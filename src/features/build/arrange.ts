@@ -1,6 +1,6 @@
 import { findAssembly, SUNLIT_LAYOUT, type Assembly } from '@/engine/layout/definitions';
 import {
-  furnitureKey, objectKey, type FurniturePatch, type LayoutOp, type LayoutRotation, type ObjectOverride,
+  furnitureKey, objectKey, opKey, type FurniturePatch, type LayoutOp, type LayoutRotation, type ObjectOverride,
   type ObjectPosition,
 } from '@/engine/layout/ops';
 import { offsetOn } from '@/engine/layout/tabletops';
@@ -188,9 +188,71 @@ export function levelOf(layout: LayoutContents, key: string): string | null {
 
 /** What waits in storage, furniture first. */
 export function storedThings(layout: LayoutContents): string[] {
+  const isGone = (id: string) => layout.deletedObjectIds.includes(id);
+  // In a new world of the space, nobody has put away what came with something that was deleted.
+  const isLeftBehind = ({ id, host, movable, deletable }: Assembly) =>
+    movable && deletable && host !== undefined && isGone(host) && (overrideOf(layout, id)?.state ?? 'default') === 'default';
   return [
     ...layout.furniture.filter((row) => row.stored).map(({ id }) => furnitureKey(id)),
-    ...layout.objects.filter(({ state, object_id }) =>
-      state === 'stored' && !layout.deletedObjectIds.includes(object_id)).map(({ object_id }) => objectKey(object_id)),
+    ...[
+      ...layout.objects.filter(({ state }) => state === 'stored').map(({ object_id }) => object_id),
+      ...SUNLIT_LAYOUT.assemblies.filter(isLeftBehind).map(({ id }) => id),
+    ].filter((id) => !isGone(id)).map(objectKey),
   ];
+}
+
+/** What deleting an object for good does to everything around it. */
+export interface Deletion {
+  /** Of the object, as the server compares it. */
+  revision: number;
+  /** What goes to storage, because it stands on the object or belongs there. In the order of the alphabet. */
+  childKeys: string[];
+}
+
+/**
+ * What a player has to know before they delete something, and what the database compares
+ * to be sure that they did. It counts everything that belongs to the object, also while
+ * the object is in storage. Null if it is gone already.
+ */
+export function deletionOf(layout: LayoutContents, objectId: string): Deletion | null {
+  if (layout.deletedObjectIds.includes(objectId)) return null;
+  const key = objectKey(objectId);
+  const objects = SUNLIT_LAYOUT.assemblies.filter(({ id }) =>
+    id !== objectId && overrideOf(layout, id)?.state !== 'stored' && !layout.deletedObjectIds.includes(id) &&
+    hostOf(layout, id) === key);
+  return {
+    revision: revisionIn(layout, objectId),
+    childKeys: [
+      ...objects.map(({ id }) => objectKey(id)),
+      ...layout.furniture.filter(({ host_key }) => host_key === key).map(({ id }) => furnitureKey(id)),
+    ].sort(),
+  };
+}
+
+/** What has changed about an object since a player was told what deleting it means. */
+export function changedSince(layout: LayoutContents, objectId: string, told: Deletion): string[] {
+  const now = deletionOf(layout, objectId);
+  if (!now) return [objectKey(objectId)];
+  return [
+    ...(now.revision === told.revision ? [] : [objectKey(objectId)]),
+    ...now.childKeys.filter((key) => !told.childKeys.includes(key)),
+    ...told.childKeys.filter((key) => !now.childKeys.includes(key)),
+  ];
+}
+
+/** Whether an edit is about something that is gone for good, or would put something back on it. */
+export function needsDeleted(op: ArrangeOp, deletedObjectIds: readonly string[]): boolean {
+  const isGone = (key: string | null | undefined) =>
+    key != null && isObjectKey(key) && deletedObjectIds.includes(idOf(key));
+  if (isGone(opKey(op))) return true;
+  switch (op.kind) {
+    case 'furniture.insert': return isGone(op.item.host_key);
+    case 'furniture.update': return isGone(op.patch.host_key);
+    case 'object.set': return isGone(op.position.host_key);
+    case 'object.default': {
+      const host = findAssembly(op.objectId)?.host;
+      return host !== undefined && deletedObjectIds.includes(host);
+    }
+    default: return false;
+  }
 }

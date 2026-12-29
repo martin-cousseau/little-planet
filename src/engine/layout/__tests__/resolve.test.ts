@@ -231,4 +231,20 @@ describe('an object of a newer map', () => {
     expect(has(without('old_sofa'))).toBe(false);
     expect(has({ objects: [placed('sofa', 20, 24)], deletedObjectIds: ['old_sofa'] })).toBe(false);
   });
+
+  it('leaves no shortcut and nothing on it either, however often it was redesigned', () => {
+    const redesigned = assembliesSchema.parse({
+      ...SUNLIT_LAYOUT,
+      retired: [...SUNLIT_LAYOUT.retired, 'desk_v1', 'desk_v2'],
+      assemblies: SUNLIT_LAYOUT.assemblies.map((one) => (one.id === 'study_desk' ? { ...one, replaces: 'desk_v2' } : one)),
+    });
+    const { station, members } = findAssembly('study_desk')!;
+    const parts = [...members, ...['desk_lamp', 'desk_papers'].flatMap((id) => findAssembly(id)!.members)];
+    const shown = (one: LayoutEdits) => {
+      const { level: room } = resolveLevel(level, redesigned, one);
+      return { parts: room.props.filter(({ id }) => parts.includes(id)).length, station: room.stations.some(({ id }) => id === station) };
+    };
+    expect(shown(NO_EDITS)).toEqual({ parts: parts.length, station: true });
+    expect(shown(without('desk_v2'))).toEqual({ parts: 0, station: false });
+  });
 });

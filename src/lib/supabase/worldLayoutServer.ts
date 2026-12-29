@@ -3,10 +3,12 @@ import 'server-only';
 import { z } from 'zod';
 import { SUNLIT_LAYOUT } from '@/engine/layout/definitions';
 import { objectKey, rebaseOps } from '@/engine/layout/ops';
+import { changedSince } from '@/features/build/arrange';
 import { planLayoutOps, type LayoutSqlOp } from '@/features/build/layoutCommit';
 import {
   layoutSnapshotSchema,
   type LayoutCommitRequest,
+  type LayoutDeletionRequest,
   type LayoutErrorCode,
   type LayoutRejection,
   type LayoutSnapshot,
@@ -47,7 +49,7 @@ const rpcSnapshotSchema = z.object({
 
 async function callLayout(
   token: string,
-  name: 'get_world_layout' | 'apply_world_layout_ops',
+  name: 'get_world_layout' | 'apply_world_layout_ops' | 'delete_layout_object_permanently',
   body: { p_world_id: string } & Record<string, unknown>,
 ): Promise<LayoutSnapshot> {
   const parsed = rpcSnapshotSchema.safeParse(await supabase(`/rest/v1/rpc/${name}`, { token, body }));
@@ -66,10 +68,13 @@ export function fetchWorldLayout(
   return callLayout(token, 'get_world_layout', { p_world_id: worldId, p_mutation_id: mutationId });
 }
 
+/** Whether one of the functions in PostgreSQL raised this. */
+const isRaised = (error: unknown, ...names: string[]): error is ApiError =>
+  error instanceof ApiError && error.code === 'P0001' && names.includes(error.message);
+
 /** Whether PostgreSQL turned a commit down only because the layout has moved on. */
-const RETRYABLE = new Set(['LAYOUT_REVISION_CHANGED', 'LAYOUT_CONFLICT', 'LAYOUT_MUTATION_REUSED']);
 const isRetryable = (error: unknown): error is ApiError =>
-  error instanceof ApiError && error.code === 'P0001' && RETRYABLE.has(error.message);
+  isRaised(error, 'LAYOUT_REVISION_CHANGED', 'LAYOUT_CONFLICT', 'LAYOUT_MUTATION_REUSED');
 
 /**
  * Applies an edit once. It is carried over to the latest revision, checked against
@@ -129,6 +134,49 @@ function applyOps(
   });
 }
 
+/**
+ * Deletes an object of the original map for good, if it is still as the player was told.
+ * PostgreSQL decides who may do that and to what. Here nothing is carried over to a newer
+ * layout: a change to the object, or to what stands on it, goes back to the player.
+ */
+export async function deleteWorldObject(
+  token: string,
+  { worldId, mutationId, baseVersion, objectId, expectedObjectRevision, expectedChildKeys }: LayoutDeletionRequest,
+): Promise<LayoutSnapshot> {
+  // What an older map calls by this name may be something else by now.
+  if (baseVersion !== SUNLIT_LAYOUT.version) throw new ApiError(409, 'Another map', 'LAYOUT_CLIENT_OUTDATED');
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    try {
+      const snapshot = await callLayout(token, 'delete_layout_object_permanently', {
+        p_world_id: worldId,
+        p_object_id: objectId,
+        p_expected_object_revision: expectedObjectRevision,
+        p_expected_child_keys: expectedChildKeys,
+        p_mutation_id: mutationId,
+      });
+      if (!snapshot.deletedObjectIds.includes(objectId)) {
+        throw new ApiError(502, 'Unexpected layout response', 'LAYOUT_BAD_RESPONSE');
+      }
+      return snapshot;
+    } catch (error) {
+      if (isRaised(error, 'LAYOUT_CONFLICT')) {
+        const snapshot = await fetchWorldLayout(token, worldId);
+        // The partner has deleted it in this very moment.
+        if (snapshot.deletedObjectIds.includes(objectId)) return snapshot;
+        const told = { revision: expectedObjectRevision, childKeys: expectedChildKeys };
+        throw new LayoutRejectionError(409, 'LAYOUT_CONFLICT', { snapshot, keys: changedSince(snapshot, objectId, told) });
+      }
+      // Until 023_permanent_object_deletion.sql, nobody may call the function.
+      if (error instanceof ApiError && error.code === '42501') {
+        throw new ApiError(503, 'Deletion is not enabled', 'LAYOUT_NOT_MIGRATED');
+      }
+      // Somebody is writing to a row that this concerns. Nothing has been compared yet.
+      if (!isRaised(error, 'LAYOUT_REVISION_CHANGED')) throw error;
+    }
+  }
+  throw new ApiError(503, 'The layout keeps changing', 'LAYOUT_BUSY');
+}
+
 export interface LayoutFailure {
   status: number;
   code: LayoutErrorCode;
@@ -143,6 +191,8 @@ const FAILURES = {
   LAYOUT_CONFLICT: [409, 'Somebody else changed this first.'],
   LAYOUT_CLIENT_OUTDATED: [409, 'The map has been updated. Reload to go on.'],
   LAYOUT_MUTATION_REUSED: [409, 'This mutation id belongs to another edit.'],
+  LAYOUT_OBJECT_LOCKED: [403, 'This belongs to the building and cannot be deleted.'],
+  LAYOUT_OBJECT_UNKNOWN: [422, 'There is nothing by that name on the map.'],
   LAYOUT_OBJECT_DELETED: [410, 'This has been deleted forever.'],
   LAYOUT_REFUSED: [422, 'The edit does not fit the layout.'],
   LAYOUT_LIMIT_REACHED: [422, 'This world holds as much furniture as it can.'],
@@ -161,7 +211,7 @@ const NOT_MIGRATED = new Set(['PGRST202', 'PGRST205', '42P01', '42883']);
 
 function failureCode(error: unknown): FailureCode {
   if (!(error instanceof ApiError)) return 'LAYOUT_UNAVAILABLE';
-  // What the functions in 020_world_layouts.sql raise.
+  // What the functions in 020_world_layouts.sql and 023_permanent_object_deletion.sql raise.
   if (error.code === 'P0001') {
     if (error.message === 'FORBIDDEN') return 'SPACE_FORBIDDEN';
     return isFailureCode(error.message) ? error.message : 'INVALID_LAYOUT_INPUT';

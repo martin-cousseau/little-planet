@@ -551,7 +551,7 @@ describe('any mix of edits by two players on a bad connection', () => {
       if (luck === 1) throw new TypeError('answer lost');
       return response;
     };
-    const quiet = { onChange() {}, onForeignChange() {}, onDrop() {}, onProblem() {}, onUnavailable() {} };
+    const quiet = { onChange() {}, onDeleted() {}, onForeignChange() {}, onDrop() {}, onProblem() {}, onUnavailable() {} };
     const players = [new LayoutSync(WORLD, quiet), new LayoutSync(WORLD, quiet)];
     const refreshAll = () => Promise.all(players.map((player) => player.refresh()));
     let loading = refreshAll();

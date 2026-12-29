@@ -15,8 +15,10 @@ let mutation = 100;
 const commitBody = (...ops: unknown[]) =>
   ({ action: 'commit', worldId: WORLD, mutationId: testId(mutation++), baseVersion: 1, ops });
 
-async function send(body: unknown, headers?: HeadersInit, cookies?: { 'lp-access': string }) {
-  const response = await layoutRequest(body, headers, cookies);
+async function send(
+  body: unknown, headers?: HeadersInit, cookies?: { 'lp-access': string }, method?: 'POST' | 'DELETE',
+) {
+  const response = await layoutRequest(body, headers, cookies, method);
   return { status: response.status, body: await response.json(), headers: response.headers };
 }
 
@@ -222,5 +224,160 @@ describe('POST /api/world-layout', () => {
     upstream(() => Response.json({ world_id: WORLD, furniture: 'none' }));
     expect(await send({ action: 'snapshot', worldId: WORLD }))
       .toMatchObject({ status: 502, body: { error: { code: 'LAYOUT_BAD_RESPONSE' } } });
+  });
+});
+
+describe('DELETE /api/world-layout', () => {
+  const DESK = ['a:desk_lamp', 'a:desk_papers'];
+  const deletion = (objectId: string, expectedChildKeys: string[] = [], expectedObjectRevision = 0) => ({
+    worldId: WORLD, mutationId: testId(mutation++), baseVersion: 1, objectId, expectedObjectRevision, expectedChildKeys,
+  });
+  const erase = (body: unknown, headers?: HeadersInit, cookies?: { 'lp-access': string }) =>
+    send(body, headers, cookies, 'DELETE');
+  /** Answers in the place of PostgREST. */
+  const upstream = (response: () => Response) => {
+    const real = globalThis.fetch;
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) =>
+      (String(url).includes('/rpc/delete_') ? response() : real(url, init)));
+  };
+
+  it('turns down anything that is not exactly one confirmed deletion, before it asks Supabase', async () => {
+    const body = deletion('sofa');
+    expect((await erase(body, { 'content-type': 'text/plain' })).status).toBe(415);
+    expect((await erase(body, { origin: 'https://evil.example' })).status).toBe(403);
+    const { expectedChildKeys, expectedObjectRevision, mutationId, ...rest } = body;
+    for (const bad of [
+      '{', {}, rest, { ...rest, mutationId }, { ...rest, mutationId, expectedChildKeys }, { ...rest, mutationId, expectedObjectRevision },
+      { ...body, objectId: 'a:sofa' }, { ...body, objectId: ['sofa', 'armchair'] }, { ...body, expectedChildKeys: ['sofa'] },
+      { ...body, expectedChildKeys: [null] }, { ...body, expectedObjectRevision: -1 }, { ...body, force: true },
+      { ...body, spaceId: WORLD },
+    ]) {
+      expect(await erase(bad)).toMatchObject({ status: 400, body: { error: { code: 'INVALID_LAYOUT_INPUT' } } });
+    }
+    expect(database.calls).toEqual([]);
+  });
+
+  it('cannot be reached through a commit', async () => {
+    for (const bad of [
+      { ...commitBody(), ops: [{ kind: 'object.delete', objectId: 'sofa', baseRevision: 0 }] }, { action: 'delete', ...deletion('sofa') },
+      deletion('sofa'),
+    ]) expect((await send(bad)).status).toBe(400);
+    expect(database.calls).toEqual([]);
+  });
+
+  it('needs a player who is signed in, and says when there is no Supabase', async () => {
+    expect(await erase(deletion('sofa'), {}, { 'lp-access': '' }))
+      .toMatchObject({ status: 401, body: { error: { code: 'AUTH_REQUIRED' } } });
+    expect(database.calls).toEqual([]);
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', '');
+    expect(await erase(deletion('sofa'))).toMatchObject({ status: 503, body: { error: { code: 'SUPABASE_NOT_CONFIGURED' } } });
+  });
+
+  it('deletes as the player, never with a service key, and answers with the room as it is now', async () => {
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'service-test-key');
+    const spy = vi.spyOn(globalThis, 'fetch');
+    const body = deletion('study_desk', DESK);
+    const answer = await erase(body);
+    expect(answer).toMatchObject({ status: 200, body: { revision: 1, committedRevision: 1, deletedObjectIds: ['study_desk'] } });
+    expect(answer.headers.get('cache-control')).toBe('private, no-store');
+    expect(answer.body.objects).toEqual(
+      ['desk_lamp', 'desk_papers'].map((object_id) => ({ object_id, revision: 1, state: 'stored' })));
+    const [url, init] = spy.mock.calls.at(-1)!;
+    expect(url).toBe(`${UPSTREAM}/rest/v1/rpc/delete_layout_object_permanently`);
+    expect(init!.headers).toMatchObject({ apikey: 'publishable-test-key', Authorization: expect.stringMatching(/^Bearer h\./) });
+    expect(JSON.stringify(spy.mock.calls)).not.toContain('service-test-key');
+    expect(database.deletions).toEqual([{
+      p_world_id: WORLD, p_object_id: 'study_desk', p_expected_object_revision: 0, p_expected_child_keys: DESK,
+      p_mutation_id: body.mutationId,
+    }]);
+  });
+
+  it('succeeds again for a retry, and for a partner who has deleted the same thing', async () => {
+    const body = deletion('sofa');
+    await erase(body);
+    expect(await erase(body)).toMatchObject({ status: 200, body: { revision: 1, committedRevision: 1 } });
+    expect(await erase(deletion('sofa', [], 7)))
+      .toMatchObject({ status: 200, body: { revision: 1, committedRevision: null, deletedObjectIds: ['sofa'] } });
+  });
+
+  it('asks again if the object has been moved, or something was put on it, and shows how it is now', async () => {
+    database.moveObject('study_desk', 20, 27);
+    expect(await erase(deletion('study_desk', DESK))).toMatchObject({
+      status: 409, body: { error: { code: 'LAYOUT_CONFLICT', details: { keys: ['a:study_desk'], snapshot: { revision: 1 } } } },
+    });
+    database.change((rows) => rows.map((row) => (row.id === SOFA ? { ...row, host_key: 'a:study_desk', host_x: 0, host_y: 0 } : row)));
+    expect(await erase(deletion('study_desk', ['a:desk_lamp', 'a:mantel_clock'], 1))).toMatchObject({
+      status: 409, body: { error: { details: { keys: ['a:desk_papers', `u:${SOFA}`, 'a:mantel_clock'] } } },
+    });
+    expect(database.deletedObjectIds).toEqual([]);
+    expect(database.deletions).toHaveLength(2);
+    expect((await erase(deletion('study_desk', [...DESK, `u:${SOFA}`], 1))).status).toBe(200);
+    expect(database.furniture[0]).toMatchObject({ id: SOFA, stored: true, host_key: null });
+  });
+
+  it('counts it as done if the partner was faster by a moment', async () => {
+    database.before = (name) => {
+      if (name !== 'delete_layout_object_permanently') return;
+      database.deleteObject('sofa');
+      throw new Error('LAYOUT_CONFLICT');
+    };
+    expect(await erase(deletion('sofa'))).toMatchObject({ status: 200, body: { deletedObjectIds: ['sofa'] } });
+  });
+
+  it('tries again while an old tab is writing, with the same request, and gives up after three times', async () => {
+    let busy = 2;
+    database.before = (name) => {
+      if (name === 'delete_layout_object_permanently' && busy-- > 0) throw new Error('LAYOUT_REVISION_CHANGED');
+    };
+    expect((await erase(deletion('sofa'))).status).toBe(200);
+    expect(database.deletions).toHaveLength(3);
+    expect(new Set(database.deletions.map((body) => JSON.stringify(body))).size).toBe(1);
+    busy = Infinity;
+    expect(await erase(deletion('armchair'))).toMatchObject({ status: 503, body: { error: { code: 'LAYOUT_BUSY' } } });
+    expect(database.deletedObjectIds).toEqual(['sofa']);
+  });
+
+  it('leaves the building alone, and does not know what is not there', async () => {
+    for (const id of ['entrance_arch', 'shell_walls', 'loft_fascia', 'floor_edges', 'main_staircase', 'lounge_steps', 'lounge_platform']) {
+      expect(await erase(deletion(id))).toMatchObject({ status: 403, body: { error: { code: 'LAYOUT_OBJECT_LOCKED' } } });
+    }
+    expect(await erase(deletion('spaceship'))).toMatchObject({ status: 422, body: { error: { code: 'LAYOUT_OBJECT_UNKNOWN' } } });
+    expect(database.revision).toBe(0);
+  });
+
+  it('does not delete from a map that this player does not see', async () => {
+    expect(await erase({ ...deletion('sofa'), baseVersion: 2 })).toMatchObject({ status: 409, body: { error: { code: 'LAYOUT_CLIENT_OUTDATED' } } });
+    expect(database.calls).toEqual([]);
+  });
+
+  it.each([
+    ['AUTH_REQUIRED', 401, 'AUTH_REQUIRED'],
+    ['FORBIDDEN', 403, 'SPACE_FORBIDDEN'],
+    ['LAYOUT_NOT_AVAILABLE', 404, 'LAYOUT_NOT_AVAILABLE'],
+    ['LAYOUT_MUTATION_REUSED', 409, 'LAYOUT_MUTATION_REUSED'],
+    ['relation "secret_table" is broken', 400, 'INVALID_LAYOUT_INPUT'],
+  ])('translates %s', async (raised, status, code) => {
+    database.before = () => { throw new Error(raised); };
+    const answer = await erase(deletion('sofa'));
+    expect(answer).toMatchObject({ status, body: { error: { code } } });
+    expect(JSON.stringify(answer.body)).not.toContain('secret_table');
+    expect(database.calls).toHaveLength(1);
+  });
+
+  it.each([
+    ['the function is missing', { code: 'PGRST202', message: 'no function' }, 404],
+    ['it is not granted yet', { code: '42501', message: 'permission denied for function delete_layout_object_permanently' }, 403],
+  ])('says that it is not set up if %s', async (_, error, status) => {
+    upstream(() => Response.json(error, { status }));
+    const answer = await erase(deletion('sofa'));
+    expect(answer).toMatchObject({ status: 503, body: { error: { code: 'LAYOUT_NOT_MIGRATED' } } });
+    expect(JSON.stringify(answer.body)).not.toContain('permission denied');
+  });
+
+  it('never calls it a success unless the object is gone', async () => {
+    upstream(() => Response.json(database.snapshot(null)));
+    expect(await erase(deletion('sofa'))).toMatchObject({ status: 502, body: { error: { code: 'LAYOUT_BAD_RESPONSE' } } });
+    upstream(() => { throw new TypeError('fetch failed'); });
+    expect(await erase(deletion('sofa'))).toMatchObject({ status: 503, body: { error: { code: 'LAYOUT_UNAVAILABLE' } } });
   });
 });

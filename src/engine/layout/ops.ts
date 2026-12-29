@@ -105,6 +105,10 @@ export function revisionOf(state: LayoutState, key: string): number | null {
   return state.objects.find((object) => object.object_id === id)?.revision ?? 0;
 }
 
+/** The objects that somebody has deleted for good between two confirmed layouts. */
+export const newlyDeleted = (before: LayoutState, after: LayoutState): string[] =>
+  after.deletedObjectIds.filter((id) => !before.deletedObjectIds.includes(id));
+
 /** Everything that was added, removed or changed between two confirmed layouts. */
 export function changedKeys(before: LayoutState, after: LayoutState): Set<string> {
   const revisions = ({ furniture, objects }: LayoutState) => new Map([
@@ -113,7 +117,11 @@ export function changedKeys(before: LayoutState, after: LayoutState): Set<string
   ]);
   const old = revisions(before);
   const current = revisions(after);
-  return new Set([...old.keys(), ...current.keys()].filter((key) => old.get(key) !== current.get(key)));
+  return new Set([
+    ...[...old.keys(), ...current.keys()].filter((key) => old.get(key) !== current.get(key)),
+    // One that was never edited has no revision that could tell.
+    ...newlyDeleted(before, after).map(objectKey),
+  ]);
 }
 
 function applyOp<F extends FurnitureItem>(state: LayoutState<F>, op: LayoutOp<F>): LayoutState<F> {

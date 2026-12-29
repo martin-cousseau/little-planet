@@ -1,13 +1,13 @@
 'use client';
 
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { CheckIcon, CloseIcon } from '@/hud/icons';
 import { audioEngine } from '@/lib/audio';
-import { MoveIcon, PutAwayIcon, RotateIcon, TrashIcon } from '../shared/icons';
+import { MoreIcon, MoveIcon, PutAwayIcon, RotateIcon, TrashIcon } from '../shared/icons';
 import { levelOf } from './arrange';
 import { PREVIEW_REASONS } from './buildGrid';
 import { isMapItem } from './buildItem';
-import { handOf, itemOf, previewOf, useBuildStore } from './buildStore';
+import { handOf, isDeletable, itemOf, previewOf, useBuildStore } from './buildStore';
 import { findVariant, type CatalogItem } from './catalog';
 
 function Swatches({ item, variant }: { item: CatalogItem; variant: string | null }) {
@@ -43,13 +43,15 @@ function Swatches({ item, variant }: { item: CatalogItem; variant: string | null
 }
 
 function Action({
-  label, keys, onClick, disabled, primary, children,
+  label, keys, onClick, disabled, primary, expanded, children,
 }: {
   label: string;
   keys?: string;
   onClick: () => void;
   disabled?: boolean;
   primary?: boolean;
+  /** For a button that shows more of them. */
+  expanded?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -57,6 +59,7 @@ function Action({
       type="button"
       onClick={onClick}
       disabled={disabled}
+      aria-expanded={expanded}
       title={keys ? `${label} (${keys})` : label}
       className={`flex h-11 min-w-11 flex-1 items-center justify-center gap-1.5 rounded-full px-2.5 text-[13px] font-semibold transition-colors disabled:cursor-default ${
         primary
@@ -78,13 +81,19 @@ export function BuildActionCard() {
   const freshVariant = useBuildStore((state) => state.selectedVariant);
   const preview = useBuildStore(previewOf);
   const dragging = useBuildStore((state) => state.dragging);
-  const { confirm, stepBack, rotate, startMoving, removeSelected, storeSelected } = useBuildStore.getState();
+  /** The key of what the rest of the buttons are shown for. */
+  const [more, setMore] = useState<string | null>(null);
+  const { confirm, stepBack, rotate, startMoving, removeSelected, storeSelected, askToDelete } = useBuildStore.getState();
   const selected = itemOf(layout, selectedKey);
   const item = hand ?? selected?.item;
   if (!item) return null;
 
   // The room for buttons is small. In hand, furniture that can be had again from the catalog has only one way out.
   const canStore = selected !== null && levelOf(layout, selectedKey!) !== null && (!hand || isMapItem(item));
+
+  // Away from Store, which can be undone.
+  const canDelete = !hand && isDeletable(selectedKey);
+  const showsMore = canDelete && more === selectedKey;
 
   const status = !hand ? 'Placed'
     : !preview ? 'Tap the floor to place it'
@@ -120,7 +129,22 @@ export function BuildActionCard() {
         {hand
           ? <Action label="Confirm" keys="Enter" primary disabled={!preview?.ok} onClick={confirm}><CheckIcon size={15} /></Action>
           : <Action label="Move" keys="Arrow keys" onClick={startMoving}><MoveIcon size={16} /></Action>}
+        {canDelete && (
+          <Action label="More" expanded={showsMore} onClick={() => setMore(showsMore ? null : selectedKey)}>
+            <MoreIcon size={16} />
+          </Action>
+        )}
       </div>
+      {showsMore && (
+        <button
+          type="button"
+          onClick={() => askToDelete(selectedKey!)}
+          className="flex h-11 items-center justify-center gap-1.5 rounded-full border border-[#ffa595]/40 px-3 text-[13px] font-semibold text-[#ffa595] transition-colors hover:bg-[#ffa595]/12"
+        >
+          <TrashIcon size={16} />
+          Delete forever…
+        </button>
+      )}
     </section>
   );
 }

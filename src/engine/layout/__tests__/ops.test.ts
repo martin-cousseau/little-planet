@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  applyOps, invertOps, opKey, rebaseOps, revisionOf, withBaseRevision,
+  applyOps, changedKeys, invertOps, newlyDeleted, opKey, rebaseOps, revisionOf, withBaseRevision,
   type FurnitureItem, type FurniturePatch, type LayoutOp, type LayoutState, type ObjectPosition,
 } from '../ops';
 
@@ -142,5 +142,16 @@ describe('base revisions', () => {
     const moved = withBaseRevision(ops, (key) => (key === 'u:b' ? 9 : null));
     expect(moved.map(opKey)).toEqual(['u:c', 'u:b', 'a:sofa']);
     expect(moved).toEqual([ops[0], { ...ops[1], baseRevision: 9 }, ops[2]]);
+  });
+});
+
+describe('what has changed between two confirmed layouts', () => {
+  it('names an object that was deleted forever, even if nobody ever edited it', () => {
+    const before = state();
+    const after = state({ revision: 6, deletedObjectIds: ['desk', 'lamp'] });
+    expect(newlyDeleted(before, after)).toEqual(['lamp']);
+    expect([...changedKeys(before, after)]).toEqual(['a:lamp']);
+    expect(newlyDeleted(after, after)).toEqual([]);
+    expect([...changedKeys(after, after)]).toEqual([]);
   });
 });

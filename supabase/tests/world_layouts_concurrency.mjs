@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Two and more real connections against migration 020 (LIT-157): conflicting
- * commits, commits against direct writes, and moving against deleting.
+ * Two and more real connections against migrations 020 and 023 (LIT-157, LIT-161):
+ * conflicting commits, commits against direct writes, and moving against deleting.
  *
  * Usage:
  *   TEST_DATABASE_URL=postgresql://postgres@localhost/postgres \
@@ -90,8 +90,8 @@ const move = (object_id, pos_x) => ({
 /** Only the number of the revision, so that results stay short. */
 const commit = (revision, ops, mutation = randomUUID()) =>
   `select public.apply_world_layout_ops('${world}', ${revision}, '${mutation}', 1, '${JSON.stringify(ops)}') ->> 'committed_revision'`;
-const destroy = (object, revision) =>
-  `select public.delete_layout_object_permanently('${world}', '${object}', ${revision}, '{}', '${randomUUID()}') ->> 'revision'`;
+const destroy = (object, revision, children = []) =>
+  `select public.delete_layout_object_permanently('${world}', '${object}', ${revision}, '{${children}}', '${randomUUID()}') ->> 'revision'`;
 const revision = async () =>
   Number(await admin.ok(`select revision from public.world_layouts where world_id = '${world}'`));
 const count = async (query) => Number(await admin.ok(`select count(*) from ${query}`));
@@ -209,6 +209,64 @@ const tests = {
     assert.equal(await count(`public.space_layout_tombstones where space_id = '${space}' and object_id = 'sofa'`), 1);
   },
 
+  async 'both members delete the same object: one tombstone, two successes'() {
+    await b.as(member);
+    try {
+      const [first, second] = await overlap(destroy('square_chair_a', 0), destroy('square_chair_a', 0));
+      assert.equal(first.error ?? second.error, undefined);
+      assert.equal(first.result, second.result);
+      assert.equal(await admin.ok(`select string_agg(deleted_by::text, ',') from public.space_layout_tombstones
+        where space_id = '${space}' and object_id = 'square_chair_a'`), owner);
+    } finally {
+      await b.as(owner);
+    }
+  },
+
+  async 'a deletion that is rolled back leaves everything as it was'() {
+    const at = await revision();
+    await a.ok('begin');
+    await a.ok(destroy('coffee_table', 0, ['a:coffee_table_tea']));
+    const pending = b.run(commit(at, [move('coffee_table', 14)]));
+    await untilBlocked();
+    await a.ok('rollback');
+    assert.equal((await pending).result, String(at + 1));
+    assert.equal(await count(`public.space_layout_tombstones where space_id = '${space}' and object_id = 'coffee_table'`), 0);
+    assert.equal(await count(`public.world_object_overrides where world_id = '${world}' and object_id = 'coffee_table_tea'`), 0);
+  },
+
+  async 'something put on a table first: the deletion asks again, and then keeps it'() {
+    const lamp = randomUUID();
+    const on = { ...insert(lamp, 15), host_key: 'a:study_desk', host_x: 0, host_y: 0 };
+    const came = ['a:desk_lamp', 'a:desk_papers'];
+    const [first, second] = await overlap(commit(await revision(), [on]), destroy('study_desk', 0, came));
+    assert.equal(first.error, undefined);
+    assert.equal(second.error, 'LAYOUT_CONFLICT');
+    await b.ok(destroy('study_desk', 0, [...came, `u:${lamp}`]));
+    assert.equal(await count(`public.world_placements where id = '${lamp}' and stored and host_key is null`), 1);
+  },
+
+  async 'deleting the table first: nothing can be put on it any more'() {
+    const on = { ...insert(randomUUID(), 16), host_key: 'a:round_table', host_x: 0, host_y: 0 };
+    const at = await revision();
+    const [first, second] = await overlap(destroy('round_table', 0, ['a:round_table_tea']), commit(at, [on]));
+    assert.equal(first.error, undefined);
+    assert.equal(second.error, 'LAYOUT_REVISION_CHANGED');
+    assert.equal((await b.run(commit(at + 1, [on]))).error, 'LAYOUT_HOST_UNAVAILABLE');
+  },
+
+  async 'a deletion never waits for a row that an old tab is writing'() {
+    const id = randomUUID();
+    const at = await revision();
+    await a.ok(commit(at, [{ ...insert(id, 17), host_key: 'a:backbar_sideboard', host_x: 0, host_y: 0 }]));
+    await a.ok('begin');
+    await a.ok(`select 1 from public.world_placements where id = '${id}' for update`);
+    const sql = destroy('backbar_sideboard', 0, ['a:sideboard_canisters', `u:${id}`]);
+    assert.equal((await b.run(sql)).error, 'LAYOUT_REVISION_CHANGED');
+    assert.equal(await revision(), at + 1);
+    await a.ok('rollback');
+    await b.ok(sql);
+  },
+
   async 'an override written around the functions cannot outlive a deletion'() {
     const [first, second] = await overlap(
       `insert into public.world_object_overrides (world_id, space_id, layout_id, object_id, state, revision)
@@ -216,6 +274,42 @@ const tests = {
       destroy('side_chair', 0));
     assert.equal(first.error, undefined);
     assert.equal(second.error, 'LAYOUT_CONFLICT');
+  },
+
+  async 'eight connections move and delete the same things: every one ends up deleted, and no edit is half applied'() {
+    const objects = ['bar_stool_0', 'bar_stool_1', 'bar_stool_2', 'bar_stool_3'];
+    const lamps = objects.map(() => randomUUID());
+    await a.ok(commit(await revision(), lamps.map((id, i) => insert(id, 30 + i))));
+    const allowed = new Set(['LAYOUT_REVISION_CHANGED', 'LAYOUT_CONFLICT', 'LAYOUT_OBJECT_DELETED']);
+    let moved = 0;
+    await Promise.all(Array.from({ length: 8 }, async (_, worker) => {
+      const session = new Session();
+      await session.as(worker % 2 ? owner : member);
+      for (let i = 0; i < 200; i++) {
+        const n = (worker + i) % objects.length;
+        const object = objects[n];
+        const [at, seen, gone] = (await session.ok(`select l.revision || ',' || coalesce(o.revision, 0) || ',' ||
+            (select count(*) from public.space_layout_tombstones t where t.space_id = l.space_id and t.object_id = any ('{${objects}}'))
+          from public.world_layouts l
+          left join public.world_object_overrides o on o.world_id = l.world_id and o.object_id = '${object}'
+          where l.world_id = '${world}'`)).split(',').map(Number);
+        if (gone === objects.length) break;
+        const deletes = i > 5 && worker < 3;
+        // A move and a new color in one commit, so that half of it would be noticed.
+        const { error } = await session.run(deletes ? destroy(object, seen)
+          : commit(at, [move(object, i % 40), recolor(lamps[n], `v${worker}-${i}`)]));
+        if (error !== undefined) assert.ok(allowed.has(error), error);
+        else if (!deletes) moved += 1;
+      }
+      session.close();
+    }));
+    assert.equal(await count(`public.space_layout_tombstones where space_id = '${space}' and object_id = any ('{${objects}}')`), 4);
+    assert.equal(await count(`public.world_object_overrides where world_id = '${world}' and object_id = any ('{${objects}}')`), 0);
+    // Every furniture row carries the color of a commit that is in the log as a whole.
+    assert.equal(await count(`public.world_placements p where p.id = any ('{${lamps}}') and p.variant like 'v%' and not exists (
+      select 1 from public.world_layout_commits c, jsonb_array_elements(c.ops) op
+      where c.world_id = p.world_id and c.revision = p.layout_revision and op ->> 'variant' = p.variant)`), 0);
+    console.log(`     ${moved} moves went through before everything was gone`);
   },
 
   async 'eight connections at once: every write counts, and nobody deadlocks'() {

@@ -64,6 +64,24 @@ export const layoutRequestSchema = z.discriminatedUnion('action', [
 ]);
 export type LayoutCommitRequest = Extract<z.infer<typeof layoutRequestSchema>, { action: 'commit' }>;
 
+/** All the furniture that a world holds, and more objects than the map has. */
+const MAX_CHILD_KEYS = 1000;
+
+/**
+ * Deletes an object of the original map for good, for everybody in the space. This is a request
+ * of its own and not an operation, so that nothing can undo it, repeat it or send it along.
+ */
+export const layoutDeletionSchema = z.strictObject({
+  worldId: uuid,
+  mutationId: uuid,
+  baseVersion: z.int().positive(),
+  objectId,
+  /** What the player was shown when they confirmed. If that has changed, they are asked again. */
+  expectedObjectRevision: revision,
+  expectedChildKeys: z.array(hostKey).max(MAX_CHILD_KEYS),
+});
+export type LayoutDeletionRequest = z.infer<typeof layoutDeletionSchema>;
+
 export const layoutPlacementSchema = z.object({
   id: z.string(),
   world_id: z.string(),
@@ -137,6 +155,8 @@ export type LayoutErrorCode =
   | 'LAYOUT_CONFLICT'
   | 'LAYOUT_MUTATION_REUSED'
   | 'LAYOUT_OBJECT_DELETED'
+  | 'LAYOUT_OBJECT_LOCKED'
+  | 'LAYOUT_OBJECT_UNKNOWN'
   | 'LAYOUT_LIMIT_REACHED'
   | 'LAYOUT_REFUSED'
   | 'LAYOUT_BUSY'

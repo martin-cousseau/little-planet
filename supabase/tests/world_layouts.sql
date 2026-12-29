@@ -1,6 +1,7 @@
 -- ============================================================================
 -- supabase/tests/world_layouts.sql
--- Rollback-only PostgreSQL verification suite for LIT-157 (migration 020).
+-- Rollback-only PostgreSQL verification suite for LIT-157 and LIT-161 (migrations
+-- 020 and 023).
 --
 -- Usage:
 --   psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f supabase/tests/world_layouts.sql
@@ -134,7 +135,7 @@ begin
     'clients cannot write world_placements.' || c.name)
   from unnest(array['layout_revision', 'level_id', 'host_key', 'host_x', 'host_y', 'stored']) as c (name);
 
-  -- Only the two entry points are open, and permanent deletion is open to nobody.
+  -- Only the three entry points are open, and only to players.
   for r in
     select p.oid, p.proname, p.prosecdef, p.proconfig
     from pg_proc p
@@ -150,7 +151,7 @@ begin
     perform pg_temp.verify(not has_function_privilege('anon', r.oid, 'EXECUTE'), r.proname || ' is closed to anon');
     perform pg_temp.verify(
       has_function_privilege('authenticated', r.oid, 'EXECUTE')
-        = (r.proname in ('get_world_layout', 'apply_world_layout_ops')),
+        = (r.proname in ('get_world_layout', 'apply_world_layout_ops', 'delete_layout_object_permanently')),
       r.proname || ' has the expected grant');
   end loop;
   perform pg_temp.verify(v_n = 17, 'every function was looked at');
@@ -470,16 +471,12 @@ begin
     '[{"op": "object.store", "object_id": "spaceship"}]'))).error = 'LAYOUT_OBJECT_UNKNOWN', 'unknown objects');
 
   -- --------------------------------------------------------------------------
-  -- 9. Deleting forever. As the owner of the database only, for now.
+  -- 9. Deleting forever
   -- --------------------------------------------------------------------------
-  perform pg_temp.verify((pg_temp.act(p.uid, pg_temp.delete_sql(v_world, 'study_desk', 0, '{}'), p.role)).error
-    like 'permission denied for function%', 'no client can delete forever: ' || p.role)
-  from (values (v_owner, 'authenticated'), (v_member, 'authenticated'), (v_owner, 'anon'),
-    (v_owner, 'service_role')) as p (uid, role);
+  perform pg_temp.verify((pg_temp.act(v_owner, pg_temp.delete_sql(v_world, 'study_desk', 0, '{}'), p.role)).error
+    like 'permission denied for function%', 'only players can delete forever, not ' || p.role)
+  from unnest(array['anon', 'service_role']) as p (role);
 
-  -- What the function does once it is granted.
-  grant execute on function public.delete_layout_object_permanently(uuid, text, bigint, text[], uuid)
-    to authenticated;
   perform pg_temp.act(v_owner, pg_temp.commit_sql(v_world, pg_temp.revision(v_world), jsonb_build_array(
     jsonb_build_object('op', 'furniture.update', 'id', v_chair) || pg_temp.geometry(9, 6, 'a:study_desk'),
     '{"op": "object.set", "object_id": "study_desk", "level_id": "mezzanine", "pos_x": 9, "pos_y": 6, "rotation": 0, "host_key": null}'::jsonb)));
@@ -634,6 +631,129 @@ begin
     and not exists (select 1 from public.world_placements where space_id in (v_space, v_other_space))
     and not exists (select 1 from public.world_layouts where space_id in (v_space, v_other_space)),
     'a space takes everything with it');
+
+end;
+$test$;
+
+-- ----------------------------------------------------------------------------
+-- 13. Deleting forever, in the cases that are easy to forget (023)
+-- ----------------------------------------------------------------------------
+do $test$
+declare
+  v_owner uuid := gen_random_uuid();
+  v_member uuid := gen_random_uuid();
+  v_outsider uuid := gen_random_uuid();
+  v_space uuid := gen_random_uuid();
+  v_other_space uuid := gen_random_uuid();
+  v_world uuid := gen_random_uuid();
+  v_quiet_world uuid := gen_random_uuid();
+  v_plain_world uuid := gen_random_uuid();
+  c_layout constant text := 'sunlit-conservatory-coffee-loft';
+  v_tea uuid := gen_random_uuid();
+  v_vase uuid := gen_random_uuid();
+  v_rev bigint;
+  v_json jsonb;
+  r record;
+begin
+  insert into auth.users (id) values (v_owner), (v_member), (v_outsider);
+  insert into public.profiles (id) values (v_owner), (v_member), (v_outsider);
+  insert into public.spaces (id) values (v_space), (v_other_space);
+  insert into public.space_members (space_id, user_id, role)
+  values (v_space, v_owner, 'owner'), (v_space, v_member, 'member'), (v_other_space, v_outsider, 'owner');
+  insert into public.worlds (id, space_id, slug, title, is_default) values
+    (v_world, v_space, 'home', 'Home', true), (v_plain_world, v_space, 'annex', 'Annex', false),
+    (v_quiet_world, v_space, 'university-coffee-atrium', 'Atrium', false);
+  -- Back to the version that has shipped.
+  update public.layout_definitions set base_version = 1 where layout_id = c_layout;
+
+  -- Who may not, and what makes no sense.
+  perform pg_temp.verify((pg_temp.act(a.uid, pg_temp.delete_sql(a.world, a.object, 0, '{}'), 'authenticated', a.anonymous))
+    .error = a.expected, 'refuses with ' || a.expected || ': ' || a.object)
+  from (values
+    (v_outsider, v_world, 'floor_lamp', false, 'FORBIDDEN'),
+    (v_owner, v_world, 'floor_lamp', true, 'AUTH_REQUIRED'),
+    (null::uuid, v_world, 'floor_lamp', false, 'AUTH_REQUIRED'),
+    (v_owner, gen_random_uuid(), 'floor_lamp', false, 'FORBIDDEN'),
+    (v_owner, v_plain_world, 'floor_lamp', false, 'LAYOUT_NOT_AVAILABLE'),
+    (v_owner, v_world, 'spaceship', false, 'LAYOUT_OBJECT_UNKNOWN'),
+    (v_owner, v_world, 'loft_fascia', false, 'LAYOUT_OBJECT_LOCKED'),
+    (v_owner, v_world, 'floor_edges', false, 'LAYOUT_OBJECT_LOCKED')
+  ) as a (uid, world, object, anonymous, expected);
+  perform pg_temp.verify((pg_temp.act(v_owner, format('select public.delete_layout_object_permanently(%s)', a.args))).error
+    = 'INVALID_LAYOUT_INPUT', 'refuses missing arguments: ' || a.args)
+  from (values
+    (format('%L, null, 0, ''{}'', %L', v_world, gen_random_uuid())),
+    (format('%L, ''floor_lamp'', null, ''{}'', %L', v_world, gen_random_uuid())),
+    (format('%L, ''floor_lamp'', 0, null, %L', v_world, gen_random_uuid())),
+    (format('%L, ''floor_lamp'', 0, ''{null}'', %L', v_world, gen_random_uuid())),
+    (format('%L, ''floor_lamp'', 0, ''{}'', null', v_world))) as a (args);
+  perform pg_temp.verify(not exists (select 1 from public.space_layout_tombstones where space_id = v_space)
+    and not exists (select 1 from public.world_layouts where space_id = v_space), 'none of that left a trace');
+
+  -- The owner may, and somebody who is looking at an untouched world hears about it.
+  select * into r from pg_temp.act(v_owner, pg_temp.delete_sql(v_world, 'floor_lamp', 0, '{}'));
+  perform pg_temp.verify(r.error is null and r.result::jsonb -> 'deleted_object_ids' = '["floor_lamp"]'
+    and pg_temp.revision(v_world) = 1, 'the owner deletes a lamp: ' || coalesce(r.error, ''));
+  perform pg_temp.verify(pg_temp.revision(v_quiet_world) = 1 and pg_temp.revision(v_plain_world) is null,
+    'a world without edits has a revision to announce, a world without a map has none');
+
+  -- From storage, where the member has put it first.
+  perform pg_temp.act(v_owner, pg_temp.commit_sql(v_world, 1, '[{"op": "object.store", "object_id": "armchair"}]'));
+  perform pg_temp.verify((pg_temp.act(v_member, pg_temp.delete_sql(v_world, 'armchair', 0, '{}'))).error
+    = 'LAYOUT_CONFLICT', 'storing something is a change to it');
+  select * into r from pg_temp.act(v_member, pg_temp.delete_sql(v_world, 'armchair', 2, '{}'));
+  perform pg_temp.verify(r.error is null
+    and not exists (select 1 from public.world_object_overrides where world_id = v_world and object_id = 'armchair'),
+    'the member deletes something out of storage: ' || coalesce(r.error, ''));
+
+  -- Whatever is not allowed into storage does not get there on the back of a table.
+  select * into r from pg_temp.act(v_member, pg_temp.commit_sql(v_world, 3, jsonb_build_array(
+    '{"op": "object.set", "object_id": "lounge_steps", "level_id": "ground", "pos_x": 0, "pos_y": 0, "rotation": 0, "host_key": "a:coffee_table"}'::jsonb,
+    pg_temp.insert_op(v_tea, 6, 6, 'a:coffee_table'))));
+  perform pg_temp.verify(r.error is null, 'the steps end up on a table: ' || coalesce(r.error, ''));
+  perform pg_temp.verify((pg_temp.act(v_owner, pg_temp.delete_sql(v_world, 'coffee_table', 0,
+    array['a:coffee_table_tea', 'a:lounge_steps', 'u:' || v_tea]))).error is null, 'the table goes');
+  perform pg_temp.verify((select jsonb_object_agg(object_id, state) from public.world_object_overrides where world_id = v_world)
+    = '{"coffee_table_tea": "stored", "lounge_steps": "default"}', 'the steps are back in their own place');
+  perform pg_temp.verify((select stored and host_key is null and (tile_x, tile_y) = (6, 6) and variant = 'oak'
+    from public.world_placements where id = v_tea), 'furniture is kept with all that it was');
+
+  -- An older client deletes what a newer one already shows as something else.
+  insert into public.layout_objects (layout_id, object_id, replaces_id, movable, deletable) values
+    (c_layout, 'test_round_v2', 'round_table', true, true), (c_layout, 'test_wall', 'blue_planter', true, false);
+  v_rev := pg_temp.revision(v_world);
+  select * into r from pg_temp.act(v_member, pg_temp.commit_sql(v_world, v_rev, jsonb_build_array(
+    '{"op": "object.set", "object_id": "test_round_v2", "level_id": "ground", "pos_x": 9, "pos_y": 20, "rotation": 0, "host_key": null}'::jsonb,
+    '{"op": "object.set", "object_id": "mantel_clock", "level_id": "ground", "pos_x": 0, "pos_y": 0, "rotation": 0, "host_key": "a:test_round_v2"}'::jsonb,
+    pg_temp.insert_op(v_vase, 9, 20, 'a:test_round_v2'))));
+  perform pg_temp.verify(r.error is null, 'the new table is in use: ' || coalesce(r.error, ''));
+  perform pg_temp.verify((pg_temp.act(v_owner, pg_temp.delete_sql(v_world, 'round_table', 0,
+    array['a:round_table_tea']))).error = 'LAYOUT_CONFLICT', 'moving the new form is a change to the old one');
+  perform pg_temp.verify((pg_temp.act(v_owner, pg_temp.delete_sql(v_world, 'round_table', v_rev + 1,
+    array['a:round_table_tea']))).error = 'LAYOUT_CONFLICT', 'and so is using it');
+  select * into r from pg_temp.act(v_owner, pg_temp.delete_sql(v_world, 'round_table', v_rev + 1,
+    array['a:mantel_clock', 'a:round_table_tea', 'u:' || v_vase]));
+  perform pg_temp.verify(r.error is null and r.result::jsonb -> 'deleted_object_ids'
+    = '["armchair", "coffee_table", "floor_lamp", "round_table", "test_round_v2"]',
+    'both forms are gone: ' || coalesce(r.error, r.result));
+  perform pg_temp.verify(not exists (select 1 from public.world_object_overrides
+      where space_id = v_space and object_id in ('round_table', 'test_round_v2'))
+    and not exists (select 1 from public.world_object_overrides where space_id = v_space and host_key is not null)
+    and not exists (select 1 from public.world_placements where space_id = v_space and host_key is not null)
+    and (select stored from public.world_placements where id = v_vase), 'and nothing is left standing on either');
+  perform pg_temp.verify((pg_temp.act(v_owner, pg_temp.commit_sql(v_world, v_rev + 2,
+    '[{"op": "object.store", "object_id": "sofa"}]'))).error is null, 'the room can still be edited');
+  perform pg_temp.verify((pg_temp.act(v_owner, pg_temp.delete_sql(v_world, 'blue_planter', 0, '{}'))).error
+    = 'LAYOUT_OBJECT_LOCKED', 'nothing is deleted that has become part of the building');
+
+  -- Receipts do not pile up here either.
+  update public.world_layouts set revision = 1000 where world_id = v_world;
+  insert into public.world_layout_commits (world_id, mutation_id, space_id, revision, actor_id, ops)
+  select v_world, gen_random_uuid(), v_space, 700 + n, v_owner, '[]' from generate_series(1, 250) n;
+  select * into r from pg_temp.act(v_owner, pg_temp.delete_sql(v_world, 'side_table', 0, '{}'));
+  perform pg_temp.verify(r.error is null
+    and (select (count(*), max(revision)) = (200, 1001::bigint) from public.world_layout_commits where world_id = v_world),
+    'the newest 200 receipts are kept');
 
   raise notice 'ALL WORLD_LAYOUTS_SQL_ASSERTIONS_PASSED';
 end;
