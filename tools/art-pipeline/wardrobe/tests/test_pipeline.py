@@ -40,6 +40,9 @@ from wardrobe.key_and_slice import chroma_key_magenta, key_and_slice_sheet
 from wardrobe.process_garment import run_pipeline
 from wardrobe.register import register_sheet, shift_array
 from wardrobe.regions import (
+    accessory_roi_mask,
+    get_cell_region,
+    load_regions,
     build_cell_region_mask,
     derive_cell_region,
     extract_region_sheet,
@@ -630,6 +633,103 @@ class TestEndToEndPipeline(unittest.TestCase):
             loaded_cat = load_catalog(cat_path)
             self.assertEqual(len(loaded_cat["items"]), 1)
             self.assertEqual(loaded_cat["items"][0]["id"], "terracotta-hoodie")
+
+
+class TestAccessoryRoi(unittest.TestCase):
+    def _sheet_with_glasses_and_body_jitter(self):
+        base = make_synthetic_sheet()
+        base_arr = np.asarray(base, dtype=np.uint8)
+        with_acc = base_arr.copy()
+        glasses_gold = (216, 155, 98, 255)
+        jitter = (20, 210, 40, 255)
+        for r in range(ROWS):
+            for c in range(COLS):
+                cell = get_cell(with_acc, r, c)
+                if r < 2:
+                    cell[34:39, 40:46] = glasses_gold
+                    cell[34:39, 50:56] = glasses_gold
+                # Body redraw jitter: a connected patch on the trousers and one on the shoes.
+                cell[106:110, 42:47] = jitter
+                cell[128:131, 38:42] = jitter
+        return base_arr, with_acc, glasses_gold, jitter
+
+    def test_head_roi_drops_body_jitter_and_keeps_glasses(self) -> None:
+        base_arr, with_acc, glasses_gold, _ = self._sheet_with_glasses_and_body_jitter()
+        full = np.asarray(
+            extract_region_sheet(with_acc, "male", "accessory", base_sheet=base_arr), dtype=np.uint8
+        )
+        head = np.asarray(
+            extract_region_sheet(
+                with_acc, "male", "accessory", base_sheet=base_arr, accessory_roi="head"
+            ),
+            dtype=np.uint8,
+        )
+        f00 = get_cell(full, 0, 0)
+        h00 = get_cell(head, 0, 0)
+        self.assertGreater(int(f00[107, 44, 3]), 0)
+        self.assertEqual(tuple(int(v) for v in h00[36, 43]), glasses_gold)
+        self.assertEqual(int(h00[107, 44, 3]), 0)
+        self.assertEqual(int(h00[129, 40, 3]), 0)
+
+    def test_torso_roi_drops_head_and_keeps_body_items(self) -> None:
+        base_arr, with_acc, _, jitter = self._sheet_with_glasses_and_body_jitter()
+        torso = np.asarray(
+            extract_region_sheet(
+                with_acc, "male", "accessory", base_sheet=base_arr, accessory_roi="torso"
+            ),
+            dtype=np.uint8,
+        )
+        t00 = get_cell(torso, 0, 0)
+        self.assertEqual(int(t00[36, 43, 3]), 0)
+        self.assertEqual(tuple(int(v) for v in t00[107, 44]), jitter)
+
+    def test_full_roi_matches_default_and_invalid_roi_raises(self) -> None:
+        base_arr, with_acc, _, _ = self._sheet_with_glasses_and_body_jitter()
+        default = np.asarray(
+            extract_region_sheet(with_acc, "female", "accessory", base_sheet=base_arr), dtype=np.uint8
+        )
+        full = np.asarray(
+            extract_region_sheet(
+                with_acc, "female", "accessory", base_sheet=base_arr, accessory_roi="full"
+            ),
+            dtype=np.uint8,
+        )
+        self.assertTrue(bool(np.array_equal(default, full)))
+        with self.assertRaises(ValueError):
+            extract_region_sheet(
+                with_acc, "female", "accessory", base_sheet=base_arr, accessory_roi="legs"
+            )
+
+    def test_roi_masks_overlap_around_the_neck(self) -> None:
+        regions = load_regions()
+        cell = get_cell_region(regions, "female", 0, 0)
+        head = accessory_roi_mask(cell, "head")
+        torso = accessory_roi_mask(cell, "torso")
+        self.assertTrue(bool(head[cell["neckY"], 48]))
+        self.assertTrue(bool(torso[cell["neckY"], 48]))
+        self.assertFalse(bool(head[120, 48]))
+        self.assertFalse(bool(torso[10, 48]))
+
+
+class TestEraseBeforePastePreview(unittest.TestCase):
+    def test_preview_erases_painted_bottom_outside_new_patch(self) -> None:
+        from wardrobe.process_garment import _build_recomposited_preview
+
+        base = make_synthetic_sheet()
+        regions = make_synthetic_regions(base, presentation="female")
+        patch = Image.new("RGBA", base.size, (0, 0, 0, 0))
+        preview = _build_recomposited_preview(base, base, patch, "female", "bottom", regions)
+        base_arr = np.asarray(base, dtype=np.uint8)
+        prev_arr = np.asarray(preview, dtype=np.uint8)
+        cell_region = get_cell_region(regions, "female", 0, 0)
+        mask = build_cell_region_mask(cell_region, "bottom")
+        base_cell = get_cell(base_arr, 0, 0)
+        prev_cell = get_cell(prev_arr, 0, 0)
+        inside = mask & (base_cell[..., 3] > 0)
+        self.assertGreater(int(np.count_nonzero(inside)), 0)
+        self.assertEqual(int(prev_cell[..., 3][inside].max()), 0)
+        outside = ~mask
+        self.assertTrue(bool(np.array_equal(prev_cell[outside], base_cell[outside])))
 
 
 if __name__ == "__main__":

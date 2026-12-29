@@ -34,6 +34,8 @@ try:
         SHEET_H,
         SHEET_W,
         VALID_GROUPS,
+        get_cell,
+        set_cell,
         VALID_PRESENTATIONS,
         default_base_sheet_path,
         default_output_path,
@@ -42,7 +44,7 @@ try:
     )
     from .key_and_slice import SliceResult, key_and_slice_sheet
     from .register import RegistrationResult, register_sheet
-    from .regions import extract_region_sheet, load_regions
+    from .regions import build_cell_region_mask, extract_region_sheet, get_cell_region, load_regions
     from .validate import ValidationReport, validate_sheet
 except ImportError:  # pragma: no cover - direct CLI invocation
     from catalog import load_catalog, save_catalog, upsert_item  # type: ignore
@@ -57,6 +59,8 @@ except ImportError:  # pragma: no cover - direct CLI invocation
         SHEET_H,
         SHEET_W,
         VALID_GROUPS,
+        get_cell,
+        set_cell,
         VALID_PRESENTATIONS,
         default_base_sheet_path,
         default_output_path,
@@ -65,7 +69,7 @@ except ImportError:  # pragma: no cover - direct CLI invocation
     )
     from key_and_slice import SliceResult, key_and_slice_sheet  # type: ignore
     from register import RegistrationResult, register_sheet  # type: ignore
-    from regions import extract_region_sheet, load_regions  # type: ignore
+    from regions import build_cell_region_mask, extract_region_sheet, get_cell_region, load_regions  # type: ignore
     from validate import ValidationReport, validate_sheet  # type: ignore
 
 CLI_SLOTS = ("top", "bottom", "accessory", "shoes", "hair", "hair-sheet", "hair_front")
@@ -117,6 +121,22 @@ def _sample_palette_hint(sheet: Image.Image, fallback: str = "#8A7F78") -> str:
     return f"#{med[0]:02X}{med[1]:02X}{med[2]:02X}"
 
 
+def _erase_region(
+    sheet_arr: np.ndarray,
+    presentation: str,
+    slot: str,
+    regions: Dict[str, Any],
+) -> None:
+    """Clear the body region owned by a top/bottom patch, mirroring runtime erase-before-paste."""
+    for row in range(ROWS):
+        for col in range(COLS):
+            cell_region = get_cell_region(regions, presentation, row, col)
+            mask = build_cell_region_mask(cell_region, slot)
+            cell = get_cell(sheet_arr, row, col)
+            cell[mask] = 0
+            set_cell(sheet_arr, row, col, cell)
+
+
 def _build_recomposited_preview(
     base_sheet: Image.Image,
     registered_sheet: Image.Image,
@@ -125,7 +145,12 @@ def _build_recomposited_preview(
     slot: str,
     regions: Dict[str, Any],
 ) -> Image.Image:
-    """Composite extracted patch onto the base sheet following runtime layer order."""
+    """Composite extracted patch onto the base sheet following runtime layer order.
+
+    Runtime order: hairBase -> erase bottom region + bottom patch -> erase top region +
+    top patch -> shoes -> hairFront -> accessory. Top and bottom previews erase the
+    owned region first, exactly like the runtime compositor.
+    """
     if slot == "hair-sheet":
         # Exact runtime compositeOrder: hairBase (new hair sheet) -> base bottom -> base top -> new hairFront.
         # Exclude the base sheet's own long hair_front pixels from base_top so base hair baked onto
@@ -149,10 +174,13 @@ def _build_recomposited_preview(
         comp.alpha_composite(new_hair_front)
         return comp
 
-    comp = base_sheet.convert("RGBA").copy()
+    comp_arr = to_rgba_array(base_sheet).copy()
+    if slot in ("top", "bottom"):
+        _erase_region(comp_arr, presentation, slot, regions)
+    comp = Image.fromarray(comp_arr, mode="RGBA")
     comp.alpha_composite(extracted.convert("RGBA"))
-    if slot == "top":
-        # Restore base hair_front matte over the new top, matching runtime compositeOrder
+    if slot in ("top", "bottom"):
+        # Restore base hair_front over the new garment, matching runtime compositeOrder.
         base_hair_front = extract_region_sheet(
             base_sheet,
             presentation,
@@ -161,7 +189,6 @@ def _build_recomposited_preview(
         )
         comp.alpha_composite(base_hair_front)
     return comp
-
 
 def _make_checkerboard(width: int, height: int, tile: int = 16) -> Image.Image:
     yy, xx = np.indices((height, width))
@@ -329,6 +356,7 @@ def run_pipeline(
     over_waist: int = 0,
     extend_below: int = 0,
     hair_front_output: Optional[Path] = None,
+    accessory_roi: str = "full",
     repo_root: Path = REPO_ROOT,
 ) -> PipelineResult:
     """Execute the complete NB3 wardrobe/hair processing pipeline."""
@@ -361,6 +389,7 @@ def run_pipeline(
         base_sheet=base_img,
         over_waist=over_waist,
         extend_below=extend_below,
+        accessory_roi=accessory_roi,
     )
 
     # 4. Build re-composited preview on base sheet
@@ -551,6 +580,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Extend top region downward below waist by N pixels (long coats/dresses)",
     )
     parser.add_argument(
+        "--roi",
+        choices=("head", "torso", "full"),
+        default="full",
+        help=(
+            "Accessory slot only: limit diff extraction to the head zone (glasses, hats, "
+            "headbands), the torso zone (scarves, bags, held items), or the full cell (default)"
+        ),
+    )
+    parser.add_argument(
         "--hair-front-output",
         type=Path,
         default=None,
@@ -584,6 +622,7 @@ def main(argv: List[str] | None = None) -> int:
         over_waist=args.over_waist,
         extend_below=args.extend_below,
         hair_front_output=args.hair_front_output,
+        accessory_roi=args.roi,
     )
 
     summary = result.registration.summary()

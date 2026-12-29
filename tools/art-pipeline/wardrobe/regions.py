@@ -638,6 +638,32 @@ def _extract_hair_component_mask(
     return connected | outline
 
 
+ACCESSORY_ROIS = ("head", "torso", "full")
+
+
+def accessory_roi_mask(cell_region: Dict[str, Any], roi: str) -> np.ndarray:
+    """Boolean (144, 96) mask limiting accessory diff extraction to one body zone.
+
+    - "head": rows above the neck line plus a small margin (glasses, hats, headbands, visors).
+    - "torso": from just above the neck line down to the feet (scarves, bags, held items).
+    - "full": the whole cell (default, unchanged behaviour).
+
+    The head and torso zones overlap by a few rows around the neck so a scarf or
+    necklace sitting on the neck line is never cut by the zone boundary.
+    """
+    if roi not in ACCESSORY_ROIS:
+        raise ValueError(f"Unsupported accessory roi {roi!r}; expected one of {ACCESSORY_ROIS}")
+    mask = np.ones((CELL_H, CELL_W), dtype=bool)
+    if roi == "full":
+        return mask
+    yy = np.indices((CELL_H, CELL_W))[0]
+    neck_y = int(cell_region["neckY"])
+    overlap = max(2, int(cell_region.get("overlapPx", 2)))
+    if roi == "head":
+        return yy < neck_y + overlap + 2
+    return yy >= max(0, neck_y - overlap - 2)
+
+
 def extract_accessory_cell(
     reg_cell: np.ndarray,
     base_cell: np.ndarray,
@@ -645,6 +671,7 @@ def extract_accessory_cell(
     alpha_delta_thresh: int = 40,
     color_delta_thresh: float = 38.0,
     min_component_pixels: int = 6,
+    roi_mask: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """Extract an accessory patch from a registered cell by diffing against the base cell.
 
@@ -683,6 +710,8 @@ def extract_accessory_cell(
     soft_support = added_alpha | (both_visible & (rgb_dist >= color_delta_thresh * 0.55))
     closed = binary_close(raw_diff, connectivity=4, iterations=1) & soft_support
     cleaned = remove_small_components(raw_diff | closed, min_size=min_component_pixels, connectivity=8)
+    if roi_mask is not None:
+        cleaned = cleaned & roi_mask
 
     if not np.any(cleaned):
         return np.zeros_like(reg)
@@ -692,6 +721,8 @@ def extract_accessory_cell(
     neighbor = dilate_4(cleaned) & (~cleaned) & (reg_a > 64)
     outline_support = (l < 0.30) | (rgb_dist >= color_delta_thresh * 0.65) | added_alpha
     final_mask = cleaned | (neighbor & outline_support)
+    if roi_mask is not None:
+        final_mask = final_mask & roi_mask
 
     out = np.zeros_like(reg)
     out[final_mask] = reg[final_mask]
@@ -711,6 +742,7 @@ def extract_region_sheet(
     alpha_delta_thresh: int = 40,
     color_delta_thresh: float = 38.0,
     min_component_pixels: int = 6,
+    accessory_roi: str = "full",
 ) -> Image.Image:
     """Extract a slot patch (or full hair sheet) from a registered 288x576 RGBA sheet."""
     if slot not in VALID_EXTRACT_SLOTS:
@@ -731,15 +763,26 @@ def extract_region_sheet(
         if base_sheet is None:
             raise ValueError("base_sheet is required for accessory diff extraction")
         base_arr = to_rgba_array(base_sheet)
+        if accessory_roi not in ACCESSORY_ROIS:
+            raise ValueError(
+                f"Unsupported accessory roi {accessory_roi!r}; expected one of {ACCESSORY_ROIS}"
+            )
+        roi_regions = regions if regions is not None else load_regions()
         out_arr = np.zeros_like(reg_arr)
         for row in range(ROWS):
             for col in range(COLS):
+                roi_mask = None
+                if accessory_roi != "full":
+                    roi_mask = accessory_roi_mask(
+                        get_cell_region(roi_regions, presentation, row, col), accessory_roi
+                    )
                 acc_cell = extract_accessory_cell(
                     get_cell(reg_arr, row, col),
                     get_cell(base_arr, row, col),
                     alpha_delta_thresh=alpha_delta_thresh,
                     color_delta_thresh=color_delta_thresh,
                     min_component_pixels=min_component_pixels,
+                    roi_mask=roi_mask,
                 )
                 set_cell(out_arr, row, col, acc_cell)
         return Image.fromarray(out_arr, mode="RGBA")

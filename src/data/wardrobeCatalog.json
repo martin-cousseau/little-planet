@@ -29,6 +29,10 @@
       "sheets": {
         "male": "/assets/characters/hair/male_soft_bob_nb3_4x3.png",
         "female": "/assets/characters/female_nb3_4x3.png"
+      },
+      "hairFrontSheets": {
+        "male": "/assets/characters/wardrobe/hair-front/male_soft_bob_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/hair-front/female_soft_bob_nb3_4x3.png"
       }
     },
     {
@@ -44,6 +48,10 @@
       "sheets": {
         "male": "/assets/characters/hair/male_wavy_long_nb3_4x3.png",
         "female": "/assets/characters/hair/female_wavy_long_nb3_4x3.png"
+      },
+      "hairFrontSheets": {
+        "male": "/assets/characters/wardrobe/hair-front/male_wavy_long_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/hair-front/female_wavy_long_nb3_4x3.png"
       }
     },
     {
@@ -59,6 +67,10 @@
       "sheets": {
         "male": "/assets/characters/male_nb3_4x3.png",
         "female": "/assets/characters/hair/female_messy_crop_nb3_4x3.png"
+      },
+      "hairFrontSheets": {
+        "male": "/assets/characters/wardrobe/hair-front/male_messy_crop_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/hair-front/female_messy_crop_nb3_4x3.png"
       }
     },
     {
@@ -74,6 +86,10 @@
       "sheets": {
         "male": "/assets/characters/hair/male_high_bun_nb3_4x3.png",
         "female": "/assets/characters/hair/female_high_bun_nb3_4x3.png"
+      },
+      "hairFrontSheets": {
+        "male": "/assets/characters/wardrobe/hair-front/male_high_bun_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/hair-front/female_high_bun_nb3_4x3.png"
       }
     },
     {
@@ -89,6 +105,10 @@
       "sheets": {
         "male": "/assets/characters/hair/male_curly_puff_nb3_4x3.png",
         "female": "/assets/characters/hair/female_curly_puff_nb3_4x3.png"
+      },
+      "hairFrontSheets": {
+        "male": "/assets/characters/wardrobe/hair-front/male_curly_puff_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/hair-front/female_curly_puff_nb3_4x3.png"
       }
     },
     {
@@ -104,6 +124,10 @@
       "sheets": {
         "male": "/assets/characters/hair/male_side_part_nb3_4x3.png",
         "female": "/assets/characters/hair/female_side_part_nb3_4x3.png"
+      },
+      "hairFrontSheets": {
+        "male": "/assets/characters/wardrobe/hair-front/male_side_part_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/hair-front/female_side_part_nb3_4x3.png"
       }
     },
     {
@@ -118,6 +142,9 @@
       "paletteHint": "#4E342B",
       "sheets": {
         "female": "/assets/characters/hair/female_short_curly_nb3_4x3.png"
+      },
+      "hairFrontSheets": {
+        "female": "/assets/characters/wardrobe/hair-front/female_short_curly_nb3_4x3.png"
       }
     },
     {
@@ -166,7 +193,10 @@
       ],
       "group": "classic",
       "paletteHint": "#44322C",
-      "sheets": {}
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_top_espresso-tee_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_top_espresso-tee_nb3_4x3.png"
+      }
     },
     {
       "id": "denim-overshirt",
@@ -214,7 +244,10 @@
       ],
       "group": "classic",
       "paletteHint": "#41597A",
-      "sheets": {}
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_bottom_indigo-jeans_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_bottom_indigo-jeans_nb3_4x3.png"
+      }
     },
     {
       "id": "camel-chinos",
@@ -274,7 +307,10 @@
       ],
       "group": "classic",
       "paletteHint": "#D89B62",
-      "sheets": {}
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_accessory_round-glasses_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_accessory_round-glasses_nb3_4x3.png"
+      }
     },
     {
       "id": "headset",
@@ -323,6 +359,32 @@
       "group": "classic",
       "paletteHint": "#5B9E8D",
       "sheets": {}
+    },
+    {
+      "id": "dinner-jacket",
+      "slot": "top",
+      "label": "Dinner Jacket",
+      "presentations": [
+        "male"
+      ],
+      "group": "formal",
+      "paletteHint": "#6B2F3E",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_top_dinner-jacket_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "blazer",
+      "slot": "top",
+      "label": "Structured Blazer",
+      "presentations": [
+        "female"
+      ],
+      "group": "formal",
+      "paletteHint": "#3D4A63",
+      "sheets": {
+        "female": "/assets/characters/wardrobe/female_top_blazer_nb3_4x3.png"
+      }
     }
   ],
   "sets": [

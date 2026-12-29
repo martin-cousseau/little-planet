@@ -15,6 +15,10 @@ import {
   type WardrobeCatalog,
 } from '@/data/wardrobeCatalog';
 import {
+  getWardrobeSheetRegionMask,
+  type WardrobeRegionSlot,
+} from '@/engine/wardrobeRegionMask';
+import {
   createCanvas,
   isValidNb3Sheet,
   loadImage,
@@ -784,11 +788,43 @@ export function compositeHairFrontMatte(
 }
 
 /**
+ * Clears every pixel of `dst` inside the body region owned by `slot` (erase-before-paste).
+ *
+ * Region patches are opaque only where the generated garment sheet has pixels. When the
+ * new garment is narrower or shorter than the painted one (jeans under a flared skirt,
+ * a tee under a longer overshirt hem), plain source-over leaves the painted garment
+ * visible around the patch. Erasing the owned region first removes it. Hair that falls
+ * over the region is restored afterwards by the hairFront layer.
+ *
+ * Returns false (and leaves `dst` untouched) when no mask exists for the buffer size.
+ */
+export function eraseWardrobeRegion(
+  dst: Uint8ClampedArray,
+  width: number,
+  height: number,
+  presentation: AvatarPresentation,
+  slot: WardrobeRegionSlot,
+): boolean {
+  const mask = getWardrobeSheetRegionMask(presentation, slot, width, height);
+  if (!mask) return false;
+  const pixels = Math.min(mask.length, Math.floor(dst.length / 4));
+  for (let i = 0; i < pixels; i++) {
+    if (mask[i] === 0) continue;
+    const o = i * 4;
+    dst[o] = 0;
+    dst[o + 1] = 0;
+    dst[o + 2] = 0;
+    dst[o + 3] = 0;
+  }
+  return true;
+}
+
+/**
  * Pure deterministic NB3 layered compositor. Applies layers in the exact canonical
  * `WARDROBE_COMPOSITE_ORDER`:
  *   1. hairBase  — skin + hair recolor; top/bottom recolor only when no NB3 patch replaces them
- *   2. bottom    — NB3 bottom region patch, if present
- *   3. top       — NB3 top region patch, if present
+ *   2. bottom    — erase the bottom region, then the NB3 bottom patch, if present
+ *   3. top       — erase the top region, then the NB3 top patch, if present
  *   4. shoes     — NB3 shoe patch, if present
  *   5. hairFront — recolored hairBase pixels masked by hairFront alpha matte
  *   6. accessory — NB3 accessory patch if present, else sets `usedProceduralAccessory`
@@ -808,6 +844,15 @@ export function compositeNb3LayerBuffers(
   });
 
   const out = new Uint8ClampedArray(recoloredHairBase);
+  // Erase-before-paste: clear the regions owned by the NB3 patches from the base
+  // BEFORE any patch is drawn, so a later top erase never removes bottom pixels
+  // already pasted into the waist overlap.
+  if (buffers.bottom) {
+    eraseWardrobeRegion(out, width, height, palette.presentation, 'bottom');
+  }
+  if (buffers.top) {
+    eraseWardrobeRegion(out, width, height, palette.presentation, 'top');
+  }
   const appliedLayers: CompositeLayer[] = [];
   let usedProceduralAccessory = false;
 
