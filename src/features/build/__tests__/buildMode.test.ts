@@ -8,7 +8,9 @@ import { deriveCamera } from '../../shared/worldView';
 import { useBuildStore } from '../buildStore';
 import { CATALOG, CATALOG_CATEGORIES, findCatalogItem, type Rotation } from '../catalog';
 import { furnitureArt } from '../furnitureArt';
-import { checkPlacement, depthOrder, originForTile, pickPlacementTile, withFurniture } from '../placement';
+import {
+  checkPlacement, depthOrder, originForTile, pickPlacementTile, settlePlacements, withFurniture, type Placed,
+} from '../placement';
 
 const { grid } = createAtriumWorld();
 const SOFA = 'lp2_linen_sofa';
@@ -260,6 +262,71 @@ describe('saving', () => {
       : undefined);
     await store().hydrate(SCOPE);
     expect(store().placements.map((row) => row.id)).toEqual(['a']);
+  });
+});
+
+describe('settling on a floor that has changed', () => {
+  const row = (id: string, catalog_item_id: string, elevation: number, at = OPEN, rotation: Rotation = 0): Placed =>
+    ({ id, catalog_item_id, tile_x: at.x, tile_y: at.y, elevation, rotation });
+  const heights = (rows: readonly Placed[]) => Object.fromEntries(rows.map(({ id, elevation }) => [id, elevation]));
+  const LOUNGE = { x: 12, y: 30 };
+  /** Inside the back wall, where nothing can be placed any more. */
+  const WALL = { x: 20, y: 0 };
+
+  it('puts items on the floor, and small things on the table below them', () => {
+    const rows = [
+      row('lamp', LAMP, 1.64), row('table', TABLE, 0.69), row('sofa', SOFA, 0, LOUNGE), row('alone', LAMP, 0.3, { x: 26, y: 26 }),
+    ];
+    const settled = settlePlacements(grid, rows);
+    expect(heights(settled)).toEqual({ lamp: 0.95, table: 0, sofa: 0.69, alone: 0 });
+    expect(heights(settlePlacements(grid, [...rows].reverse()))).toEqual(heights(settled));
+    expect(rows[1]!.elevation).toBe(0.69);
+  });
+
+  it('keeps a lamp on its table when only one of them was saved on the new floor', () => {
+    for (const [lamp, table] of [[0.95, 0.69], [1.64, 0]] as const) {
+      expect(heights(settlePlacements(grid, [row('lamp', LAMP, lamp), row('table', TABLE, table)])))
+        .toEqual({ lamp: 0.95, table: 0 });
+    }
+  });
+
+  it('changes nothing the second time, and nothing that was placed here', () => {
+    const settled = settlePlacements(grid, [row('lamp', LAMP, 3), row('table', TABLE, 2)]);
+    expect(settlePlacements(grid, settled)).toBe(settled);
+    place(TABLE);
+    place(LAMP);
+    place(SOFA, LOUNGE.x, LOUNGE.y);
+    expect(store().placements).toHaveLength(3);
+    expect(settlePlacements(grid, store().placements)).toBe(store().placements);
+  });
+
+  it('happens on load, whichever of the floor and the furniture comes first, and is never saved', async () => {
+    const saved = [row('sofa', SOFA, 0, LOUNGE), row('table', TABLE, 0.69)];
+    const calls = mockProxy((call) => (call.method === 'select' ? saved : undefined));
+    await store().hydrate(SCOPE);
+    expect(heights(store().placements)).toEqual({ sofa: 0.69, table: 0 });
+    await store().refresh();
+    expect(heights(store().placements)).toEqual({ sofa: 0.69, table: 0 });
+
+    store().reset();
+    useBuildStore.setState({ grid: null });
+    await store().hydrate(SCOPE);
+    expect(heights(store().placements)).toEqual({ sofa: 0, table: 0.69 });
+    store().setGrid(grid);
+    expect(heights(store().placements)).toEqual({ sofa: 0.69, table: 0 });
+    expect(calls.map((call) => call.method)).toEqual(['select', 'select', 'select']);
+  });
+
+  it('leaves items in a blocked spot where they are, to be selected and moved', async () => {
+    const calls = mockProxy((call) => (call.method === 'select' ? [row('stuck', SOFA, 0, WALL)] : undefined));
+    await store().hydrate(SCOPE);
+    expect(checkPlacement(grid, [], findCatalogItem(SOFA)!, WALL.x, WALL.y, 0)).toMatchObject({ ok: false });
+    expect(only()).toMatchObject({ tile_x: WALL.x, tile_y: WALL.y });
+    store().selectPlacement('stuck');
+    store().startMoving();
+    expect(store().moveSelectedTo(OPEN.x, OPEN.y)).toBe(true);
+    expect(only()).toMatchObject({ tile_x: OPEN.x, tile_y: OPEN.y, elevation: 0 });
+    await vi.waitFor(() => expect(calls.at(-1)).toMatchObject({ method: 'update' }));
   });
 });
 

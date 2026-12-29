@@ -507,7 +507,6 @@ describe('Nb3PetSheetCache, IsoRenderer wiring, and preview data-URL cache', () 
       routineState: 'idle',
       groundZ: 0,
       arcOffsetZ: 0,
-      depthBaseZ: 0,
       isPerched: false,
       subAnimPhase: 0,
       facing: 'SE',
@@ -521,7 +520,6 @@ describe('Nb3PetSheetCache, IsoRenderer wiring, and preview data-URL cache', () 
 
     const scene: WorldSceneState = {
       hubId: 'pet-recolor-test',
-      renderMode: 'modular_grid',
       gridWidth: 6,
       gridHeight: 6,
       floorHeightmap: Array.from({ length: 6 }, () => Array(6).fill(0)),

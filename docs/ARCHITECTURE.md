@@ -2,30 +2,40 @@
 
 ## 1. Visual & Spatial Grammar
 
-- **Projection:** 2:1 orthographic isometric (`32 logical px = 1 meter`, tile width `32 px`, tile height `16 px`, elevation step `16 px`).
-- **Integer Zoom:** Canvas renders at `1×` through `4×` with integer backing-store DPR and `imageSmoothingEnabled = false`.
+- **Projection:** 2:1 orthographic isometric. A grid tile is `64 × 32` world px, and one elevation step is `32` world px. One meter is `2.45` elevation steps.
+- **Continuous Zoom:** The camera zooms smoothly by wheel and pinch. The backing store follows the device pixel ratio, and sprites are drawn with `imageSmoothingEnabled = false` on whole device pixels.
 - **UI Contrast ("Quiet Gallery Chrome"):** Floating HUD pills use translucent warm espresso glass (`rgba(29, 22, 19, 0.78)` + backdrop blur), while life-module sheets use warm linen (`#FBF8F3`) and night espresso (`#1B1513`) with clean sans-serif (`Plus Jakarta Sans`) and tabular monospace (`JetBrains Mono`) typography.
 
 ## 2. Custom Canvas2D Isometric Engine (`src/engine/`)
 
 Instead of a heavy WebGL/3D dependency, Little Planet v2 uses a lean pure-TypeScript HTML5 Canvas2D renderer:
 
-1. **`isoMath.ts`** — Exact `worldToScreen(x, y, z)` and inverse `screenToWorld(sx, sy, z)` with integer camera zoom.
+1. **`isoMath.ts`** — Exact `worldToScreen(point, camera)` and its inverse `screenToWorld(screen, camera, z)`.
 2. **`depthSort.ts`** — Deterministic 3D AABB topological depth sorter for multi-tile furniture, stacked props and mezzanines.
 3. **`pathfinding.ts`** — Walk grid, stair interpolation, stackable surface heights, 8-direction A*, sliding and motion sampling.
-4. **`renderer.ts` and `paperDoll.ts`** — Four Canvas2D passes for curated `shell_hybrid` and customizable `modular_grid` worlds, plus a 56-cell paper-doll compositor.
+4. **`sunlitHubLevel.ts`** — Checks the level file and the asset catalog in `src/data/`, and derives the walk grid, stairs, floors, sprite placement, stations and pet anchors from them.
+5. **`modularHubArt.ts`** — Paints the still room. It is sorted once and cached as chunks of 512 device pixels per zoom level, with a small overview of the whole room behind them. Floor tiles are painted when they are first needed and kept in a bounded cache.
+6. **`renderer.ts` and `paperDoll.ts`** — Draw each frame: the cached room, then only the area around actors and furniture again, with everything in depth order. The local player shines through whatever covers them. Nobody else does.
+
+A scene without a `modularLayout` is drawn as a plain grid of blocks, which needs no images.
+
+### Loading the room
+
+The room is shown only when every sprite in `layout.requiredUrls` is there. `imageRetry.ts` asks for a missing sprite up to three times. `IsoRenderer` reports `loading`, `ready` or `failed` through `onRoomStatus`, and `retryRoom()` asks again for what is missing. Until the room is ready nothing in it can be seen, tapped or walked on. `WorldStage` covers it with `WorldStatusScreen`, while the HUD and chat stay usable.
 
 ### Integrating movement and the HUD
 
-- Create one `IsoRenderer(canvas, scene, { gestureTarget, onSpeechAnchors })` per mounted canvas. Use a positioned wrapper as the gesture target, with the canvas and `TouchStickOverlay` filling it. Keep interactive HUD controls above the overlay. Call `resize` with the wrapper's CSS size on layout changes and `destroy` on unmount.
-- Build the walk grid from the scene's dimensions, row-major heightmap, furniture and stairs. Rebuild on collision changes and cancel stale paths. Replace the heightmap and stair arrays when editing the floor so the renderer refreshes its cached slabs.
+- Create one `IsoRenderer(canvas, scene, { gestureTarget, onSpeechAnchors, onRoomStatus })` per mounted canvas. Use a positioned wrapper as the gesture target, with the canvas and `TouchStickOverlay` filling it. Keep interactive HUD controls above the overlay. Call `resize` with the wrapper's CSS size on layout changes and `destroy` on unmount.
+- Take the scene, the walk grid, the stations and the pet anchors from `createAtriumWorld()`. Do not move anybody before `renderer.roomReady`.
 - Give the overlay a stable `UnifiedMovementController`. In its `onTap(x, y)`, call `renderer.pickTile({ x, y })`. For a valid goal, call `controller.setPath(findPath(grid, local.position, goal, { allowNearestReachable: true }))`. Keyboard and stick movement cancel the route automatically.
 - In the simulation tick, apply the position, velocity and facing from `controller.step(local.position, dtSeconds, grid, local.facing)` to the local player. Set the walk action while moving. Pass updated snapshots to `renderer.setScene`. Use `renderer.start()` for automatic rendering or call `renderFrame(nowMs)` from the simulation loop.
 - Speech anchors and taps use canvas-local CSS pixels. Speech and emote expiry use Unix milliseconds. Animation phase offsets use seconds. Send world positions and velocities to peers so each client can project them with its own camera.
 
 ### Art conventions
 
-The renderer centers both shell images on the projected grid center at ground level. Furniture sprites anchor at the bottom center of their projected box. Set `layer` to `floor_decal` for rugs and `overlay` for foreground props. An omitted layer defaults to the world pass.
+Sprites of the room are scaled evenly to their footprint and anchored at its bottom center, unless the level file says otherwise. Placed furniture anchors at the bottom center of its projected box. Set `layer` to `floor_decal` for rugs and `overlay` for foreground props. An omitted layer defaults to the world pass.
+
+Placed furniture stores the height at which it was put down. `settlePlacements` moves it to the floor or table that is below it now, for display only and without saving anything.
 
 Pending the pilot PNGs, `sheetCell` maps columns to S, SE, E, NE, N, NW, W, SW for idle and four walk rows. The last two rows hold front and back actions. Outfit PNGs share the same 512 × 448 registration. The procedural renderer uses slot colors and palette overrides while sheets load or when assets are unavailable.
 
@@ -33,7 +43,7 @@ Pending the pilot PNGs, `sheetCell` maps columns to S, SE, E, NE, N, NW, W, SW f
 
 Every world hub is a row in `public.worlds`. Hubs connect via placeable portal props (`portal_target_world_id`, `portal_target_x`, `portal_target_y`) or instant fast-travel from the Hub Switcher pill beside the top-left Sunlit Coin rewards pill.
 
-The starter hub is the **University Coffee Atrium** (`24×20` tiles, two elevations `z = 0.0` and `z = 2.0`), where each cozy architectural zone maps directly to a digital-twin life module.
+The starter hub is the **Sunlit Conservatory** (`44×36` tiles on four levels: terrace, ground floor, lounge and mezzanine), where each cozy architectural zone maps directly to a digital-twin life module. Players and pets can also walk below the mezzanine.
 
 ## 4. Supabase Security Model (3-Tier RLS)
 

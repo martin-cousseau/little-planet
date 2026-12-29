@@ -1,7 +1,5 @@
-import { SUNLIT_STATIONS } from '@/engine/sunlitHubData';
+import { loadSunlitHub, type StationId } from '@/engine/sunlitHubLevel';
 import type { FeaturePanel, LifeTab } from './shared/featureUi';
-
-export type StationId = (typeof SUNLIT_STATIONS)[number]['id'];
 
 export interface StationAction {
   label: string;
@@ -26,7 +24,7 @@ const SAME_FLOOR = 1.5;
 
 export function nearestStation(at: { x: number; y: number; z: number }): StationId | null {
   let best: { id: StationId; distance: number } | null = null;
-  for (const { id, x, y, z } of SUNLIT_STATIONS) {
+  for (const { id, x, y, z } of loadSunlitHub().stations) {
     const distance = Math.hypot(x - at.x, y - at.y);
     if (distance > STATION_RADIUS || Math.abs(z - at.z) > SAME_FLOOR) continue;
     if (!best || distance < best.distance) best = { id, distance };

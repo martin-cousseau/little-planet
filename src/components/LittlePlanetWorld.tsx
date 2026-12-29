@@ -1,7 +1,6 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AtriumArt } from '@/engine/atriumWorld';
 import { AuthGate } from '@/hud/AuthGate';
 import { loadCoupleSession } from '@/lib/coupleSession';
 import {
@@ -12,17 +11,34 @@ import {
 } from '@/lib/supabase/client';
 import { useWorldStore } from '@/store/worldStore';
 import { WorldStage } from './WorldStage';
+import { WorldStatusScreen } from './WorldStatusScreen';
 
 type Phase =
   | { name: 'loading' | 'signed-out' | 'preview' | 'error' }
   | { name: 'ready'; userId: string; outfitRev: number };
 
-export interface LittlePlanetWorldProps {
-  art?: AtriumArt;
+const QUIET_MS = 150;
+
+/** Whether the world has been opened since the page was loaded. Only ever set in the browser. */
+let openedBefore = false;
+
+/**
+ * True for a moment when the player comes back from another page. By then everything
+ * is in the browser cache, and a loading message would only flash.
+ */
+function useQuietReturn(): boolean {
+  const [quiet, setQuiet] = useState(openedBefore);
+  useEffect(() => {
+    openedBefore = true;
+    const timer = setTimeout(() => setQuiet(false), QUIET_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  return quiet;
 }
 
 /** Decides between sign-in, the local preview and the shared world. */
-export function LittlePlanetWorld({ art }: LittlePlanetWorldProps) {
+export function LittlePlanetWorld() {
+  const quiet = useQuietReturn();
   const [phase, setPhase] = useState<Phase>({ name: 'loading' });
   const latestRun = useRef(0);
 
@@ -63,41 +79,34 @@ export function LittlePlanetWorld({ art }: LittlePlanetWorldProps) {
     };
   }, [load]);
 
+  const retry = useCallback(() => {
+    setPhase({ name: 'loading' });
+    void load();
+  }, [load]);
+
   if (phase.name === 'signed-out') return <AuthGate />;
-  if (phase.name === 'preview') return <WorldStage key="preview" art={art} />;
+  if (phase.name === 'preview') return <WorldStage key="preview" quietLoading={quiet} />;
   if (phase.name === 'ready') {
     return (
       <WorldStage
         key={phase.userId}
-        art={art}
+        quietLoading={quiet}
         outfitRev={phase.outfitRev}
         onSessionExpired={load}
       />
     );
   }
   return (
-    <main className="fixed inset-0 flex flex-col items-center justify-center gap-4 bg-[radial-gradient(circle_at_50%_18%,#4a352a_0%,#2a1f1a_45%,#1d1613_100%)] px-6 text-center">
-      {phase.name === 'loading' ? (
-        <p role="status" className="lp-glass-pill rounded-full px-4 py-2 text-sm font-medium">
-          Opening Little Planet…
-        </p>
-      ) : (
-        <>
-          <p role="alert" className="max-w-xs text-sm">
-            We couldn’t reach Little Planet. Check your connection and try again.
-          </p>
-          <button
-            type="button"
-            onClick={() => {
-              setPhase({ name: 'loading' });
-              void load();
-            }}
-            className="min-h-11 rounded-full bg-[var(--lp-accent-sage)] px-5 text-sm font-semibold text-[var(--lp-outline-plum)]"
-          >
-            Try again
-          </button>
-        </>
-      )}
+    <main className="fixed inset-0">
+      <WorldStatusScreen
+        error={
+          phase.name === 'error'
+            ? 'We couldn’t reach Little Planet. Check your connection and try again.'
+            : undefined
+        }
+        onRetry={retry}
+        quiet={quiet}
+      />
     </main>
   );
 }

@@ -548,7 +548,6 @@ describe('lazy-loading NB3 layers in IsoRenderer and getNb3PreviewDataUrl', () =
     };
     const scene: WorldSceneState = {
       hubId: 'wardrobe-layers-test',
-      renderMode: 'modular_grid',
       gridWidth: 4,
       gridHeight: 4,
       floorHeightmap: Array.from({ length: 4 }, () => Array(4).fill(0)),
@@ -688,7 +687,6 @@ describe('lazy-loading NB3 layers in IsoRenderer and getNb3PreviewDataUrl', () =
 
     const scene: WorldSceneState = {
       hubId: 'wardrobe-layers-fallback-test',
-      renderMode: 'modular_grid',
       gridWidth: 4,
       gridHeight: 4,
       floorHeightmap: Array.from({ length: 4 }, () => Array(4).fill(0)),

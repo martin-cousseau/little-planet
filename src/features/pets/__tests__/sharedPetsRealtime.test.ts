@@ -40,7 +40,7 @@ import {
 import { PetsDrawer } from '../PetsDrawer';
 import { createPetStore, usePetStore, type PendingAdoptionStorage } from '../petStore';
 
-const { grid } = createAtriumWorld();
+const { grid, petAnchors } = createAtriumWorld();
 
 const SPACE_ID = '00000000-0000-4000-8000-000000000010';
 const OTHER_SPACE_ID = '00000000-0000-4000-8000-000000000099';
@@ -604,6 +604,7 @@ function createTestClient(
 
   const sim = new PetSimulationController({
     baseGrid: grid,
+    anchors: petAnchors,
     onRemovePet: (id) => store.getState().removePet(id),
     onCompleteDeath: (id) => store.getState().completePetDeath(id),
     onClaimNeglect: (id, pos) => void store.getState().claimNeglectDeath(id, pos),

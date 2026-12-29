@@ -2,10 +2,11 @@ import { z } from 'zod';
 import assetCatalogJson from '@/data/sunlitHubAssets.json';
 import levelJson from '@/data/sunlitHubLevel.json';
 import {
-  footprintToAABB, projectAABBToScreenBounds, TILE_HEIGHT, TILE_WIDTH, tileToWorld,
+  ELEVATION_STEPS_PER_METRE, footprintToAABB, projectAABBToScreenBounds, TILE_HEIGHT, TILE_WIDTH, tileToWorld,
   uniformSpriteLayout, worldToScreen,
 } from './isoMath';
-import type { WalkGrid } from './pathfinding';
+import { getElevationAt, type WalkGrid } from './pathfinding';
+import { PET_ANCHOR_TAGS, type PetAnchorPoint } from './petAi';
 import { logical } from './pixelBlock';
 import type {
   MapObjectPlacement, ModularFloorSlab, ModularLevelDef, ModularPlatformFace, ModularStairLink,
@@ -14,8 +15,14 @@ import type {
 
 /**
  * The Sunlit Hub as a tile-based room. `sunlitHubLevel.json` is the only source:
- * the floor, everything standing on it and where one can walk all follow from it.
+ * the floor, everything standing on it, where one can walk, the stations and the
+ * favorite spots of the pets all follow from it.
  */
+
+/** Every place that opens a module. The level says where they are. */
+export const STATION_IDS = [
+  'espresso_bar', 'living_nook', 'goals_desk', 'botanical_pet_corner', 'reading_bookshelf', 'world_portal',
+] as const;
 
 /** A tile is blocked once something solid covers more than this much of it, along both axes. */
 export const COLLISION_INSET = 0.3;
@@ -88,22 +95,32 @@ const stairSchema = z.strictObject({
   tiles: z.array(z.strictObject({ tileX: z.int(), tileY: z.int(), zStart: finite, zEnd: finite })).min(1),
 });
 
-const pointSchema = { id, label: id, x: finite, y: finite, z: finite };
+const stationSchema = z.strictObject({ id: z.enum(STATION_IDS), label: id, x: finite, y: finite, z: finite });
+
+const petAnchorFields = {
+  id, label: id, x: finite, y: finite,
+  facing: z.enum(['S', 'E', 'N', 'W', 'SE', 'NE', 'NW', 'SW']),
+  tags: z.array(z.enum(PET_ANCHOR_TAGS)).min(1),
+};
+const petAnchorSchema = z.discriminatedUnion('kind', [
+  /** On the highest floor there, whose height the walk grid knows. */
+  z.strictObject({ ...petAnchorFields, kind: z.literal('walkable') }),
+  z.strictObject({ ...petAnchorFields, kind: z.literal('perch'), z: finite }),
+]);
 
 export const sunlitHubLevelSchema = z.strictObject({
   version: z.literal(1), hubId: id, units: z.record(z.string(), z.string()),
   grid: z.strictObject({
     cols: z.int().positive(), rows: z.int().positive(),
-    tileWidth: z.literal(TILE_WIDTH), tileHeight: z.literal(TILE_HEIGHT), elevationPerMetre: positive,
+    tileWidth: z.literal(TILE_WIDTH), tileHeight: z.literal(TILE_HEIGHT), elevationPerMetre: z.literal(ELEVATION_STEPS_PER_METRE),
   }),
   backdropColor: color,
   levels: z.array(levelSchema).min(1),
   stairs: z.array(stairSchema),
   segments: z.array(placementSchema),
   props: z.array(placementSchema),
-  stations: z.array(z.strictObject(pointSchema)),
-  /** Where the owl sits, by the id of the pet anchor that it moves. */
-  perches: z.array(z.strictObject({ id, x: finite, y: finite, z: finite })),
+  stations: z.array(stationSchema),
+  petAnchors: z.array(petAnchorSchema),
 }).superRefine((level, ctx) => {
   const fail = (message: string) => ctx.addIssue({ code: 'custom', message });
   const unique = (kind: string, ids: string[]) => {
@@ -119,6 +136,7 @@ export const sunlitHubLevelSchema = z.strictObject({
   const objects = unique('object', [...level.segments, ...level.props, ...edges].map(o => o.id));
   unique('stair', level.stairs.map(s => s.id));
   unique('station', level.stations.map(s => s.id));
+  unique('pet anchor', level.petAnchors.map(a => a.id));
   for (const l of level.levels) {
     if (Math.abs(l.elevationM * level.grid.elevationPerMetre - l.elevationSteps) > 1e-3) {
       fail(`Level "${l.id}": elevationSteps does not match elevationM`);
@@ -139,6 +157,8 @@ export const sunlitHubLevelSchema = z.strictObject({
 
 export type SunlitHubAssets = z.infer<typeof sunlitHubAssetsSchema>;
 export type SunlitHubLevel = z.infer<typeof sunlitHubLevelSchema>;
+export type HubStation = SunlitHubLevel['stations'][number];
+export type StationId = HubStation['id'];
 type Placement = z.infer<typeof placementSchema>;
 
 export interface ModularHub {
@@ -147,8 +167,9 @@ export interface ModularHub {
   /** Row-major [y][x] in elevation steps, the highest floor of each column. NaN where there is no floor. */
   floorHeightmap: number[][];
   stairs: StairSlope[];
-  stations: SunlitHubLevel['stations'];
-  perches: SunlitHubLevel['perches'];
+  stations: HubStation[];
+  /** Where pets like to go. */
+  petAnchors: PetAnchorPoint[];
 }
 
 function union(all: readonly ScreenBounds[]): ScreenBounds {
@@ -346,7 +367,8 @@ export function buildModularHub(levelInput: unknown, assetsInput: unknown): Modu
   const faceBounds = levels.flatMap(l => l.platformFaces.map(f =>
     flatBounds(f.tileX, f.tileY, f.axis === 'x' ? f.length : 0, f.axis === 'y' ? f.length : 0, l.elevationSteps - f.drop)));
   return {
-    grid, floorHeightmap, stairs, stations: level.stations, perches: level.perches,
+    grid, floorHeightmap, stairs, stations: level.stations,
+    petAnchors: level.petAnchors.map(a => ({ ...a, z: a.kind === 'perch' ? a.z : getElevationAt(grid, a.x, a.y) })),
     layout: {
       levels, objects, slabs, underHeightmap, backdropColor: level.backdropColor,
       stairs: level.stairs.map((link): ModularStairLink => ({ ...link })),

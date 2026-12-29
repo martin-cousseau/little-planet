@@ -3,7 +3,6 @@ import type { WorldPoint } from './isoMath';
 export type CardinalDir = 'S' | 'E' | 'N' | 'W';
 /** Compass directions as seen on screen. Positive world X points SE. */
 export type Direction8 = CardinalDir | 'SE' | 'NE' | 'NW' | 'SW';
-export type RenderMode = 'shell_hybrid' | 'modular_grid';
 export type RenderLayer = 'floor_decal' | 'world' | 'overlay';
 
 export interface AABB3D {
@@ -169,12 +168,6 @@ export interface PetEntity extends Actor {
    * Always >= 0. Drives shadow shrinkage and parabolic hop/flight projection.
    */
   arcOffsetZ: number;
-  /**
-   * Floor-band elevation (in elevation steps) of the architectural surface that
-   * supports this pet (e.g. 0.0 ground, 0.686 lounge, 4.899 mezzanine).
-   * Used by 16-bit depth-map occlusion so perched owls never self-clip on their perch.
-   */
-  depthBaseZ: number;
   /** True while perched on an elevated architectural anchor (tree, rail, shelf, sill). */
   isPerched: boolean;
   /** Normalized species micro-animation phase [0, 1) (tail wag, ear twitch, wing beat, groom). */
@@ -200,7 +193,6 @@ export interface PetAnchor {
   /** Current camera zoom so DOM overlays can match world scale. */
   zoom: number;
   deathStage: PetDeathStage;
-  visible: boolean;
 }
 
 export interface FurniturePlacement extends WorldPoint, Footprint {
@@ -209,7 +201,7 @@ export interface FurniturePlacement extends WorldPoint, Footprint {
   rotation: 0 | 90 | 180 | 270;
   /** Optional catalog variant id (e.g. 'oat', 'sage', 'walnut') for canvas tinting. */
   variant?: string | null;
-  /** True for small props stacked on top of a surface (uses subtle tabletop shadow and floor depth base). */
+  /** True for small props stacked on top of a surface (uses a subtle tabletop shadow). */
   stackable?: boolean;
   walkable?: boolean;
   /** Absolute placement height for items stacked on this surface. */
@@ -236,19 +228,6 @@ export interface WalkTile {
   walkable: boolean;
   stairSlope?: StairSlope;
   surfaceZ?: number;
-}
-
-/** Where a painted room sits in the world, measured in pixels of the painting. */
-export interface PlatePlacement {
-  width: number;
-  height: number;
-  /** The pixel under the back corner of tile (0, 0). */
-  originX: number;
-  originY: number;
-  /** World pixels per pixel of the painting. */
-  scale: number;
-  /** The building without the flat backdrop around it. The opening view shows all of it. */
-  building: ScreenBounds;
 }
 
 /** The point of a sprite that is pinned to its footprint. */
@@ -356,7 +335,7 @@ export interface ModularWorldLayout {
   backdropColor: string;
   /** Everything drawn, in world pixels around tile (0, 0). */
   bounds: ScreenBounds;
-  /** Images that must all load before the modular room replaces the painting. */
+  /** Images that must all load before any of the room is shown. */
   requiredUrls: string[];
   /** Row-major [y][x] floor below a mezzanine tile, NaN where there is none. */
   underHeightmap: number[][];
@@ -364,23 +343,13 @@ export interface ModularWorldLayout {
 
 export interface WorldSceneState {
   hubId: string;
-  renderMode: RenderMode;
   gridWidth: number;
   gridHeight: number;
   /** Row-major [y][x] in elevation steps. */
   floorHeightmap: number[][];
   stairs: StairSlope[];
-  cleanPlateUrl?: string;
-  topOverlayUrl?: string;
-  /** 16-bit foot-row depth + overhead map (1280×720 lossless RGBA PNG). */
-  depthMapUrl?: string;
-  /** Where both images go. Required for shell_hybrid. */
-  plate?: PlatePlacement;
-  /** Actors and props at or above this elevation appear in front of the overlay. */
-  topOverlayElevationBand?: number;
-  /** The tile-based room. Drawn instead of the plate once all of its assets are there. */
+  /** The room, shown once all of its images are there. A plain grid of tiles is drawn without it. */
   modularLayout?: ModularWorldLayout;
-  modularEnabled?: boolean;
   furniture: FurniturePlacement[];
   players: PlayerEntity[];
   pets: PetEntity[];

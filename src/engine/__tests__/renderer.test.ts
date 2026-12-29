@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DEPTH_FOOT_BIAS, isDepthOccluded, IsoRenderer } from '../renderer';
+import { IsoRenderer } from '../renderer';
 import { MAX_ZOOM, MIN_ZOOM, tileToWorldCenter, worldToScreen } from '../isoMath';
 import { NB3_CELL_HEIGHT, NB3_CELL_WIDTH, NB3_SHEET_COLS, NB3_SHEET_ROWS } from '../paperDoll';
 import { OFFLINE_PARTNER_SPEED_TILES_PER_SEC } from '../offlinePartnerAi';
@@ -8,7 +8,7 @@ import type { WorldSceneState } from '../types';
 
 function fixture() {
   const scene: WorldSceneState = {
-    hubId: 'grid', renderMode: 'modular_grid', gridWidth: 3, gridHeight: 3,
+    hubId: 'grid', gridWidth: 3, gridHeight: 3,
     floorHeightmap: [[0], [0], [0, 0, 2]], stairs: [], furniture: [], pets: [],
     players: [{
       id: 'local', displayName: '', isLocal: true, position: tileToWorldCenter(2, 2, 2),
@@ -22,6 +22,7 @@ function fixture() {
     drawImage: vi.fn(), clearRect: vi.fn(), fillRect: vi.fn(),
     save: vi.fn(), restore: vi.fn(), beginPath: vi.fn(), ellipse: vi.fn(), arc: vi.fn(), fill: vi.fn(),
     createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+    strokeText: vi.fn<(text: string) => void>(), fillText: vi.fn(),
     fillStyle: '',
   };
   const canvas = {
@@ -67,22 +68,23 @@ describe('IsoRenderer', () => {
     renderer.destroy();
   });
 
-  it('draws both shell passes with low and high actors on either side of the overlay, then tint', async () => {
+  it('tints the world last, and reports the anchors back to front', () => {
     const { canvas, ctx, scene } = fixture();
-    const imageLoader = vi.fn(async (src: string) => ({ src, width: 128, height: 128 }) as HTMLImageElement);
     scene.players.push({ ...scene.players[0]!, id: 'remote', isLocal: false, position: tileToWorldCenter(0, 0) });
-    const renderer = new IsoRenderer(canvas, {
-      ...scene, renderMode: 'shell_hybrid', cleanPlateUrl: 'plate.png', topOverlayUrl: 'overlay.png', plate: { width: 128, height: 128, originX: 64, originY: 64, scale: 1, building: { left: 0, top: 0, right: 128, bottom: 128 } },
-      topOverlayElevationBand: 2, timeOfDayTint: '#1244',
-    }, { imageLoader });
-    renderer.renderFrame(0);
-    await Promise.resolve();
-    ctx.fillRect.mockClear();
+    const renderer = new IsoRenderer(canvas, { ...scene, timeOfDayTint: '#1244' });
     renderer.renderFrame(16);
-    expect(ctx.drawImage.mock.calls.some(([image]) => image.src === 'plate.png')).toBe(true);
-    expect(ctx.drawImage.mock.calls.some(([image]) => image.src === 'overlay.png')).toBe(true);
     expect(ctx.fillRect).toHaveBeenLastCalledWith(0, 0, 400, 300);
+    expect(ctx.fillStyle).toBe('#1244');
     expect(renderer.getSpeechAnchors().map(a => a.entityId)).toEqual(['remote', 'local']);
+    renderer.destroy();
+  });
+
+  it('floats letters over whoever sleeps', () => {
+    const { canvas, ctx, scene } = fixture();
+    scene.players[0]!.action = 'sleep';
+    const renderer = new IsoRenderer(canvas, scene);
+    renderer.renderFrame(500);
+    expect(ctx.strokeText.mock.calls.some(([text]) => /^z$/i.test(text))).toBe(true);
     renderer.destroy();
   });
 
@@ -121,20 +123,6 @@ describe('IsoRenderer', () => {
     expect(request).toHaveBeenCalledTimes(2);
     expect(cancel).toHaveBeenCalledTimes(2);
     for (const [type, fn] of listeners) expect(canvas.removeEventListener).toHaveBeenCalledWith(type, fn);
-  });
-
-  it('evaluates 16-bit foot-row depth occlusion with foot bias and overhead beams', () => {
-    // Non-occluding floor/background (D === 0)
-    expect(isDepthOccluded(0, false, 350, 0)).toBe(false);
-    // Wall/tree base in front of avatar (D > avatarFootRow + DEPTH_FOOT_BIAS)
-    expect(isDepthOccluded(410, false, 350, 0)).toBe(true);
-    // Curb right next to feet within foot bias does not z-fight
-    expect(isDepthOccluded(350 + DEPTH_FOOT_BIAS, false, 350, 0)).toBe(false);
-    // Wall behind avatar (D < avatarFootRow)
-    expect(isDepthOccluded(280, false, 350, 0)).toBe(false);
-    // Overhead beam occludes ground actor, not mezzanine actor
-    expect(isDepthOccluded(220, true, 350, 0)).toBe(true);
-    expect(isDepthOccluded(220, true, 230, 4.9)).toBe(false);
   });
 
   it('steps every actor by the ground they cover, and stands them on the idle frame when they stop', async () => {

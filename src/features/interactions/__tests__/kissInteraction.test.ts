@@ -593,6 +593,7 @@ describe('KissController state machine & OfflinePartnerAi lock', () => {
       position: { x: 22.5, y: 21.5, z: 0 },
       facing: 'SW',
       rng: () => 0.1,
+      stations: world.stations,
     });
 
     ai.setPaused(true);
@@ -703,7 +704,6 @@ describe('Canvas2D kiss animation sampler & IsoRenderer integration', () => {
     // Full IsoRenderer render pass with active kissVisual + kissEffect succeeds cleanly
     const scene: WorldSceneState = {
       hubId: 'grid',
-      renderMode: 'modular_grid',
       gridWidth: 4,
       gridHeight: 4,
       floorHeightmap: [

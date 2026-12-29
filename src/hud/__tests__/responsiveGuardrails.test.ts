@@ -14,7 +14,7 @@ import { mockProxy } from '@/features/shared/__tests__/server';
 import { DrawerBody, GlassDrawer } from '@/features/shared/ui';
 import type { WorldView } from '@/features/shared/worldView';
 import { buildWalkGrid } from '@/engine/pathfinding';
-import { SUNLIT_STATIONS } from '@/engine/sunlitHubData';
+import { loadSunlitHub } from '@/engine/sunlitHubLevel';
 import {
   buildCharacterInspectorViewModel,
   CharacterInspectorCard,
@@ -1876,7 +1876,7 @@ describe('HUD overlays, shared keyboard inset, and tap-target guardrails (LIT-13
     }
 
     // 2. Phase23Layer world tools dock buttons & StationPill
-    const firstStation = SUNLIT_STATIONS[0]!;
+    const firstStation = loadSunlitHub().stations[0]!;
     useWorldStore.getState().setLocalPosition({
       x: firstStation.x,
       y: firstStation.y,

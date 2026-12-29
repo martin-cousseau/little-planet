@@ -22,11 +22,6 @@ const manifestSchema = z.object({
     starterOutfits: z.array(z.object({ id: z.string(), label: z.string() })).length(2),
   }),
   pets: z.array(z.object({ id: z.string(), species: z.string() })).length(2),
-  atriumShell: z.object({
-    cleanPlate: z.string(),
-    topOverlay: z.string(),
-    gridTiles: z.object({ width: z.literal(24), height: z.literal(20) }),
-  }),
   furniture: z
     .array(
       z.object({

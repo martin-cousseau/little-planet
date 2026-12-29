@@ -1,11 +1,11 @@
-import { SUNLIT_ELEVATION_PER_METRE } from '@/engine/atriumWorld';
+import { ELEVATION_STEPS_PER_METRE } from '@/engine/isoMath';
 import type { WorldPosition } from './types';
 
 /**
- * Tiles per elevation step: 1 tile = 0.5 m horizontally, 1 m = SUNLIT_ELEVATION_PER_METRE steps.
+ * Tiles per elevation step: 1 tile = 0.5 m horizontally, 1 m = ELEVATION_STEPS_PER_METRE steps.
  * ≈ 0.8165.
  */
-export const ELEVATION_TO_TILES = 2 / SUNLIT_ELEVATION_PER_METRE;
+export const ELEVATION_TO_TILES = 2 / ELEVATION_STEPS_PER_METRE;
 
 export interface SpatialConfig {
   /** Full-volume zone around the listener, in tiles. */

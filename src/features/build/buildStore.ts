@@ -5,7 +5,7 @@ import type { WorldPlacement } from '@/lib/supabase/client';
 import { placementsApi, type FeatureScope } from '@/lib/supabase/features';
 import { createSyncQueue, LOCAL_OWNER, newId, patchRow, revertRow, syncMessage } from '../shared/sync';
 import { findCatalogItem, findVariant, type CatalogItem, type Rotation } from './catalog';
-import { checkPlacement, isCarrying, PLACEMENT_REASONS, rotatedSize } from './placement';
+import { checkPlacement, isCarrying, PLACEMENT_REASONS, rotatedSize, settlePlacements } from './placement';
 
 type Edit = Partial<
   Pick<WorldPlacement, 'tile_x' | 'tile_y' | 'elevation' | 'rotation' | 'variant'>
@@ -191,7 +191,8 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
   return {
     ...initialState(),
 
-    setGrid: (grid) => set({ grid }),
+    setGrid: (grid) =>
+      set((state) => ({ grid, placements: settlePlacements(grid, state.placements) })),
 
     async hydrate(next) {
       if (next.spaceId !== scope.spaceId || next.userId !== scope.userId || next.worldId !== scope.worldId) {
@@ -214,7 +215,9 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
         if (mine !== session || before !== revision) return;
         // The first migration seeded props for the old atrium. They have no art
         // here and their tiles mean other places, so they are left alone.
-        const placements = rows.filter((row) => findCatalogItem(row.catalog_item_id));
+        const known = rows.filter((row) => findCatalogItem(row.catalog_item_id));
+        const { grid } = get();
+        const placements = grid ? settlePlacements(grid, known) : known;
         set((state) => ({
           placements,
           ...(placements.some((row) => row.id === state.selectedPlacementId)

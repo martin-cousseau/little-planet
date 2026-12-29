@@ -11,7 +11,6 @@ import {
   nearestWalkable,
   random,
   stepPetAi,
-  SUNLIT_PET_ANCHORS,
   type PetAiState,
   type PetPlayerRef,
 } from '../petAi';
@@ -35,17 +34,17 @@ function simulate(
   let cur = initial;
   const steps = Math.round(seconds * hz);
   for (let i = 0; i < steps; i++) {
-    const next = stepPetAi(cur, dt, { grid: stepGrid, players });
+    const next = stepPetAi(cur, dt, { grid: stepGrid, players, anchors: petAnchors });
     visit(next, cur);
     cur = next;
   }
   return cur;
 }
 
-describe('SUNLIT_PET_ANCHORS geometry verification', () => {
+describe('pet anchors of the hub', () => {
   it('verifies every walkable anchor is walkable and reachable from ATRIUM_SPAWNS[0]', () => {
     const walkableAnchors = petAnchors.filter((a) => a.kind === 'walkable');
-    const perches = SUNLIT_PET_ANCHORS.filter((a) => a.kind === 'perch');
+    const perches = petAnchors.filter((a) => a.kind === 'perch');
     expect(walkableAnchors).toHaveLength(26);
     expect(perches).toHaveLength(10);
 
@@ -75,7 +74,7 @@ describe('species-specific deterministic pet AI', () => {
   it('replays identical trajectories for the same pet id and diverges for different ids', () => {
     const runPos = (id: string) =>
       simulate(
-        createPetAiState({ id, species: 'cat', ...HOME, mood: 'happy', energy: 80 }, grid),
+        createPetAiState({ id, species: 'cat', ...HOME, mood: 'happy', energy: 80 }, grid, petAnchors),
         60,
         () => {},
       ).position;
@@ -88,7 +87,7 @@ describe('species-specific deterministic pet AI', () => {
   it.each(GROUND_SPECIES)(
     'keeps ground species %s on walkable tiles with exact elevation & valid energy for 10 minutes',
     (species) => {
-      const start = createPetAiState({ id: `sim-${species}`, species, ...HOME, mood: 'happy', energy: 80 }, grid);
+      const start = createPetAiState({ id: `sim-${species}`, species, ...HOME, mood: 'happy', energy: 80 }, grid, petAnchors);
       let movedSteps = 0;
 
       simulate(start, 600, (now, before) => {
@@ -108,12 +107,12 @@ describe('species-specific deterministic pet AI', () => {
   );
 
   it('cat visits sunspots, naps with sleep action (Zzz), and grooms', () => {
-    const start = createPetAiState({ id: 'sun-cat', species: 'cat', ...HOME, mood: 'happy', energy: 55 }, grid);
+    const start = createPetAiState({ id: 'sun-cat', species: 'cat', ...HOME, mood: 'happy', energy: 55 }, grid, petAnchors);
     const states = new Set<string>();
     let slept = false;
     let groomed = false;
     let visitedSunspot = false;
-    const sunspots = SUNLIT_PET_ANCHORS.filter((a) => a.tags.includes('sunspot'));
+    const sunspots = petAnchors.filter((a) => a.tags.includes('sunspot'));
 
     simulate(start, 600, (now) => {
       states.add(now.routineState);
@@ -134,7 +133,7 @@ describe('species-specific deterministic pet AI', () => {
     '%s greets a nearby player at a polite offset with bounce, never overlapping player tile',
     (species) => {
       const player: PetPlayerRef = { id: 'p1', position: { x: 20.5, y: 22.5, z: 0.049 }, isLocal: true };
-      const start = createPetAiState({ id: `social-${species}`, species, x: 24.5, y: 22.5, mood: 'happy', energy: 85 }, grid);
+      const start = createPetAiState({ id: `social-${species}`, species, x: 24.5, y: 22.5, mood: 'happy', energy: 85 }, grid, petAnchors);
       let greeted = false;
       let bouncedInGreet = false;
       let trottedIndependently = false;
@@ -167,7 +166,7 @@ describe('species-specific deterministic pet AI', () => {
   );
 
   it('owl flutters between elevated perches via parabolic Z-arcs and swoops down when called', () => {
-    const start = createPetAiState({ id: 'perch-owl', species: 'owl', ...HOME, mood: 'curious', energy: 85 }, grid);
+    const start = createPetAiState({ id: 'perch-owl', species: 'owl', ...HOME, mood: 'curious', energy: 85 }, grid, petAnchors);
     let sawElevatedPerch = false;
     let sawParabolicArc = false;
     let sawGroundLanding = false;
@@ -198,13 +197,12 @@ describe('species-specific deterministic pet AI', () => {
     expect(sawGroundLanding).toBe(true);
 
     // Put owl on an elevated perch and call it to ground -> should swoop down via flight arc
-    const perchAnchor = SUNLIT_PET_ANCHORS.find((a) => a.id === 'perch_mezz_rail_e')!;
+    const perchAnchor = petAnchors.find((a) => a.id === 'perch_mezz_rail_e')!;
     const perched: PetAiState = {
       ...after,
       position: { x: perchAnchor.x, y: perchAnchor.y, z: perchAnchor.z },
       groundZ: perchAnchor.z,
       arcOffsetZ: 0,
-      depthBaseZ: perchAnchor.depthBaseZ,
       isPerched: true,
       perchAnchorId: perchAnchor.id,
       routineState: 'perch',
@@ -224,7 +222,7 @@ describe('species-specific deterministic pet AI', () => {
   });
 
   it('bunny performs rhythmic hop bursts with positive arcOffsetZ alternating with twitch pauses', () => {
-    const start = createPetAiState({ id: 'hop-bunny', species: 'bunny', ...HOME, mood: 'happy', energy: 85 }, grid);
+    const start = createPetAiState({ id: 'hop-bunny', species: 'bunny', ...HOME, mood: 'happy', energy: 85 }, grid, petAnchors);
     let maxArc = 0;
     let sawHop = false;
     let sawTwitch = false;
@@ -251,13 +249,13 @@ describe('species-specific deterministic pet AI', () => {
   });
 
   it('fox patrols lounge & doorway perimeter anchors and executes faster dart bursts', () => {
-    const start = createPetAiState({ id: 'patrol-fox', species: 'fox', x: 18.5, y: 33.5, mood: 'curious', energy: 90 }, grid);
+    const start = createPetAiState({ id: 'patrol-fox', species: 'fox', x: 18.5, y: 33.5, mood: 'curious', energy: 90 }, grid, petAnchors);
     let maxWalkSpeed = 0;
     let maxDartSpeed = 0;
     let sawWalk = false;
     let sawDart = false;
     const perimeterVisited = new Set<string>();
-    const perimeterAnchors = SUNLIT_PET_ANCHORS.filter(
+    const perimeterAnchors = petAnchors.filter(
       (a) => a.tags.includes('lounge_perimeter') || a.tags.includes('doorway'),
     );
 
@@ -285,7 +283,7 @@ describe('species-specific deterministic pet AI', () => {
 
   it('handles pat glow, furniture unsticking, perched owl immunity, and dying air-settle cleanly', () => {
     // Pat glow
-    const dog = createPetAiState({ id: 'pat-dog', species: 'dog', ...HOME, mood: 'happy', energy: 60 }, grid);
+    const dog = createPetAiState({ id: 'pat-dog', species: 'dog', ...HOME, mood: 'happy', energy: 60 }, grid, petAnchors);
     const patted = applyPetPat(dog, 90);
     expect(patted.routineState).toBe('loved');
     expect(patted.mood).toBe('loved');
@@ -300,25 +298,26 @@ describe('species-specific deterministic pet AI', () => {
         row.map((tile, x) => (x >= 20 && x < 24 && y >= 20 && y < 24 ? { ...tile, walkable: false } : tile)),
       ),
     };
-    const trappedCat = createPetAiState({ id: 'sofa-cat', species: 'cat', x: 21.5, y: 21.5, mood: 'happy', energy: 80 }, grid);
-    const freed = stepPetAi(trappedCat, 0.05, { grid: blockedGrid, players: [] });
+    const trappedCat = createPetAiState({ id: 'sofa-cat', species: 'cat', x: 21.5, y: 21.5, mood: 'happy', energy: 80 }, grid, petAnchors);
+    const freed = stepPetAi(trappedCat, 0.05, { grid: blockedGrid, players: [], anchors: petAnchors });
     expect(isWalkable(blockedGrid, Math.floor(freed.position.x), Math.floor(freed.position.y))).toBe(true);
     expect(nearestWalkable(blockedGrid, 21.5, 21.5)).not.toBeNull();
 
     // Perched owl is unaffected by ground furniture placement
-    const perch = SUNLIT_PET_ANCHORS.find((a) => a.id === 'perch_olive_bough_w')!;
+    const perch = petAnchors.find((a) => a.id === 'perch_olive_bough_w')!;
     const perchedOwl = createPetAiState(
       { id: 'safe-owl', species: 'owl', x: perch.x, y: perch.y, mood: 'curious', energy: 80 },
       grid,
+      petAnchors,
     );
     expect(perchedOwl.isPerched).toBe(true);
-    const afterBlocked = stepPetAi(perchedOwl, 0.1, { grid: blockedGrid, players: [] });
+    const afterBlocked = stepPetAi(perchedOwl, 0.1, { grid: blockedGrid, players: [], anchors: petAnchors });
     expect(afterBlocked.isPerched).toBe(true);
     expect(afterBlocked.position).toEqual(perchedOwl.position);
 
     // Freezing an airborne owl freezes x/y immediately and settles arcOffsetZ to 0 within 0.15s
     const flying = applyPetCall(perchedOwl, grid, { x: 20.5, y: 22.5 });
-    const midAir = stepPetAi(flying, 0.4, { grid, players: [] });
+    const midAir = stepPetAi(flying, 0.4, { grid, players: [], anchors: petAnchors });
     expect(midAir.arcOffsetZ).toBeGreaterThan(0.5);
     const frozen = freezePetForDeath(midAir);
     expect(frozen.routineState).toBe('dying');
@@ -331,7 +330,7 @@ describe('species-specific deterministic pet AI', () => {
     expect(settled.position.z).toBeCloseTo(settled.groundZ, 5);
   });
 
-  it('works cleanly for all 6 species on a small custom grid without Sunlit Conservatory bounds', () => {
+  it('works cleanly for all 6 species on a small custom grid that has none of their anchors', () => {
     const smallGrid: WalkGrid = {
       width: 6,
       height: 6,
@@ -340,7 +339,7 @@ describe('species-specific deterministic pet AI', () => {
       ),
     };
     for (const species of ALL_SPECIES) {
-      const start = createPetAiState({ id: `small-${species}`, species, x: 2.5, y: 2.5, mood: 'happy', energy: 70 }, smallGrid);
+      const start = createPetAiState({ id: `small-${species}`, species, x: 2.5, y: 2.5, mood: 'happy', energy: 70 }, smallGrid, petAnchors);
       simulate(start, 30, (now) => {
         expect(now.position.x).toBeGreaterThanOrEqual(0);
         expect(now.position.x).toBeLessThan(6);

@@ -1,6 +1,6 @@
 import type { WorldPoint } from './isoMath';
 import { findPath, getElevationAt, stepPathFollower, type WalkGrid } from './pathfinding';
-import { SUNLIT_STATIONS } from './sunlitHubData';
+import type { HubStation, StationId } from './sunlitHubLevel';
 import type { CharacterAction, Direction8 } from './types';
 
 export type OfflinePartnerMode = 'wander' | 'pause' | 'sleep';
@@ -14,6 +14,8 @@ export interface OfflinePartnerPose {
 
 export interface OfflinePartnerAiOptions {
   position: WorldPoint;
+  /** Places in the room that are worth a visit. */
+  stations: readonly HubStation[];
   facing?: Direction8;
   /** Injectable PRNG for deterministic tests. */
   rng?: () => number;
@@ -33,7 +35,7 @@ const STATION_PROBABILITY = 0.7;
 const MIN_WANDER_DISTANCE = 3.0;
 
 const LOOK_DIRECTIONS: readonly Direction8[] = ['SE', 'S', 'SW', 'E', 'W'];
-const NAP_STATION_ID = 'living_nook';
+const NAP_STATION_ID: StationId = 'living_nook';
 
 function randomBetween(rng: () => number, min: number, max: number): number {
   return min + rng() * (max - min);
@@ -54,12 +56,14 @@ export class OfflinePartnerAi {
   private lookTimerSec: number;
   private headingToNap = false;
   private paused = false;
-  private lastStationId: string | null = null;
+  private lastStationId: StationId | null = null;
+  private readonly stations: readonly HubStation[];
   private readonly rng: () => number;
   private walkableCache: { grid: WalkGrid; tiles: WorldPoint[] } | null = null;
 
   constructor(options: OfflinePartnerAiOptions) {
     this.rng = options.rng ?? Math.random;
+    this.stations = options.stations;
     this.position = { ...options.position };
     this.facing = options.facing ?? 'SW';
     this.timerSec = randomBetween(this.rng, INITIAL_PAUSE_MIN_SEC, INITIAL_PAUSE_MAX_SEC);
@@ -182,7 +186,7 @@ export class OfflinePartnerAi {
   private chooseNextActivity(grid: WalkGrid): void {
     const wantsNap = this.rng() < NAP_PROBABILITY;
     if (wantsNap) {
-      const lounge = SUNLIT_STATIONS.find((s) => s.id === NAP_STATION_ID);
+      const lounge = this.stations.find((s) => s.id === NAP_STATION_ID);
       if (lounge) {
         const dist = Math.hypot(lounge.x - this.position.x, lounge.y - this.position.y);
         if (dist <= 2.2) {
@@ -221,8 +225,8 @@ export class OfflinePartnerAi {
   }
 
   private pickWanderTarget(grid: WalkGrid): WorldPoint | null {
-    if (this.rng() < STATION_PROBABILITY && SUNLIT_STATIONS.length > 0) {
-      const candidates = SUNLIT_STATIONS.filter((s) => {
+    if (this.rng() < STATION_PROBABILITY && this.stations.length > 0) {
+      const candidates = this.stations.filter((s) => {
         if (s.id === this.lastStationId) return false;
         const tx = Math.floor(s.x);
         const ty = Math.floor(s.y);

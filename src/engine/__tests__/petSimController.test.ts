@@ -11,7 +11,7 @@ import { createPlanetRewardsStore } from '@/features/rewards/checkinRewards';
 import { LOCAL_OWNER } from '@/features/shared/sync';
 import type { WorldPlacement } from '@/lib/supabase/client';
 
-const { grid } = createAtriumWorld();
+const { grid, petAnchors } = createAtriumWorld();
 const HOUR_MS = 60 * 60 * 1000;
 const WALL_START_MS = Date.UTC(2026, 0, 1);
 
@@ -43,6 +43,7 @@ function makeController(observeStages?: (stages: Record<string, PetDeathStage>) 
   const onDeathStagesChange = vi.fn(observeStages);
   const sim = new PetSimulationController({
     baseGrid: grid,
+    anchors: petAnchors,
     onRemovePet,
     onSyncVitals,
     onDeathStagesChange,

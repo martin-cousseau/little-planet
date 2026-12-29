@@ -52,7 +52,7 @@ import {
   type MockAudioContextConfig,
 } from './mockAudioContext';
 
-const { grid } = createAtriumWorld();
+const { grid, petAnchors } = createAtriumWorld();
 
 const flushMicrotasks = async (turns = 4) => {
   for (let i = 0; i < turns; i += 1) await Promise.resolve();
@@ -460,6 +460,7 @@ describe('Phase 2: 6-species pet micro-sounds and cooldown throttling', () => {
 
     const sim = new PetSimulationController({
       baseGrid: grid,
+      anchors: petAnchors,
       onRemovePet: (id) => usePetStore.getState().removePet(id),
       onSyncVitals: (id, vitals) => usePetStore.getState().setVitals(id, vitals),
       onPetSound: (event) => {
