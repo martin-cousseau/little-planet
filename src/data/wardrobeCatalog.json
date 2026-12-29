@@ -782,6 +782,36 @@
         "male": "/assets/characters/wardrobe/male_bottom_contrast-stitch-tech-pants_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_bottom_contrast-stitch-tech-pants_nb3_4x3.png"
       }
+    },
+    {
+      "id": "striped-terry-headband",
+      "slot": "accessory",
+      "label": "Striped Terry Headband",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "sportive",
+      "paletteHint": "#F2E9DA",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_accessory_striped-terry-headband_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_accessory_striped-terry-headband_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "pushed-up-retro-visor",
+      "slot": "accessory",
+      "label": "Pushed-Up Retro Visor",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "it",
+      "paletteHint": "#EBE3D3",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_accessory_pushed-up-retro-visor_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_accessory_pushed-up-retro-visor_nb3_4x3.png"
+      }
     }
   ],
   "sets": [

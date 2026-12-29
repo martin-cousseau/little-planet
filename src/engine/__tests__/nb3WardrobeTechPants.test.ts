@@ -83,7 +83,6 @@ describe('utility cargo and contrast-stitch tech pants', () => {
     }
 
     it('leaves accessories awaiting regeneration unregistered for ' + presentation, () => {
-      expect(getLayerSheetUrl('accessory', 'pushed-up-retro-visor', presentation)).toBeNull();
       expect(getLayerSheetUrl('accessory', 'glowing-pocket-console', presentation)).toBeNull();
     });
   }

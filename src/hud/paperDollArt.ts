@@ -1378,4 +1378,31 @@ k4333333k
 .kkkkkkk
 `,
   },
+  'pushed-up-retro-visor': {
+    x: 3,
+    y: 11,
+    rows: `
+......kkkkkkkkkkkkk.....
+....kk6555555555555kk...
+.kkkk566kkkkkkkkkkk66k..
+k444k56kFFFFFFFFFFEk54k.
+k333k55kEEEEEEEEEEEk43kk
+.kkkk44kDDDDDDDDDDDk33k.
+....kk333kkkkkkkkkk33k..
+......kkkkkkkkkkkkkkk...
+`,
+  },
+  'striped-terry-headband': {
+    x: 3,
+    y: 15,
+    rows: `
+...kkkkkkkkkkkkkkkkkk...
+.kk665555555555555555kk.
+k555EEEEEEEEEEEEEEEEEE4k
+k4444444444444444444443k
+.k33DDDDDDDDDDDDDDDDD32k
+..kk32222222222222222kk.
+....kkkkkkkkkkkkkkkkk...
+`,
+  },
 };

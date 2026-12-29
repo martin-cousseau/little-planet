@@ -382,7 +382,7 @@ def run_pipeline(
     if accessory_extraction not in ACCESSORY_EXTRACTIONS:
         raise ValueError(f"Unsupported accessory extraction: {accessory_extraction!r}")
     if accessory_extraction != "diff" and slot != "accessory":
-        raise ValueError("--extraction hat|headset|scarf|camera|ukulele|held is only valid for --slot accessory")
+        raise ValueError("--extraction hat|headset|scarf|camera|ukulele|held|headwear is only valid for --slot accessory")
 
     resolved_base = base_sheet_path or default_base_sheet_path(presentation, repo_root)
     resolved_output = output_path or default_output_path(presentation, slot, item_id, repo_root)
@@ -424,6 +424,7 @@ def run_pipeline(
 
     # 5. Validate full registered sheet and final extracted output
     hat_occlusion = to_rgba_array(extracted) if accessory_extraction == "hat" else None
+    headwear = accessory_extraction == "headwear"
     full_val = validate_sheet(
         reg_res.sheet,
         slot=slot,
@@ -434,6 +435,7 @@ def run_pipeline(
         hat_occlusion=hat_occlusion,
         foot_tolerance=foot_tolerance,
         require_all_cells=True,
+        headwear=headwear,
     )
     if slot == "hair-sheet":
         out_val = full_val
@@ -447,6 +449,7 @@ def run_pipeline(
             is_patch=True,
             hat_occlusion=hat_occlusion,
             foot_tolerance=foot_tolerance,
+            headwear=headwear,
             require_all_cells=(slot not in ("accessory", "hair_front")),
         )
 
@@ -623,7 +626,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="diff",
         help=(
             "Accessory slot only: diff against the base (default), hat extracted by its "
-            "--palette-hint color on the crown, headset cleaned to its neutral ear cups and band, scarf extracted by color, or direction-aware camera or ukulele extraction, or held for hand-held and hip accessories, which drops redrawn body fragments component by component"
+            "--palette-hint color on the crown, headset cleaned to its neutral ear cups and band, scarf extracted by color, or direction-aware camera or ukulele extraction, or held for hand-held and hip accessories, which drops redrawn body fragments component by component, or headwear for visors, headbands and similar head items, which drops redrawn hair fragments and checks only the face"
         ),
     )
     parser.add_argument(

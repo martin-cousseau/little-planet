@@ -63,9 +63,7 @@ describe('held and hip accessories cleaned by held extraction', () => {
     }
   }
 
-  it('does not register the female painter palette or the terry headband', () => {
+  it('does not register the female painter palette', () => {
     expect(getLayerSheetUrl('accessory', 'painters-thumb-palette', 'female')).toBeNull();
-    expect(getLayerSheetUrl('accessory', 'striped-terry-headband', 'male')).toBeNull();
-    expect(getLayerSheetUrl('accessory', 'striped-terry-headband', 'female')).toBeNull();
   });
 });

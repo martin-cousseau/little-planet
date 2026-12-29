@@ -77,9 +77,4 @@ describe('sportive yoga mat, tennis racket and gym towel accessories', () => {
       });
     }
   }
-
-  it('does not register the terry headband, which alters face pixels', () => {
-    expect(getLayerSheetUrl('accessory', 'striped-terry-headband', 'male')).toBeNull();
-    expect(getLayerSheetUrl('accessory', 'striped-terry-headband', 'female')).toBeNull();
-  });
 });

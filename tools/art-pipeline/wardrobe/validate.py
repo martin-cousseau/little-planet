@@ -35,7 +35,7 @@ try:
         get_cell,
         to_rgba_array,
     )
-    from .regions import get_cell_region, load_regions
+    from .regions import _classify_base_garments, get_cell_region, load_regions, rgb_to_hsl_numpy
 except ImportError:  # pragma: no cover - direct CLI invocation
     from constants import (  # type: ignore
         CELL_H,
@@ -51,7 +51,7 @@ except ImportError:  # pragma: no cover - direct CLI invocation
         get_cell,
         to_rgba_array,
     )
-    from regions import get_cell_region, load_regions  # type: ignore
+    from regions import _classify_base_garments, get_cell_region, load_regions, rgb_to_hsl_numpy  # type: ignore
 
 
 @dataclass
@@ -200,6 +200,113 @@ def _check_face_and_hair_preservation(
     }
 
 
+# Headwear sits on the hair and often on the forehead, so the share of changed
+# head pixels is the wrong measurement. Only the face below the brow line is
+# guarded, and with a tighter tolerance than the general accessory check.
+HEADWEAR_BROW_OFFSET = 12
+HEADWEAR_FACE_INSET = 3
+HEADWEAR_PIXEL_DELTA = 28.0
+HEADWEAR_MAX_CHANGED_RATIO = 0.08
+HEADWEAR_MAX_MAE = 6.0
+HEADWEAR_FEATURE_LIGHTNESS = 0.30
+
+
+def _check_headwear_face_preservation(
+    sheet_arr: np.ndarray,
+    base_arr: np.ndarray,
+    presentation: str,
+    regions: Optional[Dict[str, Any]],
+) -> tuple[List[str], Dict[str, Any]]:
+    """Check that headwear leaves the eyes, brows, facial skin and mouth unchanged.
+
+    Front views only. The protected pixels are the base face-skin pixels and the
+    dark facial features inside the face box, from the brow line (neckY - 12)
+    down to the bottom of the face box. The outer columns of the face box are
+    excluded because a visor or headband strap passes there beside the temple.
+    Hair, including hair inside the face box, is not protected: covering it is
+    what headwear does. Back views have no face, so they are not checked here.
+    """
+    errors: List[str] = []
+    per_cell: List[Dict[str, Any]] = []
+    worst_ratio = 0.0
+    worst_mae = 0.0
+
+    for row in range(min(2, ROWS)):
+        for col in range(COLS):
+            cell = get_cell(sheet_arr, row, col)
+            base_cell = get_cell(base_arr, row, col)
+            if regions is not None and presentation in regions.get("presentations", {}):
+                creg = get_cell_region(regions, presentation, row, col)
+                neck_y = int(creg["neckY"])
+                face_box = creg.get("faceBox")
+            else:
+                neck_y = 48
+                face_box = [38, 28, 58, 46]
+            if face_box is None:
+                continue
+
+            fx0, fy0, fx1, fy1 = (int(v) for v in face_box)
+            brow_y = max(fy0, neck_y - HEADWEAR_BROW_OFFSET)
+            yy, xx = np.indices((CELL_H, CELL_W))
+            opaque = base_cell[..., 3] > 128
+            in_box = (
+                (yy >= fy0)
+                & (yy < fy1)
+                & (xx >= fx0 + HEADWEAR_FACE_INSET)
+                & (xx < fx1 - HEADWEAR_FACE_INSET)
+            )
+            below_brow = (yy >= brow_y) & (yy < fy1)
+            skin = _classify_base_garments(base_cell, presentation, row)["face"]
+            _h, _s, lightness = rgb_to_hsl_numpy(base_cell[..., :3])
+            features = in_box & opaque & (lightness < HEADWEAR_FEATURE_LIGHTNESS)
+            protected = below_brow & opaque & ((skin & in_box) | features)
+            protected_px = int(np.count_nonzero(protected))
+            if protected_px == 0:
+                per_cell.append({
+                    "row": row,
+                    "col": col,
+                    "protectedPixels": 0,
+                    "faceChangedRatio": 0.0,
+                    "faceMae": 0.0,
+                })
+                continue
+
+            rgb_dist = np.linalg.norm(
+                cell[..., :3].astype(np.float32) - base_cell[..., :3].astype(np.float32),
+                axis=-1,
+            )
+            alpha_diff = np.abs(
+                cell[..., 3].astype(np.float32) - base_cell[..., 3].astype(np.float32)
+            )
+            changed = protected & ((rgb_dist > HEADWEAR_PIXEL_DELTA) | (alpha_diff > 64.0))
+            changed_ratio = float(np.count_nonzero(changed)) / float(protected_px)
+            mean_mae = float(np.mean(np.abs(
+                cell[..., :3].astype(np.float32) - base_cell[..., :3].astype(np.float32)
+            )[protected]))
+            worst_ratio = max(worst_ratio, changed_ratio)
+            worst_mae = max(worst_mae, mean_mae)
+            per_cell.append({
+                "row": row,
+                "col": col,
+                "protectedPixels": protected_px,
+                "faceChangedRatio": round(changed_ratio, 4),
+                "faceMae": round(mean_mae, 2),
+            })
+            if changed_ratio > HEADWEAR_MAX_CHANGED_RATIO or mean_mae > HEADWEAR_MAX_MAE:
+                errors.append(
+                    f"Cell ({row},{col}) face pixels altered beyond headwear tolerance: "
+                    f"changed={changed_ratio:.1%} (limit {HEADWEAR_MAX_CHANGED_RATIO:.1%}), "
+                    f"MAE={mean_mae:.1f} (limit {HEADWEAR_MAX_MAE:.1f})"
+                )
+
+    return errors, {
+        "mode": "headwear",
+        "worstChangedRatio": round(worst_ratio, 4),
+        "worstMae": round(worst_mae, 2),
+        "cells": per_cell,
+    }
+
+
 def validate_sheet(
     sheet: Image.Image | np.ndarray,
     *,
@@ -216,6 +323,7 @@ def validate_sheet(
     face_max_mae: float = 28.0,
     require_all_cells: bool = True,
     hat_occlusion: Optional[np.ndarray] = None,
+    headwear: bool = False,
 ) -> ValidationReport:
     """Validate a 288x576 RGBA sheet (full sheet or extracted region patch).
 
@@ -344,16 +452,29 @@ def validate_sheet(
         eff_ratio = max(face_max_changed_ratio, 0.30) if slot == "accessory" else face_max_changed_ratio
         eff_mae = max(face_max_mae, 35.0) if slot == "accessory" else face_max_mae
 
-        face_errors, face_metrics = _check_face_and_hair_preservation(
-            eval_arr,
-            base_arr,
-            presentation or "female",
-            reg_data,
-            pixel_delta_thresh=face_pixel_delta_thresh,
-            max_changed_ratio=eff_ratio,
-            max_mean_mae=eff_mae,
-            hat_occlusion=hat_occlusion,
-        )
+        if headwear and not is_patch:
+            # The registered source still contains Gemini's small redraw of the
+            # face. Those pixels are not part of the extracted headwear patch,
+            # so the face is checked on the re-composited patch instead.
+            face_errors, face_metrics = [], {"mode": "headwear", "checked": "recomposed-patch"}
+        elif headwear:
+            face_errors, face_metrics = _check_headwear_face_preservation(
+                eval_arr,
+                base_arr,
+                presentation or "female",
+                reg_data,
+            )
+        else:
+            face_errors, face_metrics = _check_face_and_hair_preservation(
+                eval_arr,
+                base_arr,
+                presentation or "female",
+                reg_data,
+                pixel_delta_thresh=face_pixel_delta_thresh,
+                max_changed_ratio=eff_ratio,
+                max_mean_mae=eff_mae,
+                hat_occlusion=hat_occlusion,
+            )
         metrics["faceAndHair"] = face_metrics
         errors.extend(face_errors)
 

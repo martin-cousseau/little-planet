@@ -646,7 +646,7 @@ def _extract_hair_component_mask(
 
 
 ACCESSORY_ROIS = ("eyes", "head", "neck", "shoulder", "torso", "full")
-ACCESSORY_EXTRACTIONS = ("diff", "hat", "headset", "scarf", "camera", "ukulele", "held")
+ACCESSORY_EXTRACTIONS = ("diff", "hat", "headset", "scarf", "camera", "ukulele", "held", "headwear")
 
 
 def accessory_roi_mask(cell_region: Dict[str, Any], roi: str) -> np.ndarray:
@@ -1285,7 +1285,7 @@ def extract_region_sheet(
                     )
                 elif accessory_extraction == "headset":
                     acc_cell = clean_headset_cell(acc_cell)
-                elif accessory_extraction == "held":
+                elif accessory_extraction in ("held", "headwear"):
                     acc_cell = clean_held_accessory_cell(
                         acc_cell,
                         get_cell(base_arr, row, col),
