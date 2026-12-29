@@ -8,7 +8,7 @@ import { furnitureKey } from '@/engine/layout/ops';
 import { cutsOff, withBlocked, wouldCutOff } from '@/engine/layout/reachability';
 import { furnitureSpriteId } from '@/engine/layout/resolve';
 import { carries, isTaken, type SmallThing, type TableTop } from '@/engine/layout/tabletops';
-import { checkFloor, type Obstacle, type SpotProblem } from '@/engine/layout/validate';
+import { checkFloor, tilesWithoutHeadroom, type Obstacle, type SpotProblem } from '@/engine/layout/validate';
 import { tileAt, type WalkGrid } from '@/engine/pathfinding';
 import type { AABB3D, MapObjectPlacement, RenderableItem, ScreenBounds } from '@/engine/types';
 import type { WorldPlacement } from '@/lib/supabase/client';
@@ -111,7 +111,7 @@ function topBelow(tops: readonly TableTop[], levelId: string, body: TileBox): Ta
  * Whether an item fits with its back corner on (x, y), and at which height it
  * would stand. Every tile below it has to be open, level floor. Rugs go under
  * furniture, and small things go on top of tables. What people have to walk around
- * may neither stand in front of the stairs nor cut off a part of the room.
+ * may neither stand in front of the stairs, nor reach into the loft, nor cut off a part of the room.
  *
  * `levelId` is the floor that is meant. Without it, that is the highest one there.
  */
@@ -150,6 +150,8 @@ export function checkPlacement(
   if (item.layer === 'world') {
     const onLanding = checkFloor(grid, tiles, { solid: true, level });
     if (onLanding) return { ok: false, reason: onLanding.problem, tiles: onLanding.tiles };
+    const low = tilesWithoutHeadroom(tiles, ground, item.footprint.height);
+    if (low.length > 0) return { ok: false, reason: 'headroom', tiles: low };
     if (wouldCutOff(avatarGrid(grid, placements), tiles, ground)) return { ok: false, reason: 'cutoff', tiles };
   }
   return { ok: true, elevation: roundElevation(ground), ground, host: null };

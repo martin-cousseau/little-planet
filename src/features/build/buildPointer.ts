@@ -4,7 +4,7 @@ import { audioEngine } from '@/lib/audio';
 import { deriveCamera, type WorldView } from '../shared/worldView';
 import { edgePanSpeed, panBy } from './buildCamera';
 import type { GestureHost, GesturePointer } from './buildGesture';
-import { aimAtPoint } from './buildGrid';
+import { aimAtPoint, type AimView } from './buildGrid';
 import { handOf, previewOf, settingOf, useBuildStore, type AimSource } from './buildStore';
 import { rotatedSize } from './placement';
 import { selectables } from './selectable';
@@ -33,15 +33,17 @@ export function handMiddle(view: WorldView): ScreenPoint | null {
   return worldToScreen({ x: x + width / 2, y: y + depth / 2, z: preview.elevation }, deriveCamera(view));
 }
 
+export const aimViewOf = (view: WorldView): AimView => ({
+  camera: deriveCamera(view), pickTile: (screen) => view.pickTile(screen),
+});
+
 /** Holds the item in hand over a point of the map. */
 export function aimAtScreen(view: WorldView, point: ScreenPoint, source: AimSource): void {
   const { homeLevel, aimAt } = store();
   const hand = handOf(store());
   if (!hand) return;
   const { room, others } = settingOf(store(), hand.key);
-  const aimed = aimAtPoint(
-    point, { camera: deriveCamera(view), pickTile: (screen) => view.pickTile(screen) },
-    room, others, hand.item, hand.rotation, homeLevel);
+  const aimed = aimAtPoint(point, aimViewOf(view), room, others, hand.item, hand.rotation, homeLevel);
   aimAt(aimed.origin.x, aimed.origin.y, source, aimed.level);
 }
 
@@ -53,8 +55,8 @@ export function keyNear(view: WorldView, point: ScreenPoint, hit: string | null)
   const camera = deriveCamera(view);
   const { layout, placements, homeLevel } = store();
   let best: { key: string; far: number } | null = null;
-  for (const { key, middle, small } of selectables(layout, placements, homeLevel)) {
-    if (hit !== null && !small) continue;
+  for (const { key, middle, small, throughDeck } of selectables(layout, placements, homeLevel)) {
+    if (throughDeck || (hit !== null && !small)) continue;
     const { x, y } = worldToScreen(middle, camera);
     const far = Math.hypot(point.x - x, point.y - y);
     if (far <= (hit === null ? TOUCH_REACH_PX : SMALL_REACH_PX) && (!best || far < best.far)) best = { key, far };

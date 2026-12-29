@@ -2,12 +2,13 @@
 import { act, createElement, type RefObject } from 'react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createAtriumWorld } from '@/engine/atriumWorld';
-import { screenToWorld, type CameraState } from '@/engine/isoMath';
-import { furnitureKey } from '@/engine/layout/ops';
+import { screenToWorld, worldToScreen, type CameraState, type ScreenPoint } from '@/engine/isoMath';
+import { furnitureKey, objectKey } from '@/engine/layout/ops';
 import { byLabel, click, mount } from '@/features/shared/__tests__/dom';
 import type { WorldView } from '@/features/shared/worldView';
 import { BuildModeOverlay } from '../BuildModeOverlay';
 import { useBuildStore } from '../buildStore';
+import { freeCenter } from '../buildCamera';
 import { mapScene } from '../mapScene';
 
 const room = createAtriumWorld().scene.modularLayout;
@@ -119,5 +120,45 @@ describe('BuildModeOverlay (LIT-86: canvas-native furniture, zero placed DOM ima
     });
     expect(mounted.container.innerHTML).toBe('');
     expect(mounted.container.querySelectorAll('img')).toHaveLength(0);
+  });
+
+  it('takes no taps for what is on the loft while a floor below is arranged, but keeps it for the keyboard', async () => {
+    const store = useBuildStore.getState;
+    store().enter('ground');
+    mounted = await mount(createElement(BuildModeOverlay, { view: makeViewRef() }));
+    const target = (id: string) =>
+      mounted!.container.querySelector<HTMLElement>(`[data-build-key="${objectKey(id)}"]`)!;
+    const tappable = (id: string) => target(id).querySelector('path[pointer-events="all"]') !== null;
+    expect(tappable('sofa')).toBe(true);
+    expect(tappable('study_desk')).toBe(false);
+    expect(target('study_desk').tabIndex).toBe(0);
+
+    await act(async () => {
+      target('study_desk').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(store().selectedKey).toBe(objectKey('study_desk'));
+    await act(async () => {
+      store().select(null);
+      store().setLevel('mezzanine');
+    });
+    expect(tappable('study_desk')).toBe(true);
+  });
+
+  it('puts something new on the floor below the loft in the middle of the view, if that is arranged', async () => {
+    const store = useBuildStore.getState;
+    const middle = freeCenter(window.innerWidth, window.innerHeight);
+    // The middle of the view is on the loft, with open floor behind it.
+    const [below, z] = [{ x: 12.5, y: 13.5 }, 4.899];
+    const flat = worldToScreen({ ...below, z: 0 }, { originX: 0, originY: 0, zoom: 1 });
+    const camera = { originX: middle.x - flat.x, originY: middle.y - flat.y, zoom: 1 };
+    const view = makeViewRef();
+    Object.assign(view.current!, {
+      screenToWorld: (screen: ScreenPoint, height = 0) => screenToWorld(screen, camera, height),
+      pickTile: () => ({ x: Math.floor(below.x + z), y: Math.floor(below.y + z), z }),
+    });
+    store().enter('ground');
+    mounted = await mount(createElement(BuildModeOverlay, { view }));
+    await act(async () => { store().selectCatalogItem('lp2_rattan_stool'); });
+    expect(store()).toMatchObject({ aim: { x: 12, y: 13 }, level: 'ground' });
   });
 });

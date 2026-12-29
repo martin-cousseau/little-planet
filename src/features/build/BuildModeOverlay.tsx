@@ -12,9 +12,9 @@ import { SearchIcon } from '../shared/icons';
 import { deriveCamera, useCameraTransform, type WorldView } from '../shared/worldView';
 import { BUILD_ZOOM, frameWorld, freeCenter, panBy, shiftIntoView, tilesTooSmall } from './buildCamera';
 import { BuildGesture, type GestureSample, type GestureTarget } from './buildGesture';
-import { levelCenter, nearestFit, PREVIEW_REASONS, type PlacementPreview } from './buildGrid';
+import { floorAt, levelCenter, nearestFit, PREVIEW_REASONS, type PlacementPreview } from './buildGrid';
 import { isMapItem } from './buildItem';
-import { createGestureHost, handMiddle, isNearHand, keyNear } from './buildPointer';
+import { aimViewOf, createGestureHost, handMiddle, isNearHand, keyNear } from './buildPointer';
 import { handOf, previewOf, settingOf, useBuildStore, type Hand } from './buildStore';
 import { boxPath, WORLD_PIXELS } from './furnitureArt';
 import { boundsOf, heldOf } from './held';
@@ -58,7 +58,8 @@ function HitPath({ bounds: { left, top, right, bottom }, path, active = true, gh
  * Taps and drags are up to `BuildGesture`; the click here is that of a keyboard or a screen reader.
  */
 const HitArea = memo(function HitArea({ target, selected, selectable }: HitAreaProps) {
-  const { key, label, origin, bounds, hit, ring, zIndex } = target;
+  const { key, label, origin, bounds, hit, ring, zIndex, throughDeck } = target;
+  const tappable = selectable && !throughDeck;
   function select() {
     audioEngine.play('ui.inspectorTap');
     useBuildStore.getState().select(key);
@@ -79,7 +80,7 @@ const HitArea = memo(function HitArea({ target, selected, selectable }: HitAreaP
           select();
         }
       }}
-      className={`absolute ${selectable ? 'cursor-grab' : ''}`}
+      className={`absolute ${tappable ? 'cursor-grab' : ''}`}
       style={{ left: origin.x, top: origin.y, zIndex }}
     >
       {selected && (
@@ -88,7 +89,7 @@ const HitArea = memo(function HitArea({ target, selected, selectable }: HitAreaP
           <path d={ring} className="lp-footprint" data-tone={selectable ? 'selected' : 'from'} />
         </svg>
       )}
-      <HitPath bounds={bounds} path={hit} active={selectable} />
+      <HitPath bounds={bounds} path={hit} active={tappable} />
     </div>
   );
 });
@@ -250,11 +251,10 @@ function ActiveBuildOverlay({ view, children }: BuildModeOverlayProps) {
     const fresh = handOf(state);
     if (!fresh || state.aim) return;
     const { width, height } = mapSize(surfaceRef.current);
-    const seen = view.current?.pickTile(freeCenter(width, height));
-    const seenLevel = seen ? levelIdAt(seen.z) : state.level;
-    // The loft is looked through from below, and nothing is put there by surprise.
-    const floor = isDeck(seenLevel) && !isDeck(state.homeLevel) ? state.homeLevel : seenLevel;
     const setting = settingOf(state, fresh.key);
+    const seen = view.current &&
+      floorAt(aimViewOf(view.current), setting.room.grid, freeCenter(width, height), state.homeLevel);
+    const floor = seen ? levelIdAt(seen.z) : state.level;
     const around = seen ?? levelCenter(setting.room.grid, floor);
     const tile = { x: Math.floor(around.x), y: Math.floor(around.y) };
     const spot = nearestFit(setting.room, setting.others, fresh.item, fresh.rotation, tile, floor) ?? tile;
@@ -296,7 +296,7 @@ function ActiveBuildOverlay({ view, children }: BuildModeOverlayProps) {
     if (!view.current) return;
     const { width, height } = mapSize(surfaceRef.current);
     const center = freeCenter(width, height);
-    const world = view.current.pickTile(center) ?? view.current.screenToWorld(center);
+    const world = floorAt(aimViewOf(view.current), room.grid, center, homeLevel) ?? view.current.screenToWorld(center);
     frameWorld(view.current, world, center, BUILD_ZOOM);
   }
 

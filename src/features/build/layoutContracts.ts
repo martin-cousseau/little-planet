@@ -161,7 +161,7 @@ export const layoutSnapshotSchema = z.object({
 export type LayoutSnapshot = z.infer<typeof layoutSnapshotSchema>;
 
 export const REFUSAL_REASONS = [
-  'outside', 'stairs', 'blocked', 'uneven', 'occupied', 'landing', 'cutoff', 'surface', 'mount', 'carrying', 'unknown',
+  'outside', 'stairs', 'blocked', 'uneven', 'occupied', 'landing', 'cutoff', 'headroom', 'surface', 'mount', 'carrying', 'unknown',
 ] as const;
 export type RefusalReason = (typeof REFUSAL_REASONS)[number];
 

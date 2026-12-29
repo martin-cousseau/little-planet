@@ -384,6 +384,12 @@ export interface WorldSceneState {
   timeOfDayTint?: string;
 }
 
+/** How to look for the tile below a point of the screen. */
+export interface PickTileOptions {
+  /** Looks through a floor that lies above another one, wherever there is one behind it. */
+  throughDeck?: boolean;
+}
+
 /** Canvas-local CSS pixels, independent of backing-store DPR. */
 export interface SpeechAnchor {
   entityId: string;

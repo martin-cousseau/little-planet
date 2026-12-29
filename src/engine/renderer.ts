@@ -28,7 +28,7 @@ import {
   CHANGE_MARGIN, ModularHubArt, overlaps, type DeviceOrigin, type MapDrawable, type OrderedAnimatedEntry,
 } from './modularHubArt';
 import {
-  composeDeckAlpha, DECK_PICK_SOLID_ALPHA, deckAlphaFromProgress, deckLevelsOf,
+  composeDeckAlpha, DECK_PICK_SOLID_ALPHA, deckAlphaFromProgress, deckLevelIdSet, deckLevelsOf,
   deckSilhouetteWeight, isActorOnDeck, mustPrecede, stepDeckFade, underDeckLevelIds,
   type DeckLayerPartition,
 } from './mezzanineFade';
@@ -56,8 +56,8 @@ import type { RoomAnimationFrame } from './roomAnimation';
 import { intersectBounds, paintBoundsOf, swappedAreas, type StillDrawable } from './stillRoom';
 import { stairUnder } from './sunlitHubLevel';
 import type {
-  HeldItem, ModularWorldLayout, PetAnchor, PetEntity, PlayerEntity, RenderableItem, ScreenBounds,
-  SpeechAnchor, WorldSceneState,
+  HeldItem, ModularWorldLayout, PetAnchor, PetEntity, PickTileOptions, PlayerEntity, RenderableItem,
+  ScreenBounds, SpeechAnchor, WorldSceneState,
 } from './types';
 
 /**
@@ -857,13 +857,20 @@ export class IsoRenderer {
     return screenToWorld(screen, this.view, z);
   }
 
-  /** The tile that is seen at a point of the canvas. Null next to the room, and until it can be seen. */
-  pickTile(screen: ScreenPoint) {
+  /**
+   * The tile that is seen at a point of the canvas. Null next to the room, and until it can be seen.
+   * With `throughDeck`, a floor that lies above another one is looked through wherever there is a
+   * floor behind it. Whoever asks decides: walking goes by `deckSeeThrough`, and build mode by the
+   * floor that is being arranged.
+   */
+  pickTile(screen: ScreenPoint, { throughDeck = false }: PickTileOptions = {}): WorldPoint | null {
     if (!this.roomReady) return null;
     const { gridWidth, gridHeight, floorHeightmap, stairs, modularLayout } = this.scene;
     const base = this.screenToWorld(screen);
     const { min, max } = elevations(this.scene);
-    const top = pickTileAtScreen(screen, this.view, (x, y) => {
+    const pick = (heightAt: (x: number, y: number) => number) =>
+      pickTileAtScreen(screen, this.view, heightAt, max, gridWidth, gridHeight, min);
+    const topHeight = (x: number, y: number) => {
       const slope = stairs.find(s => s.tileX === x && s.tileY === y);
       if (!slope) return floorHeightmap[y]?.[x] ?? 0;
       // Intersect the ray (base.x + z, base.y + z) with the stair plane.
@@ -874,13 +881,33 @@ export class IsoRenderer {
         return Math.abs(slope.zStart + offset) < 1e-8 ? slope.zStart + 0.5 : NaN;
       }
       return (slope.zStart + rise * offset) / (1 - rise);
-    }, max, gridWidth, gridHeight, min);
-    // Below a mezzanine there is a second floor. The higher of the two hides the other.
+    };
     const under = modularLayout?.underHeightmap;
-    if (!under) return top;
-    const below = pickTileAtScreen(
-      screen, this.view, (x, y) => under[y]?.[x] ?? NaN, max, gridWidth, gridHeight, min);
+    if (!under) return pick(topHeight);
+    const underHeight = (x: number, y: number) => under[y]?.[x] ?? NaN;
+    if (throughDeck) {
+      const through = pick((x, y) => {
+        const height = underHeight(x, y);
+        return Number.isFinite(height) ? height : topHeight(x, y);
+      });
+      if (through) return through;
+    }
+    // Below a mezzanine there is a second floor. The higher of the two hides the other.
+    const top = pick(topHeight);
+    const below = pick(underHeight);
     return below && (!top || below.z > top.z) ? below : top;
+  }
+
+  /** Whether the mezzanine has faded so far that a tap on it means what is below. */
+  get deckSeeThrough(): boolean {
+    return this.activeDeckAlpha < DECK_PICK_SOLID_ALPHA;
+  }
+
+  /** Whether an actor is on a mezzanine that is looked through. A tap goes past them, to the floor below. */
+  isLookedThrough(actor: Pick<PlayerEntity, 'position'> | PetEntity): boolean {
+    const layout = this.scene.modularLayout;
+    return this.deckSeeThrough && layout !== undefined &&
+      isActorOnDeck(actor, layout, this.activeFadingDeckLevels);
   }
 
   getSpeechAnchors() {
@@ -940,7 +967,7 @@ export class IsoRenderer {
     const { scale, originX, originY } = this.deviceOrigin();
     const point = { x: (x - view.originX) / view.zoom, y: (y - view.originY) / view.zoom };
     const tapPoint = tap && { x: (tap.x - view.originX) / view.zoom, y: (tap.y - view.originY) / view.zoom };
-    const ignoreFadedDeck = this.activeDeckAlpha < DECK_PICK_SOLID_ALPHA;
+    const ignoreFadedDeck = this.deckSeeThrough;
     const inFront: (MapDrawable | FurnitureDrawable)[] = [];
     for (let i = this.drawn.indexOf(actor) + 1; i < this.drawn.length; i++) {
       const item = this.drawn[i]!;
@@ -1698,9 +1725,11 @@ export class IsoRenderer {
     });
   }
 
-  /** Current composed opacity of the fading mezzanine deck (1 when no deck fade is active). */
+  /** How opaque the mezzanine deck is shown right now, whether the player or build mode looks below it. */
   get deckAlpha(): number {
-    return this.activeDeckAlpha;
+    const { modular } = this;
+    if (!modular) return this.activeDeckAlpha;
+    return composeDeckAlpha(this.activeDeckAlpha, modular.buildFadesWholeDeck(deckLevelIdSet(modular.layout)));
   }
 
   renderFrame(nowMs: number) {
@@ -2223,7 +2252,7 @@ export class IsoRenderer {
     const buildWhole = modular.buildFadesWholeDeck(deckLevels);
     const partition: DeckLayerPartition = modular.partitionForDecks(deckLevels);
     const still = modular.stillRoom;
-    const pickThrough = deckAlpha < DECK_PICK_SOLID_ALPHA;
+    const pickThrough = this.deckSeeThrough;
     const settled = this.view.zoom === this.targetZoom;
 
     const sortedResult = still.worldGraph.sortWith(actors);

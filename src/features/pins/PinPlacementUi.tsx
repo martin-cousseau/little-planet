@@ -11,7 +11,7 @@ import {
   type SyntheticEvent,
 } from 'react';
 import { worldToScreen } from '@/engine/isoMath';
-import { getElevationAt, type WalkGrid } from '@/engine/pathfinding';
+import type { WalkGrid } from '@/engine/pathfinding';
 import { CloseIcon, PinIcon } from '@/hud/icons';
 import { readSafeAreaInsets, useVisualViewportInset } from '@/hud/useVisualViewportInset';
 import { ICON_BUTTON } from '../shared/ui';
@@ -21,6 +21,7 @@ import {
   PIN_COMPOSER_EST_HEIGHT_CSS,
   PIN_COMPOSER_WIDTH_CSS,
   PIN_MAX_LENGTH,
+  pinGround,
   sanitizePinText,
 } from './pinHelpers';
 import { usePinStore } from './pinStore';
@@ -48,6 +49,13 @@ export function PinPlacementUi({ view, grid }: PinPlacementUiProps) {
 
   const [draft, setDraft] = useState('');
   const [anchorPos, setAnchorPos] = useState<{ left: number; top: number } | null>(null);
+  // Each spot that is picked on the map starts with an empty note.
+  const [draftPoint, setDraftPoint] = useState(pendingPoint);
+  if (draftPoint !== pendingPoint) {
+    setDraftPoint(pendingPoint);
+    setDraft('');
+    if (!pendingPoint) setAnchorPos(null);
+  }
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -66,13 +74,9 @@ export function PinPlacementUi({ view, grid }: PinPlacementUiProps) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [placementMode, pendingPoint]);
 
-  // Reset draft and auto-focus when a new spot is picked on the map.
+  // Auto-focus when a new spot is picked on the map.
   useEffect(() => {
-    if (!pendingPoint) {
-      setDraft('');
-      return;
-    }
-    setDraft('');
+    if (!pendingPoint) return;
     const raf = requestAnimationFrame(() => {
       inputRef.current?.focus({ preventScroll: true });
     });
@@ -88,10 +92,7 @@ export function PinPlacementUi({ view, grid }: PinPlacementUiProps) {
 
   // Anchor the mini composer near the tapped spot, clamped inside safe viewport & above keyboard.
   useLayoutEffect(() => {
-    if (!pendingPoint) {
-      setAnchorPos(null);
-      return;
-    }
+    if (!pendingPoint) return;
 
     const computePosition = () => {
       let anchorScreen: { x: number; y: number } | null = null;
@@ -101,11 +102,7 @@ export function PinPlacementUi({ view, grid }: PinPlacementUiProps) {
         const camera = deriveCamera(view.current);
         if (Number.isFinite(camera.zoom) && camera.zoom > 0) {
           zoom = camera.zoom;
-          const elevation = getElevationAt(grid, pendingPoint.x, pendingPoint.y);
-          const screen = worldToScreen(
-            { x: pendingPoint.x, y: pendingPoint.y, z: elevation },
-            camera,
-          );
+          const screen = worldToScreen(pinGround(grid, pendingPoint), camera);
           if (Number.isFinite(screen.x) && Number.isFinite(screen.y)) {
             anchorScreen = screen;
           }
@@ -170,8 +167,7 @@ export function PinPlacementUi({ view, grid }: PinPlacementUiProps) {
     event?.preventDefault();
     if (!pendingPoint || !canValidate) return;
     await usePinStore.getState().createPin({
-      x: pendingPoint.x,
-      y: pendingPoint.y,
+      ...pendingPoint,
       text: draft,
     });
   }

@@ -1,6 +1,12 @@
-import { scaleWorldPx, type ScreenPoint } from '@/engine/isoMath';
+import {
+  pickTileAtScreen, scaleWorldPx, worldToScreen, type ScreenPoint, type WorldPoint,
+} from '@/engine/isoMath';
+import { getElevationAt, tileAt, type WalkGrid } from '@/engine/pathfinding';
+import type { PickTileOptions } from '@/engine/types';
 import { getMoodBadgeScreenMetrics, MOOD_BADGE_DIAMETER } from '@/features/mood/moodBadgeMetrics';
 import type { MapPinnedNote } from '@/lib/supabase/client';
+import { WORLD_PIXELS } from '../build/furnitureArt';
+import { onSameFloor } from '../shared/sameFloor';
 
 /** 24-hour lifetime for pinned map notes. */
 export const PIN_TTL_MS = 24 * 60 * 60 * 1000;
@@ -121,6 +127,70 @@ export function isPinAuthor(
   return Boolean(actorId) && pin.user_id === actorId;
 }
 
+/** How far next to the room a pin can be put, in tiles. */
+const PIN_ROOM_MARGIN = 2;
+/** Keeps a pin off the very edge of its tile, so that rounding never moves it to the next one. */
+const PIN_TILE_INSET = 0.001;
+
+const clampTo = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+
+/** What a tap for a pin asks the renderer. */
+export interface PinPointView {
+  /** Whether the loft has faded because the player is below it. Then a tap means the floor there. */
+  readonly deckSeeThrough: boolean;
+  pickTile(screen: ScreenPoint, options?: PickTileOptions): WorldPoint | null;
+  screenToWorld(screen: ScreenPoint, z?: number): WorldPoint;
+}
+
+/** Where a tap puts a pin, with the height of the floor that is seen there. Null next to the room for `z`. */
+export function pinPointAt(
+  view: PinPointView, screen: ScreenPoint, { width, height }: Pick<WalkGrid, 'width' | 'height'>,
+): { x: number; y: number; z: number | null } | null {
+  const tile = view.pickTile(screen, { throughDeck: view.deckSeeThrough });
+  const { x, y } = view.screenToWorld(screen, tile?.z);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  if (!tile) {
+    return {
+      x: clampTo(x, -PIN_ROOM_MARGIN, width + PIN_ROOM_MARGIN),
+      y: clampTo(y, -PIN_ROOM_MARGIN, height + PIN_ROOM_MARGIN),
+      z: null,
+    };
+  }
+  return {
+    x: clampTo(x, tile.x + PIN_TILE_INSET, tile.x + 1 - PIN_TILE_INSET),
+    y: clampTo(y, tile.y + PIN_TILE_INSET, tile.y + 1 - PIN_TILE_INSET),
+    z: tile.z,
+  };
+}
+
+/**
+ * The spot on the floor that a pin marks. The stored height only says which floor is meant, so
+ * that a pin follows its floor when that is raised or lowered. Without one it is the highest floor.
+ */
+export function pinGround(grid: WalkGrid, { x, y, z }: { x: number; y: number; z: number | null }): WorldPoint {
+  return { x, y, z: getElevationAt(grid, x, y, z ?? undefined) };
+}
+
+/**
+ * Where a pin is in relation to a floor that lies above another one: on it, covered by it as seen
+ * by the player, or in open view.
+ */
+export type PinFloor = 'deck' | 'covered' | 'open';
+
+export function pinFloorOf(grid: WalkGrid, ground: WorldPoint): PinFloor {
+  const { under } = grid;
+  if (!under) return 'open';
+  const deckAt = (x: number, y: number) => (under[y]?.[x] ? grid.tiles[y]?.[x] : undefined);
+  const x = Math.floor(ground.x);
+  const y = Math.floor(ground.y);
+  const deck = deckAt(x, y);
+  if (deck && tileAt(grid, x, y, ground.z) === deck) return 'deck';
+  const above = pickTileAtScreen(
+    worldToScreen(ground, WORLD_PIXELS), WORLD_PIXELS, (tx, ty) => deckAt(tx, ty)?.elevation ?? NaN,
+    undefined, grid.width, grid.height);
+  return above && above.z > ground.z ? 'covered' : 'open';
+}
+
 export interface PinExpansionSnapshot {
   seeded: boolean;
   proximityIds: ReadonlySet<string>;
@@ -136,8 +206,9 @@ export function createInitialExpansionSnapshot(): PinExpansionSnapshot {
 }
 
 export interface StepPinExpansionInput {
-  pins: readonly Pick<MapPinnedNote, 'id' | 'world_x' | 'world_y'>[];
-  playerPos: { x: number; y: number };
+  /** Each pin with the spot that it marks. */
+  pins: readonly { id: string; ground: WorldPoint }[];
+  playerPos: WorldPoint;
   expandRadius?: number;
   collapseRadius?: number;
   /** Suppress unwrap transition reporting (used when silently seeding initial load state). */
@@ -153,9 +224,10 @@ export interface StepPinExpansionResult {
 /**
  * Pure per-tick proximity-only expansion state machine with hysteresis.
  *
- * Pins unwrap only when the avatar walks close: there is no click/tap expansion.
+ * Pins unwrap only when the avatar walks close on the same floor: there is no click/tap expansion.
  * - Expands when `dist < expandRadius` (default 1.4 tiles) and only re-collapses
  *   when `dist > collapseRadius` (default 1.7 tiles), preventing boundary flicker.
+ * - A pin on another floor is out of reach, however close it is on the map.
  * - Reports each pin in `newlyExpandedIds` strictly once per collapsed -> expanded
  *   transition so `pin.unwrap` never spams across frames.
  * - Initial evaluation (`!prev.seeded`) or `silent: true` seeds expanded state without
@@ -174,9 +246,11 @@ export function stepPinExpansionState(
   const newlyExpandedIds: string[] = [];
 
   for (const pin of input.pins) {
-    const dist = Math.hypot(input.playerPos.x - pin.world_x, input.playerPos.y - pin.world_y);
+    const { x, y, z } = pin.ground;
+    const dist = Math.hypot(input.playerPos.x - x, input.playerPos.y - y);
     const wasProximity = prev.proximityIds.has(pin.id);
-    const isProximity = wasProximity ? dist <= collapseRadius : dist < expandRadius;
+    const isProximity = onSameFloor(input.playerPos.z, z) &&
+      (wasProximity ? dist <= collapseRadius : dist < expandRadius);
     if (isProximity) nextProximityIds.add(pin.id);
 
     const isExpanded = isProximity;

@@ -1,5 +1,6 @@
 import type { HubStation, StationId } from '@/engine/sunlitHubLevel';
 import type { FeaturePanel, LifeTab } from './shared/featureUi';
+import { onSameFloor } from './shared/sameFloor';
 
 export interface StationAction {
   label: string;
@@ -19,8 +20,6 @@ export const STATION_ACTIONS: Record<StationId, StationAction> = {
 
 /** In tiles, so a metre and a half. */
 export const STATION_RADIUS = 3;
-/** The mezzanine is above the ground floor, not next to it. */
-const SAME_FLOOR = 1.5;
 
 export function nearestStation(
   stations: readonly HubStation[], at: { x: number; y: number; z: number },
@@ -28,7 +27,7 @@ export function nearestStation(
   let best: { id: StationId; distance: number } | null = null;
   for (const { id, x, y, z } of stations) {
     const distance = Math.hypot(x - at.x, y - at.y);
-    if (distance > STATION_RADIUS || Math.abs(z - at.z) > SAME_FLOOR) continue;
+    if (distance > STATION_RADIUS || !onSameFloor(z, at.z)) continue;
     if (!best || distance < best.distance) best = { id, distance };
   }
   return best?.id ?? null;

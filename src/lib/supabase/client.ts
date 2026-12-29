@@ -303,6 +303,8 @@ export type MapPinnedNote = Timestamps & {
   user_id: string;
   world_x: number;
   world_y: number;
+  /** The height of the floor that it was put on, in elevation steps. Null for the highest floor there. */
+  world_z: number | null;
   text: string;
   expires_at: string;
 };
@@ -843,6 +845,7 @@ export function normalizeMapPinnedNoteRow(raw: Record<string, unknown>): MapPinn
     user_id: String(raw.user_id ?? ''),
     world_x: toFiniteNumber(raw.world_x, 0),
     world_y: toFiniteNumber(raw.world_y, 0),
+    world_z: toNullableNumber(raw.world_z),
     text: typeof raw.text === 'string' ? raw.text : '',
     created_at: toNullableString(raw.created_at) ?? nowIso,
     updated_at: toNullableString(raw.updated_at) ?? nowIso,

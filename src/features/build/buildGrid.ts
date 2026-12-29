@@ -80,11 +80,15 @@ export function floorTile(grid: WalkGrid, { x, y }: ScreenPoint, level: string):
   return [under, top].find((tile) => tile && !tile.stairSlope && levelIdAt(tile.elevation) === level);
 }
 
-/** Stays on the level while the column has a floor there, and otherwise steps onto the floor that it has. */
+/**
+ * Stays on the level while the column has a floor there, and otherwise steps onto the floor that it
+ * has. What comes from below the loft stays below it: the loft has to be chosen or pointed at.
+ */
 export function levelForTile(grid: WalkGrid, tile: ScreenPoint, level: string): string {
   const top = grid.tiles[tile.y]?.[tile.x];
   if (!top || top.stairSlope || floorTile(grid, tile, level)) return level;
-  return levelIdAt(top.elevation);
+  const under = isDeck(level) ? undefined : grid.under?.[tile.y]?.[tile.x];
+  return levelIdAt((under ?? top).elevation);
 }
 
 export const PREVIEW_REASONS: Record<SpotProblem, string> = {
@@ -95,6 +99,7 @@ export const PREVIEW_REASONS: Record<SpotProblem, string> = {
   occupied: 'Overlaps something',
   landing: 'In front of the stairs',
   cutoff: 'Blocks the way',
+  headroom: 'Too tall for this spot',
   surface: 'Needs room on a table',
   mount: 'Needs a valid mount',
   unknown: 'Doesn’t fit here',
@@ -382,6 +387,24 @@ export interface AimView {
   pickTile(screen: ScreenPoint): WorldPoint | null;
 }
 
+/**
+ * The floor at a point of the screen, for whoever arranges a level. From one below the loft, the
+ * loft and the top of its stairs are looked through. Null where there is no floor behind them.
+ */
+export function floorAt(
+  { camera, pickTile }: AimView, grid: WalkGrid, point: ScreenPoint, level: string,
+): WorldPoint | null {
+  const seen = pickTile(point);
+  if (isDeck(level) || !seen || !isDeck(levelIdAt(seen.z))) return seen;
+  for (const { id, elevation } of [...LAYOUT_LEVELS].reverse()) {
+    if (isDeck(id)) continue;
+    const { x, y } = screenToWorld(point, camera, elevation);
+    const tile = floorTile(grid, { x: Math.floor(x), y: Math.floor(y) }, id);
+    if (tile) return { x: tile.x, y: tile.y, z: tile.elevation };
+  }
+  return null;
+}
+
 /** Where an item goes, and on which floor, if its middle is held over a point of the screen. */
 export function aimAtPoint(
   point: ScreenPoint,
@@ -402,8 +425,6 @@ export function aimAtPoint(
     const snapped = snapStructurePoint(point, camera, room, placements, item, rotation);
     if (snapped) return snapped;
   }
-  const seen = pickTile(point);
-  const throughDeck = !isDeck(level) && seen !== null && isDeck(levelIdAt(seen.z));
   if (item.stackable) {
     const table = pickTabletop(point, camera, topsIn(room, placements).filter((top) => isDeck(level) || !isDeck(top.levelId)));
     if (table) {
@@ -412,7 +433,7 @@ export function aimAtPoint(
       }), level: table.top.levelId };
     }
   }
-  const floor = throughDeck ? floorBelow(room.grid, point, camera) : seen;
+  const floor = floorAt({ camera, pickTile }, room.grid, point, level);
   const spot = screenToWorld(point, camera, floor?.z ?? levelElevation(level));
   const steps = stepsOf(item);
   const snap = (value: number) => Math.round(value * steps) / steps + 0;
@@ -420,17 +441,6 @@ export function aimAtPoint(
     origin: { x: snap(spot.x - width / 2), y: snap(spot.y - depth / 2) },
     level: floor ? levelIdAt(floor.z) : level,
   };
-}
-
-/** The floor that would be seen if the loft were not there. */
-function floorBelow(grid: WalkGrid, point: ScreenPoint, camera: CameraState): WorldPoint | null {
-  for (const { id, elevation } of [...LAYOUT_LEVELS].reverse()) {
-    if (isDeck(id)) continue;
-    const { x, y } = screenToWorld(point, camera, elevation);
-    const tile = floorTile(grid, { x: Math.floor(x), y: Math.floor(y) }, id);
-    if (tile) return { x: tile.x, y: tile.y, z: tile.elevation };
-  }
-  return null;
 }
 
 /** The closest half tile where all of a small thing is on the part of the table that is pointed at. */

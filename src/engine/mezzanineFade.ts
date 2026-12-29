@@ -13,7 +13,7 @@ import type {
 export const UNDER_DECK_ALPHA = 0.25;
 /** Duration of the smooth fade transition when walking under or out from a mezzanine deck. */
 export const DECK_FADE_DURATION_MS = 250;
-/** Minimum opacity at which a fading deck still counts as solid for pet picking (matches SOLID_ALPHA / 255). */
+/** Minimum opacity at which a fading deck still counts as solid for a tap (matches SOLID_ALPHA / 255). */
 export const DECK_PICK_SOLID_ALPHA = 128 / 255;
 
 const EPS = 1e-6;
@@ -218,7 +218,7 @@ export function isFurnitureOnDeck(
 
 /** Whether a live player or pet stands or perches on one of `deckLevelIds`. */
 export function isActorOnDeck(
-  actor: PlayerEntity | PetEntity,
+  actor: Pick<PlayerEntity, 'position'> | PetEntity,
   layout: ModularWorldLayout,
   deckLevelIds: ReadonlySet<string>,
 ): boolean {

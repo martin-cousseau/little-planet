@@ -3,6 +3,7 @@
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -11,8 +12,9 @@ import {
   type RefObject,
   type SyntheticEvent,
 } from 'react';
-import { worldToScreen, type CameraState } from '@/engine/isoMath';
-import { getElevationAt, type WalkGrid } from '@/engine/pathfinding';
+import { worldToScreen, type CameraState, type WorldPoint } from '@/engine/isoMath';
+import { DECK_PICK_SOLID_ALPHA } from '@/engine/mezzanineFade';
+import type { WalkGrid } from '@/engine/pathfinding';
 import { MailIcon, PencilIcon, PinIcon } from '@/hud/icons';
 import { useNowTick } from '@/hud/useNowTick';
 import { readSafeAreaInsets, useVisualViewportInset } from '@/hud/useVisualViewportInset';
@@ -37,9 +39,12 @@ import {
   PIN_EDIT_CARD_EST_HEIGHT_CSS,
   PIN_MAX_LENGTH,
   PIN_PREVIEW_ICON_WORLD,
+  pinFloorOf,
+  pinGround,
   sanitizePinText,
   stepPinExpansionState,
   type PinExpansionSnapshot,
+  type PinFloor,
 } from './pinHelpers';
 import { usePinStore } from './pinStore';
 
@@ -60,14 +65,28 @@ function syncPinBubbleScaleVars(camera: CameraState, element: HTMLElement): void
   element.style.setProperty('--lp-pin-bubble-dom-scale', domScale.toFixed(5));
 }
 
+/**
+ * Tells the pins how the loft is shown right now. The fade is drawn on the canvas, so this follows
+ * it on every frame, without rendering. The styles in phase23.css do the rest.
+ */
+function syncDeckVars(view: WorldView, element: HTMLElement): void {
+  const alpha = view.deckAlpha ?? 1;
+  const opacity = alpha.toFixed(3);
+  if (element.style.getPropertyValue('--lp-deck-alpha') === opacity) return;
+  element.style.setProperty('--lp-deck-alpha', opacity);
+  element.dataset.deck = alpha < DECK_PICK_SOLID_ALPHA ? 'see-through' : 'solid';
+}
+
 interface PinCardProps {
   pin: MapPinnedNote;
+  /** The spot on the floor that it marks. */
+  ground: WorldPoint;
+  floor: PinFloor;
   expanded: boolean;
   isOwn: boolean;
   isEditing: boolean;
   interactive: boolean;
   nowMs: number;
-  elevation: number;
   view: RefObject<WorldView | null>;
   keyboardInset: number;
   onStartEdit: (pinId: string) => void;
@@ -78,12 +97,13 @@ interface PinCardProps {
 
 function MapPinItem({
   pin,
+  ground,
+  floor,
   expanded,
   isOwn,
   isEditing,
   interactive,
   nowMs,
-  elevation,
   view,
   keyboardInset,
   onStartEdit,
@@ -93,6 +113,16 @@ function MapPinItem({
 }: PinCardProps) {
   const [draft, setDraft] = useState(pin.text);
   const [submitting, setSubmitting] = useState(false);
+  // Editing starts from the saved text, and starts over when that changes meanwhile.
+  const [editedText, setEditedText] = useState<string | null>(null);
+  const textToEdit = isEditing ? pin.text : null;
+  if (editedText !== textToEdit) {
+    setEditedText(textToEdit);
+    if (textToEdit !== null) {
+      setDraft(textToEdit);
+      setSubmitting(false);
+    }
+  }
   const [editShift, setEditShift] = useState<{ shiftY: number; detached: boolean }>({
     shiftY: 0,
     detached: false,
@@ -102,8 +132,6 @@ function MapPinItem({
 
   useEffect(() => {
     if (isEditing) {
-      setDraft(pin.text);
-      setSubmitting(false);
       // Focus without scrolling so iOS keeps the isometric viewport steady.
       requestAnimationFrame(() => {
         const el = inputRef.current;
@@ -124,10 +152,7 @@ function MapPinItem({
       if (view.current) {
         const camera = deriveCamera(view.current);
         if (Number.isFinite(camera.zoom) && camera.zoom > 0) {
-          const screen = worldToScreen(
-            { x: pin.world_x, y: pin.world_y, z: elevation },
-            camera,
-          );
+          const screen = worldToScreen(ground, camera);
           if (Number.isFinite(screen.x) && Number.isFinite(screen.y)) {
             anchorScreen = screen;
           }
@@ -174,10 +199,10 @@ function MapPinItem({
       window.removeEventListener('orientationchange', computeShift);
       observer?.disconnect();
     };
-  }, [isEditing, keyboardInset, pin.world_x, pin.world_y, elevation, view]);
+  }, [isEditing, keyboardInset, ground, view]);
 
-  const origin = worldToScreen({ x: pin.world_x, y: pin.world_y, z: elevation }, WORLD_PIXELS);
-  const depth = Math.round((pin.world_x + pin.world_y) * 100);
+  const origin = worldToScreen(ground, WORLD_PIXELS);
+  const depth = Math.round((ground.x + ground.y) * 100);
   const zIndex = isEditing
     ? PIN_EDITING_Z + depth
     : expanded
@@ -214,16 +239,18 @@ function MapPinItem({
 
   return (
     <div
-      className="absolute"
+      className="lp-pin absolute"
       style={
         {
           left: origin.x,
           top: origin.y,
-          zIndex,
+          '--pin-z': zIndex,
           '--pin-wx': `${origin.x}px`,
         } as CSSProperties
       }
       data-pin-id={pin.id}
+      // A note that is open to read never fades.
+      data-pin-floor={expanded ? undefined : floor}
     >
       {/* Keep a single wrapper so toggling inline edit preserves the <article> node:
           collapsed markers stay in pure world scale (24 x zoom), unwrapped reading bubbles
@@ -409,7 +436,7 @@ export interface MapPinsOverlayProps {
  */
 export function MapPinsOverlay({ view, grid }: MapPinsOverlayProps) {
   const worldRef = useRef<HTMLDivElement>(null);
-  useCameraTransform(worldRef, view, syncPinBubbleScaleVars);
+  useCameraTransform(worldRef, view, syncPinBubbleScaleVars, syncDeckVars);
 
   const pins = usePinStore((state) => state.pins);
   const pendingPoint = usePinStore((state) => state.pendingPoint);
@@ -421,6 +448,12 @@ export function MapPinsOverlay({ view, grid }: MapPinsOverlayProps) {
   const userId = useWorldStore((state) => state.userId);
   const localPlayerX = useWorldStore((state) => state.localPlayer.x);
   const localPlayerY = useWorldStore((state) => state.localPlayer.y);
+  const localPlayerZ = useWorldStore((state) => state.localPlayer.z);
+
+  const placed = useMemo(() => pins.map((pin) => {
+    const ground = pinGround(grid, { x: pin.world_x, y: pin.world_y, z: pin.world_z });
+    return { id: pin.id, pin, ground, floor: pinFloorOf(grid, ground) };
+  }), [pins, grid]);
 
   const actorId = userId ?? LOCAL_PIN_AUTHOR_ID;
   const nowMs = useNowTick(pins.length > 0);
@@ -438,8 +471,8 @@ export function MapPinsOverlay({ view, grid }: MapPinsOverlayProps) {
     }
 
     const { snapshot, newlyExpandedIds } = stepPinExpansionState(expansionRef.current, {
-      pins,
-      playerPos: { x: localPlayerX, y: localPlayerY },
+      pins: placed,
+      playerPos: { x: localPlayerX, y: localPlayerY, z: localPlayerZ },
       silent: isFreshHydration,
     });
 
@@ -464,35 +497,29 @@ export function MapPinsOverlay({ view, grid }: MapPinsOverlayProps) {
     if (editing && !snapshot.expandedIds.has(editing)) {
       usePinStore.getState().cancelEditing();
     }
-  }, [pins, localPlayerX, localPlayerY, hydratedEpoch]);
+  }, [placed, localPlayerX, localPlayerY, localPlayerZ, hydratedEpoch]);
 
   const { startEditing, cancelEditing, updatePin, deletePin } = usePinStore.getState();
 
   const interactive = !buildModeActive && !placementMode;
 
   const pendingScreen = pendingPoint
-    ? worldToScreen(
-        {
-          x: pendingPoint.x,
-          y: pendingPoint.y,
-          z: getElevationAt(grid, pendingPoint.x, pendingPoint.y),
-        },
-        WORLD_PIXELS,
-      )
+    ? worldToScreen(pinGround(grid, pendingPoint), WORLD_PIXELS)
     : null;
 
   return (
     <div ref={worldRef} className="lp-world" data-testid="map-pins-world">
-      {pins.map((pin) => (
+      {placed.map(({ pin, ground, floor }) => (
         <MapPinItem
           key={pin.id}
           pin={pin}
+          ground={ground}
+          floor={floor}
           expanded={expandedIds.has(pin.id)}
           isOwn={isPinAuthor(pin, actorId)}
           isEditing={editingPinId === pin.id}
           interactive={interactive}
           nowMs={nowMs}
-          elevation={getElevationAt(grid, pin.world_x, pin.world_y)}
           view={view}
           keyboardInset={editingPinId === pin.id ? keyboardInset : 0}
           onStartEdit={startEditing}

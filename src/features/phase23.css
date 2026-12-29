@@ -593,6 +593,33 @@
   }
 
   /* 24h Pinned Map Notes (LIT-118 / LIT-137: world-space mood-proportioned scale) */
+  .lp-pin {
+    z-index: var(--pin-z);
+  }
+
+  /*
+   * Where one floor lies above another, pins go with their floor. `data-deck` and --lp-deck-alpha
+   * say how the loft is shown on the canvas right now (LIT-168).
+   */
+  .lp-pin[data-pin-floor='deck'] {
+    opacity: var(--lp-deck-alpha, 1);
+  }
+
+  [data-deck='see-through'] > .lp-pin[data-pin-floor='deck'] {
+    z-index: calc(var(--pin-z) - 50000);
+  }
+
+  /* Dimmed and not hidden, or nobody would find a note that was left below the loft. */
+  .lp-pin[data-pin-floor='covered'] {
+    z-index: calc(var(--pin-z) - 50000);
+    opacity: 0.45;
+  }
+
+  [data-deck='see-through'] > .lp-pin[data-pin-floor='covered'] {
+    z-index: var(--pin-z);
+    opacity: 1;
+  }
+
   .lp-pin-badge {
     background: linear-gradient(180deg, #fffaf0 0%, #f4e4c8 100%);
     border: 1.25px solid rgba(164, 108, 62, 0.55);

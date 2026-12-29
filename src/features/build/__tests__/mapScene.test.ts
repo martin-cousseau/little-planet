@@ -3,7 +3,7 @@ import { SUNLIT_LAYOUT } from '@/engine/layout/definitions';
 import { furnitureKey, objectKey } from '@/engine/layout/ops';
 import { furnitureSpriteId } from '@/engine/layout/resolve';
 import { resolveSunlitHub } from '@/engine/sunlitHubLevel';
-import { isArrangeable } from '../arrange';
+import { isArrangeable, levelOf } from '../arrange';
 import { useBuildStore } from '../buildStore';
 import { heldOf } from '../held';
 import { mapScene } from '../mapScene';
@@ -146,14 +146,19 @@ describe('what can be selected', () => {
     expect(all.get(objectKey('study_desk'))!.small).toBe(false);
   });
 
-  it('comes before the loft that it is seen through', () => {
-    const [sofa, desk] = [objectKey('sofa'), objectKey('study_desk')];
-    expect(targets().get(sofa)!.zIndex).toBeGreaterThan(targets().get(desk)!.zIndex);
+  it('lets a tap through what is on the loft, for as long as a floor below is arranged', () => {
+    const through = () => [...targets().values()].filter(({ throughDeck }) => throughDeck).map(({ key }) => key);
+    const onLoft = [...targets().keys()].filter((key) => levelOf(store().layout, key) === LOFT);
+    expect(onLoft).toEqual(expect.arrayContaining(['study_desk', 'desk_lamp'].map(objectKey)));
+    expect(onLoft).not.toContain(objectKey('sofa'));
+    for (const level of ['terrace', 'ground', 'lounge']) {
+      store().setLevel(level);
+      expect(through()).toEqual(onLoft);
+    }
     store().setLevel(LOFT);
-    const { zIndex } = targets().get(desk)!;
-    expect(zIndex).toBeGreaterThan(targets().get(sofa)!.zIndex - 500_000);
+    expect(through()).toEqual([]);
     // A lamp comes before the desk that it stands on.
-    expect(targets().get(objectKey('desk_lamp'))!.zIndex).toBeGreaterThan(zIndex);
+    expect(targets().get(objectKey('desk_lamp'))!.zIndex).toBeGreaterThan(targets().get(objectKey('study_desk'))!.zIndex);
   });
 
   it('is no longer there once it is in storage', () => {

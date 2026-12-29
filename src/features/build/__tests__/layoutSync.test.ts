@@ -14,6 +14,7 @@ vi.mock('server-only', () => ({}));
 const SOFA = 'lp2_linen_sofa';
 const TABLE = 'lp2_round_coffee_table';
 const LAMP = 'lp2_table_lamp';
+const STOOL = 'lp2_rattan_stool';
 const MINE = testId(1);
 const THEIRS = testId(2);
 
@@ -64,6 +65,35 @@ describe('saving', () => {
       .toEqual([['furniture.insert'], ['furniture.update'], ['furniture.update'], ['furniture.delete']]);
     expect(database.revision).toBe(4);
     expect(store()).toMatchObject({ notice: null, placements: database.furniture });
+  });
+
+  it('keeps what stands below the loft there, next to what is above it', async () => {
+    const above = placed({
+      id: testId(3), catalog_item_id: STOOL, level_id: 'mezzanine', tile_x: 12, tile_y: 13, elevation: 4.9,
+    });
+    database.furniture = [above];
+    open();
+    await store().hydrate(LIVE_SCOPE);
+    store().setLevel('ground');
+    store().selectCatalogItem(SOFA);
+    const { id } = store().placeAt(12, 13, 'ground')!;
+    store().select(furnitureKey(id));
+    // Drag, drop and turn it, right below the other one.
+    store().startMoving();
+    store().aimAt(11, 13, 'pointer', 'ground');
+    expect(previewOf(store())).toMatchObject({ ok: true });
+    expect(store().confirm()).toBe(true);
+    store().select(furnitureKey(id));
+    expect(store().rotate()).toBe(true);
+    await settled();
+    const before = saved(id);
+    expect(before).toMatchObject({ level_id: 'ground', tile_x: 11 });
+
+    open();
+    await store().hydrate(LIVE_SCOPE);
+    expect(row(id)).toEqual(before);
+    expect(row(above.id)).toEqual(above);
+    expect(store()).toMatchObject({ notice: null });
   });
 
   it('keeps the ids and places of what is already there', async () => {

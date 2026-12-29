@@ -26,7 +26,6 @@ import {
   playerScreenBounds,
   summarizeLatestCheckin,
   type CharacterInspectorViewModel,
-  type HittablePlayer,
   type InspectorTarget,
 } from '@/features/inspector';
 import {
@@ -40,6 +39,7 @@ import { LiveWorldNotices } from '@/features/rewards/RewardToast';
 import { useFeatureUi } from '@/features/shared/featureUi';
 import { PetDeathOverlay, type PetDeathOverlayHandle } from '@/features/pets/PetDeathOverlay';
 import { usePetStore } from '@/features/pets/petStore';
+import { pinPointAt } from '@/features/pins/pinHelpers';
 import { usePinStore } from '@/features/pins/pinStore';
 import {
   consumeSunlitReturnPosition,
@@ -77,6 +77,14 @@ interface LocalMotion {
 interface Anchors {
   local?: ScreenPoint;
   partner?: ScreenPoint;
+}
+
+/** The player that is seen at a point of the canvas. Nobody on a loft that is looked through takes a tap. */
+function playerAt(
+  renderer: IsoRenderer, players: readonly PlayerEntity[], point: ScreenPoint,
+): InspectorTarget | null {
+  const seen = players.filter((player) => !renderer.isLookedThrough(player));
+  return pickPlayerAtScreenPoint(point, seen, renderer.camera);
 }
 
 function isEditable(target: EventTarget | null): boolean {
@@ -268,7 +276,7 @@ export function WorldStage({ quietLoading, outfitRev = 0, timeOfDayTint, onSessi
   const offlinePartnerRef = useRef<OfflinePartnerAi | null>(null);
   const kissControllerRef = useRef<KissController | null>(null);
   /** The players as drawn on the last frame, for tap hit testing. */
-  const playersRef = useRef<readonly HittablePlayer[]>([]);
+  const playersRef = useRef<readonly PlayerEntity[]>([]);
   /** Bumped whenever the open card changes, so a late load cannot land on another card. */
   const inspectorRequestRef = useRef(0);
   const [inspector, setInspector] = useState<{
@@ -927,20 +935,11 @@ export function WorldStage({ quietLoading, outfitRev = 0, timeOfDayTint, onSessi
       const pinState = usePinStore.getState();
       if (pinState.placementMode) {
         if (pinState.pendingPoint !== null) return;
-        const pickedTile = renderer.pickTile({ x, y });
-        const raw = pickedTile
-          ? renderer.screenToWorld({ x, y }, pickedTile.z)
-          : renderer.screenToWorld({ x, y });
-        if (!Number.isFinite(raw.x) || !Number.isFinite(raw.y)) return;
-        const worldX = pickedTile
-          ? Math.min(pickedTile.x + 0.999, Math.max(pickedTile.x + 0.001, raw.x))
-          : Math.min(floor.width + 2, Math.max(-2, raw.x));
-        const worldY = pickedTile
-          ? Math.min(pickedTile.y + 0.999, Math.max(pickedTile.y + 0.001, raw.y))
-          : Math.min(floor.height + 2, Math.max(-2, raw.y));
+        const point = pinPointAt(renderer, { x, y }, floor);
+        if (!point) return;
         setPartnerMenu(null);
         audioEngine.play('ui.inspectorTap');
-        pinState.setPendingPoint({ x: worldX, y: worldY });
+        pinState.setPendingPoint(point);
         return;
       }
 
@@ -966,7 +965,7 @@ export function WorldStage({ quietLoading, outfitRev = 0, timeOfDayTint, onSessi
         }
 
         // Tapping partner opens the compact action pill; tapping yourself opens your profile directly.
-        const hitPlayer = pickPlayerAtScreenPoint({ x, y }, playersRef.current, renderer.camera);
+        const hitPlayer = playerAt(renderer, playersRef.current, { x, y });
         if (hitPlayer) {
           audioEngine.play('ui.inspectorTap');
           if (hitPlayer === 'partner') {
@@ -999,7 +998,8 @@ export function WorldStage({ quietLoading, outfitRev = 0, timeOfDayTint, onSessi
       }
 
       // Side faces have no tile. Aim for the ground behind them instead.
-      const goal = renderer.pickTile({ x, y }) ?? renderer.screenToWorld({ x, y });
+      const goal = renderer.pickTile({ x, y }, { throughDeck: renderer.deckSeeThrough })
+        ?? renderer.screenToWorld({ x, y });
       if (!floor.tiles[Math.floor(goal.y)]?.[Math.floor(goal.x)]) return;
       controller.setPath(findPath(floor, local.position, goal, { allowNearestReachable: true }));
     },
@@ -1030,7 +1030,7 @@ export function WorldStage({ quietLoading, outfitRev = 0, timeOfDayTint, onSessi
     const interactivePlayer =
       !interactivePet &&
       !interactiveMoodBadge &&
-      pickPlayerAtScreenPoint(point, playersRef.current, renderer.camera) !== null;
+      playerAt(renderer, playersRef.current, point) !== null;
     const nextCursor = interactivePet || interactiveMoodBadge || interactivePlayer ? 'pointer' : '';
     if (event.currentTarget.style.cursor !== nextCursor) {
       event.currentTarget.style.cursor = nextCursor;

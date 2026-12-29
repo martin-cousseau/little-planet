@@ -1,13 +1,15 @@
 import { useEffect, useRef, type RefObject } from 'react';
 import type { CameraState, ScreenPoint, WorldPoint } from '@/engine/isoMath';
 import { TILE_HEIGHT, TILE_WIDTH } from '@/engine/isoMath';
-import type { HeldItem } from '@/engine/types';
+import type { HeldItem, PickTileOptions } from '@/engine/types';
 
 /** The parts of IsoRenderer that the overlays use. */
 export interface WorldView {
   screenToWorld(screen: ScreenPoint, z?: number): WorldPoint;
-  pickTile(screen: ScreenPoint): WorldPoint | null;
+  pickTile(screen: ScreenPoint, options?: PickTileOptions): WorldPoint | null;
   pickPet(screen: ScreenPoint): string | null;
+  /** How opaque a floor above another one is shown right now. Solid if it is missing. */
+  readonly deckAlpha?: number;
   /** Eases to a zoom level, while the point of the screen at `pivot` stays where it is. */
   setZoom?(value: number, pivot?: ScreenPoint): void;
   /** Shows the item in hand on a canvas above the map. Call it on every frame. */
@@ -30,16 +32,22 @@ export function deriveCamera(view: Pick<WorldView, 'screenToWorld'>): CameraStat
   };
 }
 
-/** Keeps an `.lp-world` element on the camera, without rendering. */
+/**
+ * Keeps an `.lp-world` element on the camera, without rendering. `onFrame` runs on every frame,
+ * for what changes while the camera stands still.
+ */
 export function useCameraTransform(
   element: RefObject<HTMLElement | null>,
   view: RefObject<WorldView | null>,
   onCameraUpdate?: (camera: CameraState, element: HTMLElement) => void,
+  onFrame?: (view: WorldView, element: HTMLElement) => void,
 ): void {
   const onCameraUpdateRef = useRef(onCameraUpdate);
+  const onFrameRef = useRef(onFrame);
   useEffect(() => {
     onCameraUpdateRef.current = onCameraUpdate;
-  }, [onCameraUpdate]);
+    onFrameRef.current = onFrame;
+  }, [onCameraUpdate, onFrame]);
 
   useEffect(() => {
     let raf = 0;
@@ -47,6 +55,7 @@ export function useCameraTransform(
     function follow() {
       raf = requestAnimationFrame(follow);
       if (!view.current || !element.current) return;
+      onFrameRef.current?.(view.current, element.current);
       const camera = deriveCamera(view.current);
       const { originX, originY, zoom } = camera;
       if (!Number.isFinite(zoom) || zoom <= 0) return;

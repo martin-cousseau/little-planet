@@ -43,6 +43,8 @@ export interface PinScope {
 export interface PendingPinPoint {
   x: number;
   y: number;
+  /** The height of the floor there. Null next to the room, where there is none. */
+  z: number | null;
 }
 
 export interface PinStoreApi {
@@ -53,6 +55,7 @@ export interface PinStoreApi {
     user_id: string;
     world_x: number;
     world_y: number;
+    world_z: number | null;
     text: string;
   }): Promise<MapPinnedNote | null>;
   updateText(pinId: string, text: string): Promise<MapPinnedNote | null>;
@@ -131,6 +134,8 @@ function roundCoord(value: number): number {
   return Math.round(value * 1000) / 1000;
 }
 
+const roundHeight = (z: number | null) => (z === null || !Number.isFinite(z) ? null : roundCoord(z));
+
 function upsertPin(pins: readonly MapPinnedNote[], incoming: MapPinnedNote): MapPinnedNote[] {
   const index = pins.findIndex((item) => item.id === incoming.id);
   if (index === -1) return [...pins, incoming];
@@ -162,7 +167,7 @@ export interface PinStoreActions {
   togglePlacementMode(): void;
   setPendingPoint(point: PendingPinPoint | null): void;
   cancelComposer(): void;
-  createPin(input: { x: number; y: number; text: string }): Promise<MapPinnedNote | null>;
+  createPin(input: PendingPinPoint & { text: string }): Promise<MapPinnedNote | null>;
   startEditing(pinId: string): void;
   cancelEditing(): void;
   updatePin(pinId: string, text: string): Promise<boolean>;
@@ -359,7 +364,7 @@ export function createPinStore(deps?: CreatePinStoreDeps) {
           return;
         }
         set({
-          pendingPoint: { x: roundCoord(point.x), y: roundCoord(point.y) },
+          pendingPoint: { x: roundCoord(point.x), y: roundCoord(point.y), z: roundHeight(point.z) },
           editingPinId: null,
           notice: null,
         });
@@ -384,6 +389,7 @@ export function createPinStore(deps?: CreatePinStoreDeps) {
         const id = newId();
         const world_x = roundCoord(input.x);
         const world_y = roundCoord(input.y);
+        const world_z = roundHeight(input.z);
         const nowMs = now();
         const nowIso = new Date(nowMs).toISOString();
         const expiresIso = new Date(nowMs + PIN_TTL_MS).toISOString();
@@ -394,6 +400,7 @@ export function createPinStore(deps?: CreatePinStoreDeps) {
           user_id: authorId,
           world_x,
           world_y,
+          world_z,
           text: cleanText,
           created_at: nowIso,
           updated_at: nowIso,
@@ -423,6 +430,7 @@ export function createPinStore(deps?: CreatePinStoreDeps) {
               user_id: authorId,
               world_x,
               world_y,
+              world_z,
               text: cleanText,
             })) ?? localPin;
 

@@ -1,6 +1,6 @@
 import type { ScreenPoint } from '../isoMath';
 import { tileAt, type WalkGrid } from '../pathfinding';
-import { arrangeLevel, resolveWalkGrid } from '../sunlitHubLevel';
+import { arrangeLevel, loadSunlitHub, resolveWalkGrid } from '../sunlitHubLevel';
 import type { WalkTile } from '../types';
 import { findAssembly, SUNLIT_LAYOUT } from './definitions';
 import {
@@ -38,6 +38,8 @@ export type SpotProblem =
   | 'cutoff'
   /** Something else is there. */
   | 'occupied'
+  /** It would stick through a floor that lies above. */
+  | 'headroom'
   /** It belongs on a table, and there is none, or too little of it. */
   | 'surface'
   /** It hangs on a wall, loft edge, beam, or fixture host, and there is no legal mount there. */
@@ -91,6 +93,18 @@ export function checkFloor(
   }
   const landings = solid ? failing((tile) => isStairLanding(grid, tile!)) : [];
   return landings.length > 0 ? { problem: 'landing', tiles: landings } : null;
+}
+
+/**
+ * The tiles where something as tall as `height` on a floor at `level` reaches into a floor that
+ * lies above it. That goes by the slab as it is drawn, so whatever fits is clearly below it.
+ */
+export function tilesWithoutHeadroom(tiles: readonly ScreenPoint[], level: number, height: number): ScreenPoint[] {
+  const { levels, slabs } = loadSunlitHub().layout;
+  const decks = slabs.filter(({ levelId, aabb }) =>
+    aabb.zMin > level && levels.some(({ id, floorRenderLayer }) => id === levelId && floorRenderLayer === 'mezzanine'));
+  return tiles.filter(({ x, y }) => decks.some(({ aabb: { xMin, xMax, yMin, yMax, zMin } }) =>
+    x < xMax && x + 1 > xMin && y < yMax && y + 1 > yMin && level + height > zMin));
 }
 
 /** Furniture as an object of the map meets it. */
@@ -276,6 +290,11 @@ function checkFloorStandingSpot(
     Math.abs(floor - level) <= LEVEL_TOLERANCE &&
     tile.x >= x && tile.x < x + width && tile.y >= y && tile.y < y + depth));
   if (taken.length > 0) return refuse('occupied', taken);
+  // What holds up the loft has to reach it.
+  if (findAssembly(objectId)?.placement === 'floor' && !isHome(objectId, position)) {
+    const low = tilesWithoutHeadroom(tiles, level, outline.height);
+    if (low.length > 0) return refuse('headroom', low);
+  }
   let before = room;
   for (const item of obstacles) if (item.solid) before = withBlocked(before, tilesIn(item), item.floor);
   return wouldCutOff(before, tiles, level) ? refuse('cutoff', tiles) : null;

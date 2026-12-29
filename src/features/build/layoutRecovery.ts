@@ -89,7 +89,13 @@ function unsupported(layout: LayoutContents, before: LayoutContents): LayoutPlac
   });
 }
 
-/** What is wrong with an object where it is. Whether it closes something off is for the room as a whole. */
+/**
+ * Only new spots are refused for these. What stands there already stays: it was fine before the rule
+ * for its height, and whether it closes something off is for the room as a whole.
+ */
+const TOLERATED: ReadonlySet<SpotProblem> = new Set(['landing', 'cutoff', 'headroom']);
+
+/** What is wrong with an object where it is. */
 function objectProblem(layout: LayoutContents, edits: LayoutEdits, row: ObjectOverride): SpotProblem | null {
   const assembly = findAssembly(row.object_id);
   if (row.state === 'stored') return assembly?.deletable ? null : 'unknown';
@@ -99,7 +105,7 @@ function objectProblem(layout: LayoutContents, edits: LayoutEdits, row: ObjectOv
   const { tops, things } = surroundingsOf(visibleFurniture(layout.furniture));
   const { obstacles, rugs } = surroundingsOf(earlier);
   const problem = checkObject(edits, row.object_id, { tops, things, obstacles, rugs })?.problem ?? null;
-  return problem === 'landing' || problem === 'cutoff' ? null : problem;
+  return problem !== null && TOLERATED.has(problem) ? null : problem;
 }
 
 /** A default object that hangs on one that was moved, and no longer fits there. */

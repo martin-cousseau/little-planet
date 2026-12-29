@@ -81,6 +81,7 @@ function makePin(overrides: Partial<MapPinnedNote> = {}): MapPinnedNote {
     user_id: LOCAL_PIN_AUTHOR_ID,
     world_x: 10,
     world_y: 10,
+    world_z: null,
     text: 'Meet by the espresso bar!',
     created_at: new Date(now).toISOString(),
     updated_at: new Date(now).toISOString(),
@@ -169,7 +170,7 @@ describe('24h expiry filtering & pruning', () => {
 
     try {
       await store.getState().hydrate({ spaceId: null, userId: null });
-      const created = await store.getState().createPin({ x: 8, y: 8, text: 'Fresh note' });
+      const created = await store.getState().createPin({ x: 8, y: 8, z: 0, text: 'Fresh note' });
       expect(created).not.toBeNull();
       expect(store.getState().pins).toHaveLength(1);
 
@@ -198,25 +199,26 @@ describe('24h expiry filtering & pruning', () => {
 
 describe('proximity unwrap with hysteresis & pin.unwrap SFX', () => {
   it('seeds initial nearby pins silently, triggers once on enter, resists boundary flicker, and replays after leaving', () => {
-    const nearPin = makePin({ id: 'near', world_x: 10, world_y: 10 });
-    const farPin = makePin({ id: 'far', world_x: 20, world_y: 10 });
-    const pins = [nearPin, farPin];
+    const pins = [
+      { id: 'near', ground: { x: 10, y: 10, z: 0 } },
+      { id: 'far', ground: { x: 20, y: 10, z: 0 } },
+    ];
 
-    // Initial seed: player is already next to `nearPin` — expands silently, zero sound triggers.
+    // Initial seed: player is already next to the near pin — expands silently, zero sound triggers.
     let state = createInitialExpansionSnapshot();
     let res = stepPinExpansionState(state, {
       pins,
-      playerPos: { x: 10.5, y: 10 },
+      playerPos: { x: 10.5, y: 10, z: 0 },
     });
     state = res.snapshot;
     expect(state.expandedIds.has('near')).toBe(true);
     expect(state.expandedIds.has('far')).toBe(false);
     expect(res.newlyExpandedIds).toEqual([]);
 
-    // Player walks towards `farPin` but stays outside 1.4 tiles (dist = 3.0).
+    // Player walks towards the far pin but stays outside 1.4 tiles (dist = 3.0).
     res = stepPinExpansionState(state, {
       pins,
-      playerPos: { x: 17.0, y: 10 },
+      playerPos: { x: 17.0, y: 10, z: 0 },
     });
     state = res.snapshot;
     expect(state.expandedIds.has('far')).toBe(false);
@@ -225,7 +227,7 @@ describe('proximity unwrap with hysteresis & pin.unwrap SFX', () => {
     // Still outside the halved expand radius (dist = 2.6 > 1.4): stays collapsed.
     res = stepPinExpansionState(state, {
       pins,
-      playerPos: { x: 17.4, y: 10 },
+      playerPos: { x: 17.4, y: 10, z: 0 },
     });
     state = res.snapshot;
     expect(state.expandedIds.has('far')).toBe(false);
@@ -234,7 +236,7 @@ describe('proximity unwrap with hysteresis & pin.unwrap SFX', () => {
     // Crosses inside expand radius (dist = 1.2 < 1.4): unwraps ONCE.
     res = stepPinExpansionState(state, {
       pins,
-      playerPos: { x: 18.8, y: 10 },
+      playerPos: { x: 18.8, y: 10, z: 0 },
     });
     state = res.snapshot;
     expect(state.expandedIds.has('far')).toBe(true);
@@ -246,7 +248,7 @@ describe('proximity unwrap with hysteresis & pin.unwrap SFX', () => {
       expect(dist).toBeLessThanOrEqual(PIN_COLLAPSE_RADIUS);
       res = stepPinExpansionState(state, {
         pins,
-        playerPos: { x, y: 10 },
+        playerPos: { x, y: 10, z: 0 },
       });
       state = res.snapshot;
       expect(state.expandedIds.has('far')).toBe(true);
@@ -256,7 +258,7 @@ describe('proximity unwrap with hysteresis & pin.unwrap SFX', () => {
     // Walks past hysteresis collapse radius (dist = 1.8 > 1.7): collapses cleanly.
     res = stepPinExpansionState(state, {
       pins,
-      playerPos: { x: 18.2, y: 10 },
+      playerPos: { x: 18.2, y: 10, z: 0 },
     });
     state = res.snapshot;
     expect(state.expandedIds.has('far')).toBe(false);
@@ -265,7 +267,7 @@ describe('proximity unwrap with hysteresis & pin.unwrap SFX', () => {
     // Re-entering (< 1.4) triggers unwrap again ONCE.
     res = stepPinExpansionState(state, {
       pins,
-      playerPos: { x: 18.8, y: 10 },
+      playerPos: { x: 18.8, y: 10, z: 0 },
     });
     state = res.snapshot;
     expect(state.expandedIds.has('far')).toBe(true);
@@ -422,7 +424,7 @@ describe('+1 Sunlit Coin reward idempotency, edit/delete, and local preview', ()
     await usePinStore.getState().hydrate({ spaceId: null, userId: null });
 
     // Blank / whitespace text refused with no coin.
-    expect(await usePinStore.getState().createPin({ x: 10, y: 12, text: '   ' })).toBeNull();
+    expect(await usePinStore.getState().createPin({ x: 10, y: 12, z: 0, text: '   ' })).toBeNull();
     expect(usePlanetRewardsStore.getState().balance).toBe(0);
     expect(usePlanetRewardsStore.getState().toast).toBeNull();
 
@@ -430,6 +432,7 @@ describe('+1 Sunlit Coin reward idempotency, edit/delete, and local preview', ()
     const created = await usePinStore.getState().createPin({
       x: 10.25,
       y: 12.5,
+      z: 0,
       text: 'Coffee is ready!',
     });
     expect(created).not.toBeNull();
@@ -487,7 +490,7 @@ describe('+1 Sunlit Coin reward idempotency, edit/delete, and local preview', ()
     await usePinStore.getState().hydrate(scope);
     expect(usePlanetRewardsStore.getState().balance).toBe(20);
 
-    const pin = await usePinStore.getState().createPin({ x: 14, y: 16, text: 'Meet here at 5' });
+    const pin = await usePinStore.getState().createPin({ x: 14, y: 16, z: 0, text: 'Meet here at 5' });
     expect(pin).not.toBeNull();
     expect(rpcCalls.filter((c) => c.name === 'award_pin_created')).toEqual([
       { name: 'award_pin_created', args: { p_space_id: 'space-live', p_pin_id: pin!.id } },
@@ -637,7 +640,7 @@ describe('HUD pin button, composer, and realtime sync', () => {
 
     await usePinStore.getState().hydrate({ spaceId: null, userId: null });
     usePinStore.getState().enterPlacementMode();
-    usePinStore.getState().setPendingPoint({ x: 11, y: 9 });
+    usePinStore.getState().setPendingPoint({ x: 11, y: 9, z: 0 });
 
     const mounted = await mount(createElement(PinPlacementUi, { view: viewRef, grid }));
     try {
@@ -740,7 +743,7 @@ describe('pin icons use the app SVG icon family', () => {
         makePin({ id: 'far-pin', user_id: 'user-me', world_x: 20, world_y: 20, expires_at }),
       ],
       hydratedEpoch: 1,
-      pendingPoint: { x: 12, y: 12 },
+      pendingPoint: { x: 12, y: 12, z: 0 },
     });
 
     const mounted = await mount(createElement(MapPinsOverlay, { view: viewRef, grid }));
@@ -781,7 +784,7 @@ describe('pin icons use the app SVG icon family', () => {
       userId: 'user-me',
       pins: [makePin({ id: 'far-pin', user_id: 'user-me', world_x: 20, world_y: 20, expires_at })],
       hydratedEpoch: 1,
-      pendingPoint: { x: 12, y: 12 },
+      pendingPoint: { x: 12, y: 12, z: 0 },
     });
 
     const mounted = await mount(
@@ -845,7 +848,7 @@ describe('pin icons use the app SVG icon family', () => {
     }
 
     usePinStore.getState().enterPlacementMode();
-    usePinStore.getState().setPendingPoint({ x: 11, y: 9 });
+    usePinStore.getState().setPendingPoint({ x: 11, y: 9, z: 0 });
     const composerMount = await mount(createElement(PinPlacementUi, { view: viewRef, grid }));
     try {
       const composer = document.querySelector('[data-testid="pin-composer"]');
@@ -1303,7 +1306,7 @@ describe('zoom-scaled pin sizing relative to mood emojis (LIT-137)', () => {
         makePin({ id: 'far-own', user_id: 'user-me', world_x: 20, world_y: 20, expires_at }),
       ],
       hydratedEpoch: 1,
-      pendingPoint: { x: 12, y: 12 },
+      pendingPoint: { x: 12, y: 12, z: 0 },
     });
 
     const mounted = await mount(
@@ -1536,7 +1539,7 @@ describe('pin banner, safe-top composer measurement, keyboard-aware inline edit,
     const grid = makeStubGrid();
 
     usePinStore.getState().enterPlacementMode();
-    usePinStore.getState().setPendingPoint({ x: 0, y: 0 });
+    usePinStore.getState().setPendingPoint({ x: 0, y: 0, z: 0 });
     const mounted = await mount(createElement(PinPlacementUi, { view: viewRef, grid }));
     try {
       const composer = document.querySelector<HTMLElement>('[data-testid="pin-composer"]')!;

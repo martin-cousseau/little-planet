@@ -32,6 +32,7 @@ export const REFUSALS: Record<RefusalReason, string> = {
   occupied: 'Something is already there.',
   landing: 'The way to the stairs has to stay clear.',
   cutoff: 'Nobody could get past it there.',
+  headroom: 'That’s too tall to stand below the loft.',
   surface: 'This needs room on a table.',
   mount: 'This has to hang on a wall or mount.',
   carrying: 'Something is standing on this. Move that first.',

@@ -31,23 +31,21 @@ export interface Selectable {
   middle: WorldPoint;
   /** Stands on a table, which would otherwise take the tap. */
   small: boolean;
+  /** On a loft that is looked through. A tap means what is below it, but the keyboard still gets there. */
+  throughDeck: boolean;
 }
-
-const SEE_THROUGH = 0;
-/** What is on the floor that is being arranged comes before everything on a loft that one can see through. */
-const SOLID = 500_000;
 
 const middleOf = ({ xMin, xMax, yMin, yMax, zMin, zMax }: AABB3D): WorldPoint =>
   ({ x: (xMin + xMax) / 2, y: (yMin + yMax) / 2, z: (zMin + zMax) / 2 });
 
 const RING_INSET = 0.04;
 
-function ofFurniture(row: LayoutPlacement, item: CatalogItem, zIndex: number): Selectable {
+function ofFurniture(row: LayoutPlacement, item: CatalogItem, zIndex: number, throughDeck: boolean): Selectable {
   const { tile_x: x, tile_y: y, elevation: z, rotation } = row;
   const { width, depth } = rotatedSize(item, rotation);
   const { left, top, ...size } = furnitureSpriteLayout(item, rotation);
   return {
-    key: furnitureKey(row.id), label: item.label, zIndex, small: item.stackable === true,
+    key: furnitureKey(row.id), label: item.label, zIndex, small: item.stackable === true, throughDeck,
     origin: worldToScreen({ x, y, z }, WORLD_PIXELS),
     bounds: { left, top, right: left + size.width, bottom: top + size.height },
     hit: furnitureHitPath(item, rotation), ring: footprintPath(width, depth, RING_INSET),
@@ -57,6 +55,7 @@ function ofFurniture(row: LayoutPlacement, item: CatalogItem, zIndex: number): S
 
 function ofObject(
   layout: LayoutContents, { id, label, placement, host }: Assembly, parts: readonly MapObjectPlacement[], zIndex: number,
+  throughDeck: boolean,
 ): Selectable {
   const box = parts.map(({ aabb }) => aabb).reduce((a, b) => ({
     xMin: Math.min(a.xMin, b.xMin), xMax: Math.max(a.xMax, b.xMax),
@@ -77,14 +76,14 @@ function ofObject(
     zMin: zMin - foot.z, zMax: zMax - foot.z,
   });
   return {
-    key: objectKey(id), label, zIndex, small, origin: worldToScreen(foot, WORLD_PIXELS),
+    key: objectKey(id), label, zIndex, small, throughDeck, origin: worldToScreen(foot, WORLD_PIXELS),
     bounds: projectAABBToScreenBounds(fromCorner(box), WORLD_PIXELS),
     hit: parts.map(({ aabb }) => boxPath(fromCorner(aabb))).join(''),
     ring: footprintPath(foot.width, foot.depth, Math.min(RING_INSET, foot.width / 4, foot.depth / 4)), middle: middleOf(box),
   };
 }
 
-/** Everything on the map that can be arranged. From below the loft, the floor below it comes first. */
+/** Everything on the map that can be arranged. `homeLevel` is the floor that is being arranged. */
 export const selectables = memoizeLast((
   layout: LayoutContents, placements: readonly LayoutPlacement[], homeLevel: string,
 ): Selectable[] => {
@@ -92,18 +91,17 @@ export const selectables = memoizeLast((
   const objects = drawObjects(layoutEdits(layout), new Set(assemblies.flatMap(({ members }) => members)));
   const depth = depthOrder(placements, objects);
   const drawn = new Map(objects.map((object) => [object.id, object]));
-  const inFront = (level: string | null) =>
-    (!isDeck(homeLevel) && level !== null && isDeck(level) ? SEE_THROUGH : SOLID);
+  const throughDeck = (level: string | null) => !isDeck(homeLevel) && level !== null && isDeck(level);
   return [
     ...placements.flatMap((row) => {
       const item = findCatalogItem(row.catalog_item_id);
-      return item ? [ofFurniture(row, item, inFront(levelOfRow(row)) + depth.of(row.id))] : [];
+      return item ? [ofFurniture(row, item, depth.of(row.id), throughDeck(levelOfRow(row)))] : [];
     }),
     ...assemblies.flatMap((assembly) => {
       const parts = assembly.members.flatMap((member) => drawn.get(member) ?? []);
       if (parts.length === 0) return [];
-      const zIndex = inFront(levelOf(layout, objectKey(assembly.id))) + Math.max(...parts.map(({ id }) => depth.of(id)));
-      return [ofObject(layout, assembly, parts, zIndex)];
+      const zIndex = Math.max(...parts.map(({ id }) => depth.of(id)));
+      return [ofObject(layout, assembly, parts, zIndex, throughDeck(levelOf(layout, objectKey(assembly.id))))];
     }),
   ];
 });

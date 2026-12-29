@@ -7,14 +7,10 @@ import { awardPinCreated } from '../client';
 
 vi.mock('server-only', () => ({}));
 
-const raw = readFileSync(
-  path.resolve(process.cwd(), 'supabase/migrations/015_map_pinned_notes.sql'),
-  'utf8',
-);
-const sql = raw
-  .replace(/--.*$/gm, '')
-  .replace(/\s+/g, ' ')
-  .toLowerCase();
+const read = (file: string) => readFileSync(path.resolve(process.cwd(), 'supabase/migrations', file), 'utf8');
+const statementsOf = (file: string) => file.replace(/--.*$/gm, '').replace(/\s+/g, ' ').toLowerCase();
+const raw = read('015_map_pinned_notes.sql');
+const sql = statementsOf(raw);
 
 const site = 'https://planet.example.com';
 const upstream = 'https://project.example.test';
@@ -152,6 +148,32 @@ describe('015_map_pinned_notes.sql', () => {
   });
 });
 
+describe('027_map_pin_height.sql', () => {
+  const rawHeight = read('027_map_pin_height.sql');
+  const height = statementsOf(rawHeight);
+
+  it('adds one nullable column with the bounds of the others, and can be run again', () => {
+    expect(height).toContain(
+      'alter table public.map_pinned_notes add column if not exists world_z double precision;');
+    expect(height).toContain('check (world_z between -1000 and 1000)');
+    // The check has no "if not exists" of its own.
+    expect(height).toMatch(/if not exists \( select 1 from pg_catalog\.pg_constraint .*?add constraint/);
+    expect(height).not.toMatch(/\b(drop|update public|delete from|truncate|begin;|commit;|not null)\b/);
+  });
+
+  it('grants that column to signed-in players, and changes no other access', () => {
+    expect(height.match(/\b(grant|revoke)\b[^;]*;/g)).toEqual([
+      'grant insert (world_z), update (world_z) on public.map_pinned_notes to authenticated;',
+    ]);
+    expect(height).not.toMatch(/\b(policy|trigger|function|security|publication|replica)\b/);
+  });
+
+  it('contains no personal data, emails, or project secrets', () => {
+    expect(rawHeight).not.toMatch(
+      /[\w.+-]+@[\w-]+\.\w+|\.supabase\.co|eyJ[A-Za-z0-9_-]{10}|[0-9a-f]{8}-[0-9a-f]{4}-/i);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // 2. Proxy Allowlist & Strict Zod Validation
 // ---------------------------------------------------------------------------
@@ -191,11 +213,13 @@ describe('Supabase proxy — map_pinned_notes & award_pin_created', () => {
             user_id: userId,
             world_x: 12.5,
             world_y: 14.25,
+            world_z: 4.899,
             text: 'Pinning a note here!',
           },
         })
       ).status,
     ).toBe(200);
+    expect(sent(1).body).toMatchObject({ world_x: 12.5, world_y: 14.25, world_z: 4.899 });
 
     expect(
       (
