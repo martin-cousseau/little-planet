@@ -134,7 +134,7 @@ afterEach(() => {
 describe('NB3 hairstyle sheet resolution & asset validation', () => {
   const presentations: readonly AvatarPresentation[] = ['female', 'male'];
 
-  it('resolves all 7 hair styles × both presentations to 13 existing PNG files (2 base + 11 hair sheets, male short-curly falls back to male base)', () => {
+  it('resolves all 7 hair styles × both presentations to 14 existing PNG files (2 base + 12 hair sheets)', () => {
     const catalogStyleIds = WARDROBE_CATALOG.hairStyles.map((item) => item.id);
     expect([...NB3_HAIR_STYLES]).toEqual(catalogStyleIds);
     expect(NB3_HAIR_STYLES).toHaveLength(7);
@@ -153,7 +153,7 @@ describe('NB3 hairstyle sheet resolution & asset validation', () => {
           baseCount += 1;
         } else if (
           presentation === 'male' &&
-          (hairStyle === 'messy-crop' || hairStyle === 'short-curly')
+          hairStyle === 'messy-crop'
         ) {
           expect(url).toBe(NB3_MALE_SHEET_URL);
           baseCount += 1;
@@ -169,9 +169,9 @@ describe('NB3 hairstyle sheet resolution & asset validation', () => {
       }
     }
 
-    expect(resolvedUrls.size).toBe(13);
-    expect(baseCount).toBe(3);
-    expect(hairSubdirCount).toBe(11);
+    expect(resolvedUrls.size).toBe(14);
+    expect(baseCount).toBe(2);
+    expect(hairSubdirCount).toBe(12);
   });
 
   it('falls back to the presentation base sheet for missing, unknown, or prototype-key hair styles', () => {

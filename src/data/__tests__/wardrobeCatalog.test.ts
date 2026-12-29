@@ -16,7 +16,6 @@ import {
   type WardrobeCatalog,
 } from '../wardrobeCatalog';
 import { resolveNb3BaseSheetUrl } from '@/engine/nb3OutfitRecolor';
-import { NB3_MALE_SHEET_URL } from '@/engine/paperDoll';
 
 function makeValidCatalog(overrides: Partial<WardrobeCatalog> = {}): WardrobeCatalog {
   return {
@@ -271,7 +270,7 @@ describe('wardrobeCatalog lookup, group filtering & Short Curls (LIT-151)', () =
     expect(getHairFrontSheetUrl('soft-bob', 'male', custom)).toBeNull();
   });
 
-  it('includes Short Curls (LIT-151) with female sheet and clean male base fallback', () => {
+  it('includes Short Curls (LIT-151) with dedicated sheets for both presentations', () => {
     const shortCurly = getCatalogItem('hair', 'short-curly');
     expect(shortCurly).not.toBeNull();
     expect(shortCurly).toMatchObject({
@@ -284,11 +283,15 @@ describe('wardrobeCatalog lookup, group filtering & Short Curls (LIT-151)', () =
     expect(getLayerSheetUrl('hair', 'short-curly', 'female')).toBe(
       '/assets/characters/hair/female_short_curly_nb3_4x3.png',
     );
-    expect(getLayerSheetUrl('hair', 'short-curly', 'male')).toBeNull();
+    expect(getLayerSheetUrl('hair', 'short-curly', 'male')).toBe(
+      '/assets/characters/hair/male_short_curly_nb3_4x3.png',
+    );
     expect(resolveNb3BaseSheetUrl('female', 'short-curly')).toBe(
       '/assets/characters/hair/female_short_curly_nb3_4x3.png',
     );
-    expect(resolveNb3BaseSheetUrl('male', 'short-curly')).toBe(NB3_MALE_SHEET_URL);
+    expect(resolveNb3BaseSheetUrl('male', 'short-curly')).toBe(
+      '/assets/characters/hair/male_short_curly_nb3_4x3.png',
+    );
   });
 
   it('validates equipped outfit IDs against the catalog with safe fallbacks', () => {
@@ -342,6 +345,7 @@ describe('wardrobeCatalog lookup, group filtering & Short Curls (LIT-151)', () =
       expect(femaleTops).not.toContain('dinner-jacket');
       expect(getCatalogItemsBySlot('top', 'formal', undefined, 'female').map((i) => i.id)).toEqual([
         'blazer',
+        'velvet-wrap-dress',
       ]);
     });
 

@@ -8,7 +8,6 @@ import {
   WARDROBE_GROUPS,
 } from '@/data/wardrobeCatalog';
 import { clearNb3PreviewCache } from '@/engine/nb3OutfitRecolor';
-import { NB3_MALE_SHEET_URL } from '@/engine/paperDoll';
 import { byLabel, click, mount } from '@/features/shared/__tests__/dom';
 import { DEFAULT_OUTFIT, useWorldStore } from '@/store/worldStore';
 import { WardrobeSheet } from '../WardrobeSheet';
@@ -43,7 +42,7 @@ afterEach(async () => {
 });
 
 describe('WardrobeSheet catalog-driven tabs, group filters & Short Curls (LIT-151)', () => {
-  it('lists Short Curls in Body & Hair, selects it cleanly, and resolves female sheet vs male base fallback', async () => {
+  it('lists Short Curls in Body & Hair, selects it cleanly, and resolves the dedicated sheet for each presentation', async () => {
     store().setLocalOutfit({ ...DEFAULT_OUTFIT, presentation: 'female' });
     const onOutfitChange = vi.fn();
     mounted = await mount(createElement(WardrobeSheet, { onClose: () => {}, onOutfitChange }));
@@ -65,13 +64,15 @@ describe('WardrobeSheet catalog-driven tabs, group filters & Short Curls (LIT-15
       '/assets/characters/hair/female_short_curly_nb3_4x3.png',
     );
 
-    // Switching Avatar style to Male falls back cleanly to male base sheet while keeping short-curly selected
+    // Switching Avatar style to Male keeps short-curly selected and shows its male sheet
     const styleGroup = byLabel('Avatar style')!;
     const maleBtn = findButton('Male', styleGroup)!;
     await click(maleBtn);
     expect(store().localPlayer.outfit.hairStyle).toBe('short-curly');
     expect(store().localPlayer.outfit.presentation).toBe('male');
-    expect(preview()?.style.backgroundImage).toContain(NB3_MALE_SHEET_URL);
+    expect(preview()?.style.backgroundImage).toContain(
+      '/assets/characters/hair/male_short_curly_nb3_4x3.png',
+    );
   });
 
   it('drives Tops, Bottoms, Accessories, and Sets from wardrobeCatalog.ts with group filtering', async () => {
@@ -113,12 +114,16 @@ describe('WardrobeSheet catalog-driven tabs, group filters & Short Curls (LIT-15
       await click(findButton(check.pickLabel)!);
       expect(store().localPlayer.outfit[check.storeKey]).toBe(check.expectedId);
 
-      // Formal: male sees the Dinner Jacket top; bottoms and accessories have no Formal items yet
+      // Formal: male sees male formal tops and bottoms only; accessories have no Formal items yet
       await click(findButton('Formal', filterBar!)!);
       expect(findButton(check.pickLabel)).toBeUndefined();
       if (check.slot === 'top') {
         expect(findButton('Dinner Jacket')).toBeDefined();
         expect(findButton('Structured Blazer')).toBeUndefined();
+        expect(findButton('Velvet Wrap Dress')).toBeUndefined();
+      } else if (check.slot === 'bottom') {
+        expect(findButton('Pressed Tuxedo Trousers')).toBeDefined();
+        expect(findButton('Midi Pleated Skirt')).toBeUndefined();
       } else {
         const emptyStatus = document.querySelector('[role="status"]');
         expect(emptyStatus?.textContent).toContain('Formal');

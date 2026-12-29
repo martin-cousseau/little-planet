@@ -141,10 +141,12 @@
       "group": "classic",
       "paletteHint": "#4E342B",
       "sheets": {
-        "female": "/assets/characters/hair/female_short_curly_nb3_4x3.png"
+        "female": "/assets/characters/hair/female_short_curly_nb3_4x3.png",
+        "male": "/assets/characters/hair/male_short_curly_nb3_4x3.png"
       },
       "hairFrontSheets": {
-        "female": "/assets/characters/wardrobe/hair-front/female_short_curly_nb3_4x3.png"
+        "female": "/assets/characters/wardrobe/hair-front/female_short_curly_nb3_4x3.png",
+        "male": "/assets/characters/wardrobe/hair-front/male_short_curly_nb3_4x3.png"
       }
     },
     {
@@ -852,6 +854,58 @@
       "paletteHint": "#574139",
       "sheets": {
         "male": "/assets/characters/wardrobe/male_top_waistcoat-cuffed-shirt_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "pressed-tuxedo-trousers",
+      "slot": "bottom",
+      "label": "Pressed Tuxedo Trousers",
+      "presentations": [
+        "male"
+      ],
+      "group": "formal",
+      "paletteHint": "#3D404B",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_bottom_pressed-tuxedo-trousers_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "velvet-wrap-dress",
+      "slot": "top",
+      "label": "Velvet Wrap Dress",
+      "presentations": [
+        "female"
+      ],
+      "group": "formal",
+      "paletteHint": "#3F5D52",
+      "sheets": {
+        "female": "/assets/characters/wardrobe/female_top_velvet-wrap-dress_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "midi-pleated-skirt",
+      "slot": "bottom",
+      "label": "Midi Pleated Skirt",
+      "presentations": [
+        "female"
+      ],
+      "group": "formal",
+      "paletteHint": "#5D3A4E",
+      "sheets": {
+        "female": "/assets/characters/wardrobe/female_bottom_midi-pleated-skirt_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "velvet-block-heels",
+      "slot": "shoes",
+      "label": "Velvet Block Heels",
+      "presentations": [
+        "female"
+      ],
+      "group": "formal",
+      "paletteHint": "#6B2D3E",
+      "sheets": {
+        "female": "/assets/characters/wardrobe/female_shoes_velvet-block-heels_nb3_4x3.png"
       }
     }
   ],

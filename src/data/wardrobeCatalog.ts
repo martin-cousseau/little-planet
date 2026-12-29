@@ -108,6 +108,10 @@ const ITEM_ACCENT_HEX: Readonly<Record<string, string>> = {
   'accessory:back-slung-ukulele': '#68432F',
   'shoes:two-tone-saddle-boots': '#EDE3D2',
   'shoes:led-rim-high-tops': '#82C9AC',
+  'top:velvet-wrap-dress': '#EFE5D3',
+  'bottom:pressed-tuxedo-trousers': '#543647',
+  'bottom:midi-pleated-skirt': '#EBDED0',
+  'shoes:velvet-block-heels': '#DEB762',
 };
 
 const VALID_SKIN_TONE_IDS = new Set([

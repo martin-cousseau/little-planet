@@ -57,7 +57,7 @@ export type Nb3HairStyle = (typeof NB3_HAIR_STYLES)[number];
 /**
  * Resolves the NB3 4x3 sprite-sheet URL for a presentation + hair style from the
  * wardrobe catalog. Falls back to the presentation's base sheet when the hair style
- * is missing, unknown, or omits a sheet for that presentation (e.g. male `short-curly`).
+ * is missing, unknown, or omits a sheet for that presentation.
  */
 export function resolveNb3BaseSheetUrl(
   presentation: AvatarPresentation,
