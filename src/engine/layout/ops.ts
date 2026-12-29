@@ -1,0 +1,257 @@
+/**
+ * Edits to a shared layout, as plain data.
+ *
+ * The browser applies operations to what it last heard from the server, so that
+ * a change shows at once. The server rebases the same operations onto the latest
+ * revision before it commits them. Nothing in here knows about React, Supabase
+ * or the shape of the room.
+ */
+
+export type LayoutRotation = 0 | 1 | 2 | 3;
+
+/** Where a piece of catalog furniture stands. Always written as a whole. */
+export interface FurnitureGeometry {
+  /** The back corner of the footprint. */
+  tile_x: number;
+  tile_y: number;
+  /** Derived from the floor or from the host, and never taken from a player. */
+  elevation: number;
+  rotation: LayoutRotation;
+  /** Null on rows from before layouts were shared. It is inferred until the next move. */
+  level_id: string | null;
+  /** What it stands on: `u:<placement id>` or `a:<assembly id>`. Null on the floor. */
+  host_key: string | null;
+  /** From the back corner of the host, in half tiles. */
+  host_x: number | null;
+  host_y: number | null;
+}
+
+export interface FurnitureItem extends FurnitureGeometry {
+  id: string;
+  catalog_item_id: string;
+  variant: string | null;
+  /** Put away, and not on the map. */
+  stored: boolean;
+  /** The layout revision that last changed this item. */
+  layout_revision: number;
+}
+
+/** Where an object of the default map was moved to. */
+export interface ObjectPosition {
+  level_id: string;
+  pos_x: number;
+  pos_y: number;
+  rotation: LayoutRotation;
+  host_key: string | null;
+}
+
+export type ObjectState = 'placed' | 'stored' | 'default';
+
+export type ObjectOverride = {
+  object_id: string;
+  /** The layout revision that last changed this object. */
+  revision: number;
+} & (
+  | ({ state: 'placed' } & ObjectPosition)
+  /** `default` marks an object that was put back, so that older edits to it are still noticed. */
+  | { state: 'stored' | 'default' }
+);
+
+export interface LayoutState<F extends FurnitureItem = FurnitureItem> {
+  revision: number;
+  furniture: readonly F[];
+  objects: readonly ObjectOverride[];
+  /** Assemblies that are gone for good. */
+  deletedObjectIds: readonly string[];
+}
+
+export type FurniturePatch = Partial<FurnitureGeometry & Pick<FurnitureItem, 'variant' | 'stored'>>;
+
+/**
+ * `baseRevision` is the revision of the item that the player was looking at, or
+ * 0 for an object that has never been edited. Permanent deletion is deliberately
+ * not an operation: it can neither be undone nor replayed.
+ */
+export type LayoutOp<F extends FurnitureItem = FurnitureItem> =
+  | { kind: 'furniture.insert'; item: F }
+  | { kind: 'furniture.update'; id: string; baseRevision: number; patch: FurniturePatch }
+  | { kind: 'furniture.delete'; id: string; baseRevision: number }
+  | { kind: 'object.set'; objectId: string; baseRevision: number; position: ObjectPosition }
+  | { kind: 'object.store'; objectId: string; baseRevision: number }
+  | { kind: 'object.default'; objectId: string; baseRevision: number };
+
+export const furnitureKey = (id: string) => `u:${id}`;
+export const objectKey = (id: string) => `a:${id}`;
+
+/** What an operation changes. Two operations conflict only if their keys are the same. */
+export function opKey(op: LayoutOp): string {
+  switch (op.kind) {
+    case 'furniture.insert': return furnitureKey(op.item.id);
+    case 'furniture.update':
+    case 'furniture.delete': return furnitureKey(op.id);
+    default: return objectKey(op.objectId);
+  }
+}
+
+/** The revision that last touched a key: 0 for a default object, null for furniture that is not there. */
+export function revisionOf(state: LayoutState, key: string): number | null {
+  const id = key.slice(2);
+  if (key.startsWith('u:')) return state.furniture.find((item) => item.id === id)?.layout_revision ?? null;
+  return state.objects.find((object) => object.object_id === id)?.revision ?? 0;
+}
+
+/** Everything that was added, removed or changed between two confirmed layouts. */
+export function changedKeys(before: LayoutState, after: LayoutState): Set<string> {
+  const revisions = ({ furniture, objects }: LayoutState) => new Map([
+    ...furniture.map((item) => [furnitureKey(item.id), item.layout_revision] as const),
+    ...objects.map((object) => [objectKey(object.object_id), object.revision] as const),
+  ]);
+  const old = revisions(before);
+  const current = revisions(after);
+  return new Set([...old.keys(), ...current.keys()].filter((key) => old.get(key) !== current.get(key)));
+}
+
+function applyOp<F extends FurnitureItem>(state: LayoutState<F>, op: LayoutOp<F>): LayoutState<F> {
+  switch (op.kind) {
+    case 'furniture.insert':
+      // Already there once the server has answered on another path.
+      if (state.furniture.some(({ id }) => id === op.item.id)) return state;
+      return { ...state, furniture: [...state.furniture, op.item] };
+    case 'furniture.update':
+      return {
+        ...state,
+        furniture: state.furniture.map((item) => (item.id === op.id ? { ...item, ...op.patch } : item)),
+      };
+    case 'furniture.delete':
+      return { ...state, furniture: state.furniture.filter(({ id }) => id !== op.id) };
+    default: {
+      if (state.deletedObjectIds.includes(op.objectId)) return state;
+      const revision = revisionOf(state, objectKey(op.objectId)) ?? 0;
+      const next: ObjectOverride = op.kind === 'object.set'
+        ? { object_id: op.objectId, revision, state: 'placed', ...op.position }
+        : { object_id: op.objectId, revision, state: op.kind === 'object.store' ? 'stored' : 'default' };
+      return {
+        ...state,
+        objects: [...state.objects.filter(({ object_id }) => object_id !== op.objectId), next],
+      };
+    }
+  }
+}
+
+/**
+ * The layout with the operations on top. An operation whose target is gone does
+ * nothing, so a preview never brings back what the partner has removed.
+ */
+export function applyOps<F extends FurnitureItem>(
+  state: LayoutState<F>,
+  ops: readonly LayoutOp<F>[],
+): LayoutState<F> {
+  return ops.reduce(applyOp, state);
+}
+
+function invertOp<F extends FurnitureItem>(before: LayoutState<F>, op: LayoutOp<F>): LayoutOp<F> | null {
+  switch (op.kind) {
+    case 'furniture.insert':
+      if (before.furniture.some(({ id }) => id === op.item.id)) return null;
+      return { kind: 'furniture.delete', id: op.item.id, baseRevision: op.item.layout_revision };
+    case 'furniture.update':
+    case 'furniture.delete': {
+      const item = before.furniture.find(({ id }) => id === op.id);
+      if (!item) return null;
+      if (op.kind === 'furniture.delete') return { kind: 'furniture.insert', item };
+      const patch = Object.fromEntries(
+        (Object.keys(op.patch) as (keyof FurniturePatch)[]).map((field) => [field, item[field]]),
+      ) as FurniturePatch;
+      return { kind: 'furniture.update', id: op.id, baseRevision: item.layout_revision, patch };
+    }
+    default: {
+      const { objectId } = op;
+      if (before.deletedObjectIds.includes(objectId)) return null;
+      const old = before.objects.find(({ object_id }) => object_id === objectId);
+      const baseRevision = old?.revision ?? 0;
+      if (old?.state === 'placed') {
+        const { level_id, pos_x, pos_y, rotation, host_key } = old;
+        return { kind: 'object.set', objectId, baseRevision, position: { level_id, pos_x, pos_y, rotation, host_key } };
+      }
+      return { kind: old?.state === 'stored' ? 'object.store' : 'object.default', objectId, baseRevision };
+    }
+  }
+}
+
+/** The operations that lead back to `before`, newest first. */
+export function invertOps<F extends FurnitureItem>(
+  before: LayoutState<F>,
+  ops: readonly LayoutOp<F>[],
+): LayoutOp<F>[] {
+  const inverse: LayoutOp<F>[] = [];
+  let state = before;
+  for (const op of ops) {
+    const undo = invertOp(state, op);
+    if (undo) inverse.unshift(undo);
+    state = applyOp(state, op);
+  }
+  return inverse;
+}
+
+/** Marks operations as made against the given revision, wherever they touch one of the keys. */
+export function withBaseRevision<F extends FurnitureItem>(
+  ops: readonly LayoutOp<F>[],
+  baseRevisionOf: (key: string) => number | null,
+): LayoutOp<F>[] {
+  return ops.map((op) => {
+    if (op.kind === 'furniture.insert') return op;
+    const baseRevision = baseRevisionOf(opKey(op));
+    return baseRevision === null || baseRevision === op.baseRevision ? op : { ...op, baseRevision };
+  });
+}
+
+export interface RebaseResult<Op> {
+  /** What is left to do. Removing something that is already gone is done. */
+  ops: Op[];
+  /** Keys that somebody else changed first. */
+  conflicts: string[];
+  /** Objects that were deleted forever, which nothing may bring back. */
+  deletedObjectIds: string[];
+}
+
+/** The part of an operation that rebasing looks at, so that requests can be rebased as they come in. */
+export type RebasableOp =
+  | { kind: 'furniture.insert'; item: { id: string } }
+  | { kind: 'furniture.update'; id: string; baseRevision: number }
+  | { kind: 'furniture.delete'; id: string; baseRevision: number }
+  | { kind: 'object.set'; objectId: string; baseRevision: number }
+  | { kind: 'object.store'; objectId: string; baseRevision: number }
+  | { kind: 'object.default'; objectId: string; baseRevision: number };
+
+/**
+ * Carries operations over to a newer revision. Edits to different things all
+ * survive. Of two edits to the same thing, the one that was committed first does.
+ */
+export function rebaseOps<Op extends RebasableOp>(state: LayoutState, ops: readonly Op[]): RebaseResult<Op> {
+  const conflicts = new Set<string>();
+  const deleted = new Set<string>();
+  /** Added by an earlier operation of the same batch, so there is nothing to compare with. */
+  const added = new Set<string>();
+  const kept: Op[] = [];
+  for (const op of ops) {
+    const rebasable: RebasableOp = op;
+    if (rebasable.kind === 'furniture.insert') {
+      const key = furnitureKey(rebasable.item.id);
+      if (added.has(key) || revisionOf(state, key) !== null) conflicts.add(key);
+      added.add(key);
+    } else if (rebasable.kind === 'furniture.update' || rebasable.kind === 'furniture.delete') {
+      const key = furnitureKey(rebasable.id);
+      if (!added.has(key)) {
+        const current = revisionOf(state, key);
+        if (current === null && rebasable.kind === 'furniture.delete') continue;
+        if (current !== rebasable.baseRevision) conflicts.add(key);
+      }
+    } else if (state.deletedObjectIds.includes(rebasable.objectId)) {
+      deleted.add(rebasable.objectId);
+    } else if (revisionOf(state, objectKey(rebasable.objectId)) !== rebasable.baseRevision) {
+      conflicts.add(objectKey(rebasable.objectId));
+    }
+    kept.push(op);
+  }
+  return { ops: kept, conflicts: [...conflicts], deletedObjectIds: [...deleted] };
+}

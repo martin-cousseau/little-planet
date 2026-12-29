@@ -15,7 +15,8 @@ export type Placed = Pick<
 >;
 
 export type PlacementCheck =
-  | { ok: true; elevation: number }
+  /** `ground` is the floor below, and `host` the table that a small thing stands on. */
+  | { ok: true; elevation: number; ground: number; host: Placed | null }
   | { ok: false; reason: 'blocked' | 'uneven' | 'occupied' };
 
 export const PLACEMENT_REASONS: Record<Extract<PlacementCheck, { ok: false }>['reason'], string> = {
@@ -84,6 +85,7 @@ export function checkPlacement(
   }
 
   let elevation = ground;
+  let host: Placed | null = null;
   for (const tile of tiles) {
     const rivals = occupants(placements, tile, ignoreId).filter(({ item: other }) => other.layer === item.layer);
     if (rivals.length === 0) continue;
@@ -91,9 +93,10 @@ export function checkPlacement(
     // One thing per tile of a table top.
     if (!item.stackable || !table || rivals.length > 1) return { ok: false, reason: 'occupied' };
     elevation = table.placed.elevation + table.item.surface!;
+    host = table.placed;
   }
   // The column keeps two decimals. Rounding here keeps local and stored rows the same.
-  return { ok: true, elevation: Math.round(elevation * 100) / 100 };
+  return { ok: true, elevation: Math.round(elevation * 100) / 100, ground, host };
 }
 
 /** Whether something stands on this item. It would be left floating in the air. */

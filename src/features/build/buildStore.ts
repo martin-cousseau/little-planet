@@ -1,23 +1,24 @@
 import { create } from 'zustand';
+import {
+  invertOps, opKey, rebaseOps, revisionOf, withBaseRevision, type FurniturePatch,
+} from '@/engine/layout/ops';
 import type { WalkGrid } from '@/engine/pathfinding';
 import { audioEngine } from '@/lib/audio';
-import type { WorldPlacement } from '@/lib/supabase/client';
-import { placementsApi, type FeatureScope } from '@/lib/supabase/features';
-import { createSyncQueue, LOCAL_OWNER, newId, patchRow, revertRow, syncMessage } from '../shared/sync';
+import { liveScope, type FeatureScope } from '@/lib/supabase/features';
+import { LOCAL_OWNER, newId } from '../shared/sync';
 import { findCatalogItem, findVariant, type CatalogItem, type Rotation } from './catalog';
-import { checkPlacement, isCarrying, PLACEMENT_REASONS, rotatedSize } from './placement';
+import { draftPlacement, planLayoutOps, REFUSALS, standAt, visibleFurniture, withGeometry } from './layoutCommit';
+import { toRequestOps, type LayoutPlacement } from './layoutContracts';
+import { LayoutSync, subjectOf, type FurnitureOp } from './layoutSync';
+import { isCarrying, rotatedSize } from './placement';
 
-type Edit = Partial<
-  Pick<WorldPlacement, 'tile_x' | 'tile_y' | 'elevation' | 'rotation' | 'variant'>
->;
-
-type UndoStep =
-  | { kind: 'place'; id: string }
-  | { kind: 'edit'; id: string; before: Edit }
-  | { kind: 'remove'; placement: WorldPlacement };
+interface UndoStep {
+  /** The edit that it takes back. */
+  mutationId: string;
+  ops: readonly FurnitureOp[];
+}
 
 const NO_SCOPE: FeatureScope = { spaceId: null, userId: null, worldId: null };
-const CARRYING = 'Something is standing on this. Move that first.';
 
 interface BuildState {
   buildModeActive: boolean;
@@ -33,7 +34,7 @@ interface BuildState {
   hiddenPlacementId: string | null;
   /** Of the item about to be placed. */
   rotation: Rotation;
-  placements: WorldPlacement[];
+  placements: LayoutPlacement[];
   /** Every change since build mode was opened, oldest first. */
   undoStack: UndoStep[];
   /** Why the last tap did nothing, or what could not be saved. */
@@ -45,6 +46,8 @@ interface BuildActions {
   hydrate: (scope: FeatureScope) => Promise<void>;
   /** Picks up what the partner has changed. */
   refresh: () => Promise<void>;
+  /** The shared layout of a world has reached this revision. */
+  catchUp: (worldId: string, revision: number) => void;
   enter: () => void;
   /** Keeps every change. */
   done: () => void;
@@ -59,7 +62,7 @@ interface BuildActions {
   /** Stops placing or moving, then lets go of the selection. False if there was nothing to stop. */
   stepBack: () => boolean;
   /** x and y are the back corner of the footprint. */
-  placeAt: (x: number, y: number) => WorldPlacement | null;
+  placeAt: (x: number, y: number) => LayoutPlacement | null;
   moveSelectedTo: (x: number, y: number) => boolean;
   rotate: () => boolean;
   removeSelected: () => boolean;
@@ -88,58 +91,41 @@ function initialState(): BuildState {
 
 export const useBuildStore = create<BuildStore>()((set, get) => {
   let scope = NO_SCOPE;
-  let queue = createSyncQueue();
-  /** Goes up when the player changes. Answers to an earlier player are dropped. */
-  let session = 0;
-  /** Goes up with every local change, so that a slow list never overwrites one. */
-  let revision = 0;
+  let sync = startSync();
 
-  function send(request: () => Promise<unknown>, rollback: () => void) {
-    const mine = session;
-    void queue.run(request).catch((error) => {
-      if (mine !== session) return;
-      rollback();
-      set({ notice: syncMessage(error, 'That change wasn’t saved.') });
+  /** Follows the layout of the current scope. Each player gets their own, so nothing leaks into the next one. */
+  function startSync(): LayoutSync {
+    const live = liveScope(scope);
+    return new LayoutSync(live && live.worldId, {
+      onChange(layout) {
+        const placements = visibleFurniture(layout.furniture);
+        set((state) => ({
+          placements,
+          ...(placements.some((row) => row.id === state.selectedPlacementId)
+            ? {}
+            : { selectedPlacementId: null, moving: false, hiddenPlacementId: null }),
+        }));
+      },
+      onForeignChange: (keys) => set((state) => ({
+        undoStack: state.undoStack.filter(({ ops }) => !ops.some((op) => keys.has(opKey(op)))),
+      })),
+      onDrop: (mutationIds) => set((state) => ({
+        undoStack: state.undoStack.filter(({ mutationId }) => !mutationIds.has(mutationId)),
+      })),
+      onProblem: (notice) => set({ notice }),
     });
   }
 
-  function insert(placement: WorldPlacement) {
-    revision++;
-    set((state) => ({ placements: [...state.placements, placement] }));
-    const target = scope;
-    send(
-      () => placementsApi.insert(target, placement),
-      () => set((state) => ({
-        placements: state.placements.filter((row) => row.id !== placement.id),
-        selectedPlacementId: state.selectedPlacementId === placement.id ? null : state.selectedPlacementId,
-      })),
-    );
-  }
-
-  function edit(before: WorldPlacement, patch: Edit) {
-    revision++;
-    set((state) => ({ placements: patchRow(state.placements, before.id, patch) }));
-    const target = scope;
-    send(
-      () => placementsApi.update(target, before.id, patch),
-      () => set((state) => ({ placements: revertRow(state.placements, before.id, patch, before) })),
-    );
-  }
-
-  function remove(placement: WorldPlacement) {
-    revision++;
-    set((state) => ({ placements: state.placements.filter((row) => row.id !== placement.id) }));
-    const target = scope;
-    send(
-      () => placementsApi.remove(target, placement.id),
-      () => set((state) => ({ placements: [...state.placements, placement] })),
-    );
+  /** Makes a change, and notes how to take it back. */
+  function change(op: FurnitureOp) {
+    const ops = invertOps(sync.layout, [op]);
+    const mutationId = sync.commit([op]);
+    set((state) => ({ undoStack: [...state.undoStack, { mutationId, ops }] }));
   }
 
   const selected = () => get().placements.find((row) => row.id === get().selectedPlacementId);
-  const remember = (step: UndoStep) => set((state) => ({ undoStack: [...state.undoStack, step] }));
   function centerOf(
-    placement: Pick<WorldPlacement, 'tile_x' | 'tile_y' | 'elevation' | 'rotation'>,
+    placement: Pick<LayoutPlacement, 'tile_x' | 'tile_y' | 'elevation' | 'rotation'>,
     item: CatalogItem | undefined,
   ) {
     if (!item) return { x: placement.tile_x + 0.5, y: placement.tile_y + 0.5, z: placement.elevation };
@@ -152,40 +138,39 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
     return false;
   }
 
+  /** Whether a step still fits what has happened since, and what it says to the server if so. */
+  function currentOps({ ops }: UndoStep): { ops: FurnitureOp[]; problem?: string } {
+    const { layout } = sync;
+    const { grid } = get();
+    const current = withBaseRevision(ops, (key) => revisionOf(layout, key));
+    const rebased = rebaseOps(layout, current);
+    if (!grid || rebased.conflicts.length > 0) return { ops: [] };
+    const plan = planLayoutOps(grid, layout.furniture, toRequestOps(rebased.ops));
+    return plan.ok ? { ops: withGeometry(rebased.ops, plan.geometry) } : { ops: [], problem: REFUSALS[plan.reason] };
+  }
+
   function popUndo(): { x: number; y: number; z: number } | null {
+    set({ notice: null });
     for (;;) {
       const step = get().undoStack.at(-1);
       if (!step) return null;
-      set((state) => ({ undoStack: state.undoStack.slice(0, -1), moving: false, hiddenPlacementId: null, notice: null }));
-      const id = step.kind === 'remove' ? step.placement.id : step.id;
-      const current = get().placements.find((row) => row.id === id);
-      // Skips a step that no longer applies, because it was never saved or
-      // because the partner has removed the item since.
-      let target: WorldPlacement;
-      if (step.kind === 'remove') {
-        if (current) continue;
-        insert(step.placement);
-        target = step.placement;
-      } else {
-        if (!current) continue;
-        target = current;
-        if (step.kind === 'place') remove(current);
-        else edit(current, step.before);
+      set((state) => ({ undoStack: state.undoStack.slice(0, -1), moving: false, hiddenPlacementId: null }));
+      const { ops, problem } = currentOps(step);
+      const [first] = ops;
+      // Skips a step that no longer applies.
+      if (!first) {
+        if (problem) set({ notice: `One step couldn’t be undone. ${problem}` });
+        continue;
       }
-      if (!get().placements.some((row) => row.id === get().selectedPlacementId)) {
-        set({ selectedPlacementId: null });
-      }
-      return centerOf(target, findCatalogItem(target.catalog_item_id));
+      const target = subjectOf(first, sync.layout);
+      sync.commit(ops);
+      return target ? centerOf(target, findCatalogItem(target.catalog_item_id)) : null;
     }
   }
 
-  /** Edits the selected item and notes how to take it back. */
-  function editSelected(placement: WorldPlacement, patch: Edit) {
-    const before = Object.fromEntries(
-      (Object.keys(patch) as (keyof Edit)[]).map((key) => [key, placement[key]]),
-    ) as Edit;
-    edit(placement, patch);
-    remember({ kind: 'edit', id: placement.id, before });
+  /** Edits the selected item. */
+  function editSelected(placement: LayoutPlacement, patch: FurniturePatch) {
+    change({ kind: 'furniture.update', id: placement.id, baseRevision: placement.layout_revision, patch });
   }
 
   return {
@@ -195,35 +180,19 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
 
     async hydrate(next) {
       if (next.spaceId !== scope.spaceId || next.userId !== scope.userId || next.worldId !== scope.worldId) {
-        session++;
-        queue = createSyncQueue();
+        sync.stop();
         const { grid, buildModeActive } = get();
         set({ ...initialState(), grid, buildModeActive });
+        scope = next;
+        sync = startSync();
       }
-      scope = next;
       await get().refresh();
     },
 
-    async refresh() {
-      if (!scope.spaceId || !scope.userId || !scope.worldId) return;
-      const mine = session;
-      await queue.idle();
-      const before = revision;
-      try {
-        const rows = await placementsApi.list(scope);
-        if (mine !== session || before !== revision) return;
-        // The first migration seeded props for the old atrium. They have no art
-        // here and their tiles mean other places, so they are left alone.
-        const placements = rows.filter((row) => findCatalogItem(row.catalog_item_id));
-        set((state) => ({
-          placements,
-          ...(placements.some((row) => row.id === state.selectedPlacementId)
-            ? {}
-            : { selectedPlacementId: null, moving: false, hiddenPlacementId: null }),
-        }));
-      } catch (error) {
-        if (mine === session) set({ notice: syncMessage(error, 'Your furniture couldn’t be loaded.') });
-      }
+    refresh: () => sync.refresh(),
+
+    catchUp(worldId, revision) {
+      if (worldId === scope.worldId) void sync.catchUp(revision);
     },
 
     enter: () => set({ buildModeActive: true, undoStack: [], notice: null }),
@@ -269,7 +238,7 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
     startMoving() {
       const placement = selected();
       if (!placement) return;
-      if (isCarrying(get().placements, placement.id)) set({ notice: CARRYING });
+      if (isCarrying(get().placements, placement.id)) set({ notice: REFUSALS.carrying });
       else set({ moving: true, notice: null });
     },
 
@@ -289,30 +258,26 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
       const { grid, placements, selectedCatalogItemId, selectedVariant, rotation, buildModeActive } = get();
       const item = findCatalogItem(selectedCatalogItemId);
       if (!buildModeActive || !grid || !item) return null;
-      const check = checkPlacement(grid, placements, item, x, y, rotation);
-      if (!check.ok) {
-        refuse(PLACEMENT_REASONS[check.reason]);
+      if (!sync.ready) {
+        void sync.refresh();
+        refuse('Your furniture is still loading. Try again in a moment.');
         return null;
       }
-      const placement: WorldPlacement = {
-        id: newId(),
-        world_id: scope.worldId ?? LOCAL_OWNER,
-        space_id: scope.spaceId ?? LOCAL_OWNER,
-        catalog_item_id: item.id,
-        tile_x: x,
-        tile_y: y,
-        elevation: check.elevation,
-        rotation,
-        variant: findVariant(item, selectedVariant).id,
-        station_module: null,
-        portal_target_world_id: null,
-        portal_target_x: null,
-        portal_target_y: null,
-        placed_by: scope.userId,
-        updated_at: new Date().toISOString(),
-      };
-      insert(placement);
-      remember({ kind: 'place', id: placement.id });
+      const standing = standAt(grid, placements, item, x, y, rotation);
+      if (!standing.ok) {
+        refuse(REFUSALS[standing.reason]);
+        return null;
+      }
+      const placement = draftPlacement(
+        { id: newId(), catalog_item_id: item.id, variant: findVariant(item, selectedVariant).id, ...standing.geometry },
+        {
+          world_id: scope.worldId ?? LOCAL_OWNER,
+          space_id: scope.spaceId ?? LOCAL_OWNER,
+          placed_by: scope.userId,
+          updated_at: new Date().toISOString(),
+        },
+      );
+      change({ kind: 'furniture.insert', item: placement });
       // It stays selected, so that it can be turned or moved right away.
       get().selectPlacement(placement.id);
       audioEngine.playSpatial('build.place', centerOf(placement, item), undefined, { category: item.category });
@@ -324,16 +289,14 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
       const placement = selected();
       const item = findCatalogItem(placement?.catalog_item_id);
       if (!grid || !placement || !item) return false;
-      if (isCarrying(placements, placement.id)) return refuse(CARRYING);
-      const check = checkPlacement(grid, placements, item, x, y, placement.rotation, placement.id);
-      if (!check.ok) return refuse(PLACEMENT_REASONS[check.reason]);
-      if (x !== placement.tile_x || y !== placement.tile_y) {
-        editSelected(placement, { tile_x: x, tile_y: y, elevation: check.elevation });
-      }
+      if (isCarrying(placements, placement.id)) return refuse(REFUSALS.carrying);
+      const standing = standAt(grid, placements, item, x, y, placement.rotation, placement.id);
+      if (!standing.ok) return refuse(REFUSALS[standing.reason]);
+      if (x !== placement.tile_x || y !== placement.tile_y) editSelected(placement, standing.geometry);
       set({ moving: false, hiddenPlacementId: null, notice: null });
       audioEngine.playSpatial(
         'build.place',
-        centerOf({ ...placement, tile_x: x, tile_y: y, elevation: check.elevation }, item),
+        centerOf({ ...placement, ...standing.geometry }, item),
         undefined,
         { category: item.category },
       );
@@ -350,18 +313,18 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
       const placement = selected();
       const item = findCatalogItem(placement?.catalog_item_id);
       if (!grid || !placement || !item) return false;
-      if (isCarrying(placements, placement.id)) return refuse(CARRYING);
+      if (isCarrying(placements, placement.id)) return refuse(REFUSALS.carrying);
       // Next to a wall a long item may only fit the other way round.
       for (let turn = 1; turn < 4; turn++) {
         const next = ((placement.rotation + turn) % 4) as Rotation;
-        const check = checkPlacement(
+        const standing = standAt(
           grid, placements, item, placement.tile_x, placement.tile_y, next, placement.id);
-        if (!check.ok) continue;
-        editSelected(placement, { rotation: next, elevation: check.elevation });
+        if (!standing.ok) continue;
+        editSelected(placement, standing.geometry);
         set({ notice: null });
         audioEngine.playSpatial(
           'build.rotate',
-          centerOf({ ...placement, rotation: next, elevation: check.elevation }, item),
+          centerOf({ ...placement, ...standing.geometry }, item),
         );
         return true;
       }
@@ -371,10 +334,9 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
     removeSelected() {
       const placement = selected();
       if (!placement) return false;
-      if (isCarrying(get().placements, placement.id)) return refuse(CARRYING);
+      if (isCarrying(get().placements, placement.id)) return refuse(REFUSALS.carrying);
       const item = findCatalogItem(placement.catalog_item_id);
-      remove(placement);
-      remember({ kind: 'remove', placement });
+      change({ kind: 'furniture.delete', id: placement.id, baseRevision: placement.layout_revision });
       set({ selectedPlacementId: null, moving: false, hiddenPlacementId: null, notice: null });
       audioEngine.playSpatial('build.remove', centerOf(placement, item));
       return true;
@@ -390,9 +352,9 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
     setNotice: (notice) => set({ notice }),
 
     reset() {
-      session++;
+      sync.stop();
       scope = NO_SCOPE;
-      queue = createSyncQueue();
+      sync = startSync();
       set(initialState());
     },
   };

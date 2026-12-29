@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useRef, type RefObject } from 'react';
+import { useBuildStore } from '@/features/build/buildStore';
+import { LayoutRealtimeChannel } from '@/features/build/layoutRealtime';
 import { EphemeralMoodRealtimeChannel } from '@/features/mood/moodRealtime';
 import { useMoodStore } from '@/features/mood/moodStore';
 import { PetRealtimeChannel } from '@/features/pets/petRealtime';
@@ -77,6 +79,7 @@ export function useCoupleRealtime(
     let moodChannel: EphemeralMoodRealtimeChannel | null = null;
     let tasksChannel: TasksRealtimeChannel | null = null;
     let pinsChannel: MapPinsRealtimeChannel | null = null;
+    let layoutChannel: LayoutRealtimeChannel | null = null;
 
     const lastSeen = createLastSeenSync({
       spaceId,
@@ -351,6 +354,18 @@ export function useCoupleRealtime(
               },
             });
             pinsChannel.connect();
+
+            layoutChannel?.disconnect();
+            layoutChannel = new LayoutRealtimeChannel({
+              client,
+              spaceId,
+              worldId: worldId!,
+              onRevision: (revision) => useBuildStore.getState().catchUp(worldId!, revision),
+              onSubscribed: () => {
+                if (active) void useBuildStore.getState().refresh();
+              },
+            });
+            layoutChannel.connect();
           }
         }
         const wait = token.expiresAt * 1000 - Date.now() - RENEW_BEFORE_EXPIRY_MS;
@@ -398,6 +413,8 @@ export function useCoupleRealtime(
       tasksChannel = null;
       pinsChannel?.disconnect();
       pinsChannel = null;
+      layoutChannel?.disconnect();
+      layoutChannel = null;
       next.disconnect();
       partnerMotion.reset();
       store().clearBubbles();
