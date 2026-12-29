@@ -3,7 +3,7 @@ import type { ScreenPoint, WorldPoint } from '@/engine/isoMath';
 import { findAssembly } from '@/engine/layout/definitions';
 import { mountHostsOf, mountLevelsOf, pointOnMountHost } from '@/engine/layout/mounts';
 import {
-  furnitureKey, invertOps, objectKey, opKey, rebaseOps, revisionOf, withBaseRevision,
+  furnitureKey, invertOps, objectKey, opKey, rebaseOps, revisionOf, withBaseRevision, type LayoutState,
 } from '@/engine/layout/ops';
 import { NO_EDITS, type LayoutEdits } from '@/engine/layout/resolve';
 import {
@@ -23,7 +23,7 @@ import {
   removeFurniture, rowOf, store as putAway, type ArrangeOp, type Deletion,
 } from './arrange';
 import {
-  centerTile, DEFAULT_LEVEL, levelCenter, levelForTile, nearestFit, nextFacing, previewPlacement, topsIn,
+  BUILD_LEVELS, centerTile, DEFAULT_LEVEL, levelCenter, levelForTile, nearestFit, nextFacing, previewPlacement, topsIn,
   turnedOrigin, type PlacementPreview,
 } from './buildGrid';
 import { canRotateItem, isFine, isMapItem, mapItem, normalizeFacing, type BuildItem } from './buildItem';
@@ -35,6 +35,7 @@ import { toRequestOps, type LayoutPlacement } from './layoutContracts';
 import { isOffline, LayoutSync } from './layoutSync';
 import { layoutEdits, layoutRoom, levelElevation, type BuildRoom } from './layoutWorld';
 import { rotatedSize, settlePlacements } from './placement';
+import { findStuckThings, rescueOf, stuckThings, type Rescue, type Stuck } from './rescue';
 
 /** A step back, or a step forward again. */
 interface HistoryStep {
@@ -161,6 +162,8 @@ interface BuildActions {
   placeAt: (x: number, y: number, level?: string) => LayoutPlacement | null;
   /** Without a level, it stays on its own as long as there is one. */
   moveSelectedTo: (x: number, y: number, level?: string) => boolean;
+  /** Moves one stuck item to its nearest free spot, keeping carried items along. */
+  rescue: (key: string) => boolean;
   rotate: () => boolean;
   /** Takes furniture off the map. An object of the original map only goes to storage. */
   removeSelected: () => boolean;
@@ -268,6 +271,61 @@ export function previewOf(state: BuildState): PlacementPreview | null {
   const { aim, level } = state;
   if (!hand || !aim) return null;
   return workPreview(settingOf(state, hand.key), hand.item, aim.x, aim.y, hand.rotation, level);
+}
+
+/** Everything currently stuck on the map, memoized by layout and placements. */
+export const stuckIn = ({ layout, placements }: Pick<BuildState, 'layout' | 'placements'>): readonly Stuck[] =>
+  stuckThings(layout, placements);
+
+const cachedRescue = memoizeLast((layout: LayoutContents, key: string): Rescue | null => rescueOf(layout, key));
+
+/** The nearest free spot for the selected stuck item, or null. Never searches for unselected items. */
+export function rescueFor(
+  state: Pick<BuildState, 'layout' | 'placements' | 'selectedKey' | 'moving' | 'selectedCatalogItemId' | 'selectedVariant' | 'rotation'>,
+): Rescue | null {
+  if (handOf(state) !== null || !state.selectedKey) return null;
+  if (!stuckIn(state).some(({ key }) => key === state.selectedKey)) return null;
+  return cachedRescue(state.layout, state.selectedKey);
+}
+
+/** The middle of something on the map, to hear it from there or bring it into view. */
+export function worldCenterOf(layout: LayoutContents, key: string): WorldPoint | null {
+  const row = rowOf(layout, key);
+  const item = findCatalogItem(row?.catalog_item_id);
+  if (row && item) {
+    const { width, depth } = rotatedSize(item, row.rotation);
+    return row.stored ? null : { x: row.tile_x + width / 2, y: row.tile_y + depth / 2, z: row.elevation };
+  }
+  const { segments, props } = arrangeLevel(layoutEdits(layout));
+  const members = findAssembly(key.slice(2))?.members ?? [];
+  const part = [...segments, ...props].find(({ id }) => members.includes(id));
+  return part ? {
+    x: part.tileX + part.footprint.width / 2, y: part.tileY + part.footprint.depth / 2, z: levelElevation(part.levelId),
+  } : null;
+}
+
+/**
+ * The inverse edit for undo or redo. Marks furniture and object placements with `restore`
+ * only if something in the edit was stuck before, so every other undo stays as strict as today.
+ */
+function reverseOf(before: LayoutState<LayoutPlacement>, ops: readonly ArrangeOp[]): ArrangeOp[] {
+  const inverse = invertOps(before, ops);
+  const stuck = new Set(findStuckThings(before, visibleFurniture(before.furniture)).map(({ key }) => key));
+  if (!ops.some((op) => stuck.has(opKey(op)))) return inverse;
+  return inverse.map((op): ArrangeOp => {
+    if (op.kind === 'furniture.insert' && !op.item.stored) return { ...op, restore: true };
+    if (
+      op.kind === 'furniture.update' &&
+      !op.patch.stored &&
+      op.patch.tile_x !== undefined &&
+      op.patch.tile_y !== undefined &&
+      op.patch.rotation !== undefined
+    ) {
+      return { ...op, restore: true };
+    }
+    if (op.kind === 'object.set') return { ...op, restore: true };
+    return op;
+  });
 }
 
 /** How far outside of the map an item can be held. */
@@ -400,7 +458,7 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
     const plan = planLayoutOps(sync.layout, toRequestOps(ops));
     if (!plan.ok) return { ok: false, notice: REFUSALS[plan.reason] };
     const planned = withGeometry(ops, plan.geometry);
-    const reverse = invertOps(sync.layout, planned);
+    const reverse = reverseOf(sync.layout, planned);
     const mutationId = sync.commit(planned);
     // What was undone before belongs to a room that is no longer there.
     set((state) => ({ undoStack: [...state.undoStack, { mutationId, ops: reverse }], redoStack: [] }));
@@ -410,21 +468,7 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
   const selected = () => itemOf(get().layout, get().selectedKey);
 
   /** The middle of something on the map, to hear it from there. */
-  function centerOf(key: string): WorldPoint | null {
-    const { layout } = get();
-    const row = rowOf(layout, key);
-    const item = findCatalogItem(row?.catalog_item_id);
-    if (row && item) {
-      const { width, depth } = rotatedSize(item, row.rotation);
-      return row.stored ? null : { x: row.tile_x + width / 2, y: row.tile_y + depth / 2, z: row.elevation };
-    }
-    const { segments, props } = arrangeLevel(layoutEdits(layout));
-    const members = findAssembly(key.slice(2))?.members ?? [];
-    const part = [...segments, ...props].find(({ id }) => members.includes(id));
-    return part ? {
-      x: part.tileX + part.footprint.width / 2, y: part.tileY + part.footprint.depth / 2, z: levelElevation(part.levelId),
-    } : null;
-  }
+  const centerOf = (key: string): WorldPoint | null => worldCenterOf(get().layout, key);
 
   function playAt(sound: 'build.place' | 'build.rotate' | 'build.remove', at: WorldPoint | null, item?: BuildItem) {
     if (!at) audioEngine.play(sound);
@@ -521,7 +565,7 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
         continue;
       }
       const before = sync.layout;
-      const reverse = invertOps(before, ops);
+      const reverse = reverseOf(before, ops);
       const was = centerOf(opKey(first));
       const mutationId = sync.commit(ops);
       set((state) => ({ [to]: [...state[to], { mutationId, ops: reverse }] }));
@@ -810,6 +854,27 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
       const result = ops ? change(ops) : { ok: true as const };
       if (!result.ok) return refuse(result.notice);
       set({ ...EMPTY_HAND, level, homeLevel: level, notice: null });
+      playAt('build.place', centerOf(key), held.item);
+      return true;
+    },
+
+    rescue(key) {
+      if (!get().buildModeActive) return false;
+      const { layout } = sync;
+      const held = itemOf(layout, key);
+      if (!held || !findStuckThings(layout, visibleFurniture(layout.furniture)).some((entry) => entry.key === key)) {
+        return false;
+      }
+      const plan = rescueOf(layout, key);
+      if (!plan) return refuse('No free spot for this. Make room, or store it.');
+      const fromLevel = levelOf(layout, key);
+      const result = change(plan.ops);
+      if (!result.ok) return refuse(result.notice);
+      const floor = BUILD_LEVELS.find(({ id }) => id === plan.level)?.label ?? plan.level;
+      const notice = plan.level !== fromLevel
+        ? `Moved ${held.item.label} to a free spot on ${floor}.`
+        : `Moved ${held.item.label} to the nearest free spot.`;
+      set({ ...EMPTY_HAND, selectedKey: key, level: plan.level, homeLevel: plan.level, notice });
       playAt('build.place', centerOf(key), held.item);
       return true;
     },

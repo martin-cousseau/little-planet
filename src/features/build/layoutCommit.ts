@@ -16,7 +16,7 @@ import { findCatalogItem, type CatalogItem, type Rotation } from './catalog';
 import type { LayoutPlacement, LayoutRequestOp, RefusalReason } from './layoutContracts';
 import { layoutEdits, layoutRoom, levelElevation, levelIdAt, levelOfRow, type BuildRoom } from './layoutWorld';
 import {
-  checkPlacement, furnitureObstacles, furnitureThings, furnitureTops, rotatedSize, standingOn, type Placed,
+  checkPlacement, checkRestore, furnitureObstacles, furnitureThings, furnitureTops, rotatedSize, standingOn, type Placed,
 } from './placement';
 
 /**
@@ -63,6 +63,29 @@ export function standAt(
     ok: true,
     geometry: {
       tile_x: x, tile_y: y, elevation, rotation, level_id: levelIdAt(ground),
+      host_key: host && host.key,
+      host_x: host && (x - host.corner.x) * 2,
+      host_y: host && (y - host.corner.y) * 2,
+    },
+  };
+}
+
+function restoreAt(
+  room: BuildRoom,
+  placements: readonly Placed[],
+  item: CatalogItem,
+  x: number,
+  y: number,
+  rotation: Rotation,
+  levelId: string | null,
+): Standing {
+  const check = checkRestore(room, placements, item, x, y, rotation, levelId);
+  if (!check.ok) return { ok: false, reason: check.reason };
+  const { elevation, host } = check;
+  return {
+    ok: true,
+    geometry: {
+      tile_x: x, tile_y: y, elevation, rotation, level_id: levelId,
       host_key: host && host.key,
       host_x: host && (x - host.corner.x) * 2,
       host_y: host && (y - host.corner.y) * 2,
@@ -124,14 +147,20 @@ function draftOp(layout: LayoutContents, op: Exclude<LayoutRequestOp, { kind: 's
     case 'furniture.insert': {
       const { level_id = null, ...item } = op.item;
       if (!isColor(findCatalogItem(item.catalog_item_id), item.variant)) return null;
+      if (op.restore && item.stored) return null;
       const nowhere = { elevation: 0, host_key: null, host_x: null, host_y: null };
-      return { kind: op.kind, item: draftPlacement({ ...item, level_id, ...nowhere }) };
+      return { kind: op.kind, item: draftPlacement({ ...item, level_id, ...nowhere }), ...(op.restore && { restore: true }) };
     }
     case 'furniture.update': {
       const row = layout.furniture.find(({ id }) => id === op.id);
       const item = findCatalogItem(row?.catalog_item_id);
       const { patch } = op;
       if (!row || !isColor(item, patch.variant)) return null;
+      if (op.restore) {
+        if (patch.stored || (row.stored && patch.stored === undefined)) return null;
+        if (patch.tile_x === undefined || patch.tile_y === undefined || patch.rotation === undefined) return null;
+        return { ...op, patch: { ...patch, level_id: patch.level_id ?? null } };
+      }
       if (patch.stored) return movesFurniture(patch) ? null : { ...op, patch: { ...patch, host_key: null, host_x: null, host_y: null } };
       // What is in storage has to be put somewhere first.
       if (row.stored && movesFurniture(patch) && patch.stored === undefined) return null;
@@ -235,9 +264,17 @@ export function planLayoutOps(layout: LayoutContents, ops: readonly LayoutReques
   const activeDrafts = drafts.filter((draft): draft is Op => draft !== null);
 
   const touched = new Set(ops.map(requestKey));
-  const moved = new Set(activeDrafts.flatMap((op) =>
-    (op.kind === 'furniture.insert' ? [op.item.id]
-      : op.kind === 'furniture.update' && movesFurniture(op.patch) ? [op.id] : [])));
+  const moved = new Set<string>();
+  const restored = new Map<string, boolean>();
+  for (const op of activeDrafts) {
+    if (op.kind === 'furniture.insert') {
+      moved.add(op.item.id);
+      restored.set(op.item.id, Boolean(op.restore));
+    } else if (op.kind === 'furniture.update' && movesFurniture(op.patch)) {
+      moved.add(op.id);
+      restored.set(op.id, Boolean(op.restore));
+    }
+  }
 
   // Tables first, because what stands on them follows from where they are.
   let rows = visibleFurniture(state.furniture);
@@ -249,7 +286,10 @@ export function planLayoutOps(layout: LayoutContents, ops: readonly LayoutReques
     const { tile_x, tile_y, rotation, level_id } = row;
     // Whatever moves along and has not been looked at yet is not in the way.
     const others = rows.filter(({ id }) => id !== row.id && (!moved.has(id) || geometry.has(id)));
-    const standing = standAt(room, others, findCatalogItem(row.catalog_item_id)!, tile_x, tile_y, rotation, level_id ?? undefined);
+    const item = findCatalogItem(row.catalog_item_id)!;
+    const standing = restored.get(row.id)
+      ? restoreAt(room, others, item, tile_x, tile_y, rotation, level_id)
+      : standAt(room, others, item, tile_x, tile_y, rotation, level_id ?? undefined);
     if (!standing.ok) return { ok: false, key: furnitureKey(row.id), reason: standing.reason };
     geometry.set(row.id, standing.geometry);
     rows = rows.map((one) => (one.id === row.id ? { ...one, ...standing.geometry } : one));
@@ -267,7 +307,7 @@ export function planLayoutOps(layout: LayoutContents, ops: readonly LayoutReques
   for (const op of activeDrafts) {
     if (op.kind !== 'object.set' && op.kind !== 'object.default') continue;
     if (findAssembly(op.objectId)?.placement === 'edge') continue;
-    const wrong = checkObject(edits, op.objectId, around);
+    const wrong = checkObject(edits, op.objectId, around, op.kind === 'object.set' && op.restore ? { restore: true } : undefined);
     if (wrong) return { ok: false, key: objectKey(op.objectId), reason: wrong.problem };
   }
 

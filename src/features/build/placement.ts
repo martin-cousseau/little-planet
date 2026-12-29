@@ -14,7 +14,7 @@ import type { AABB3D, MapObjectPlacement, RenderableItem, ScreenBounds } from '@
 import type { WorldPlacement } from '@/lib/supabase/client';
 import { findCatalogItem, type CatalogItem, type Rotation } from './catalog';
 import { WORLD_PIXELS } from './furnitureArt';
-import { levelElevation, levelIdAt, levelOfRow, type BuildRoom } from './layoutWorld';
+import { LAYOUT_LEVELS, levelElevation, levelIdAt, levelOfRow, type BuildRoom } from './layoutWorld';
 
 /** The part of a stored placement that decides where it stands. */
 export type Placed = Pick<
@@ -107,6 +107,55 @@ function topBelow(tops: readonly TableTop[], levelId: string, body: TileBox): Ta
     .reduce<TableTop | null>((best, top) => (best && best.z >= top.z ? best : top), null);
 }
 
+function occupiedTiles(
+  placements: readonly Placed[],
+  item: CatalogItem,
+  tiles: readonly ScreenPoint[],
+  onLevel: string,
+): ScreenPoint[] {
+  const rivals = placements.flatMap((placed) => {
+    const other = findCatalogItem(placed.catalog_item_id);
+    return other?.layer === item.layer && levelOfRow(placed) === onLevel ? [{ placed, other }] : [];
+  });
+  return tiles.filter((tile) => rivals.some(({ placed, other }) => covers(placed, other, tile)));
+}
+
+/**
+ * Whether an item can stand at (x, y) on its own: every tile below it is open,
+ * level floor (or a table for a small thing), and it fits below any loft above.
+ * Leaves other furniture, stair landings and cut-off checks to `checkPlacement`.
+ */
+export function checkStanding(
+  room: BuildRoom,
+  placements: readonly Placed[],
+  item: CatalogItem,
+  x: number,
+  y: number,
+  rotation: Rotation,
+  levelId?: string,
+): PlacementCheck {
+  const grid = item.layer === 'floor' ? room.bare ?? room.grid : room.grid;
+  const tiles = tilesOf(item, rotation, x, y);
+  const onLevel = levelId ?? levelIdAt(grid.tiles[y]?.[x]?.elevation ?? 0);
+  if (item.stackable) {
+    const body = bodyOf(item, rotation, x, y);
+    const host = topBelow([...(room.tops ?? []), ...furnitureTops(placements)], onLevel, body);
+    if (host) {
+      return { ok: true, elevation: roundElevation(host.z), ground: levelElevation(onLevel), host };
+    }
+  }
+
+  const level = levelId === undefined ? undefined : levelElevation(levelId);
+  const wrong = checkFloor(grid, tiles, { solid: false, level });
+  if (wrong) return { ok: false, reason: wrong.problem, tiles: wrong.tiles };
+  const ground = Math.max(...tiles.map((tile) => tileAt(grid, tile.x, tile.y, level)!.elevation));
+  if (item.layer === 'world') {
+    const low = tilesWithoutHeadroom(tiles, ground, item.footprint.height);
+    if (low.length > 0) return { ok: false, reason: 'headroom', tiles: low };
+  }
+  return { ok: true, elevation: roundElevation(ground), ground, host: null };
+}
+
 /**
  * Whether an item fits with its back corner on (x, y), and at which height it
  * would stand. Every tile below it has to be open, level floor. Rugs go under
@@ -124,36 +173,66 @@ export function checkPlacement(
   rotation: Rotation,
   levelId?: string,
 ): PlacementCheck {
-  const grid = item.layer === 'floor' ? room.bare ?? room.grid : room.grid;
+  const standing = checkStanding(room, placements, item, x, y, rotation, levelId);
+  if (!standing.ok) return standing;
   const tiles = tilesOf(item, rotation, x, y);
-  const onLevel = levelId ?? levelIdAt(grid.tiles[y]?.[x]?.elevation ?? 0);
+  if (standing.host) {
+    const body = bodyOf(item, rotation, x, y);
+    return isTaken(standing.host, body, [...(room.things ?? []), ...furnitureThings(placements)])
+      ? { ok: false, reason: 'occupied', tiles }
+      : standing;
+  }
+
+  const grid = item.layer === 'floor' ? room.bare ?? room.grid : room.grid;
+  const { ground } = standing;
+  const taken = occupiedTiles(placements, item, tiles, levelIdAt(ground));
+  if (taken.length > 0) return { ok: false, reason: 'occupied', tiles: taken };
+  if (item.layer === 'world') {
+    const level = levelId === undefined ? undefined : levelElevation(levelId);
+    const onLanding = checkFloor(grid, tiles, { solid: true, level });
+    if (onLanding) return { ok: false, reason: onLanding.problem, tiles: onLanding.tiles };
+    if (wouldCutOff(avatarGrid(grid, placements), tiles, ground)) return { ok: false, reason: 'cutoff', tiles };
+  }
+  return standing;
+}
+
+/**
+ * Whether an item can be put back onto a spot it stood on before, even if a new
+ * item could not be placed there now. Still refuses missing floor tiles and spots
+ * that another piece of furniture has taken since, and works out height and host
+ * from the current room as `settlePlacements` does.
+ */
+export function checkRestore(
+  room: BuildRoom,
+  placements: readonly Placed[],
+  item: CatalogItem,
+  x: number,
+  y: number,
+  rotation: Rotation,
+  levelId: string | null,
+): PlacementCheck {
+  const tiles = tilesOf(item, rotation, x, y);
+  if (levelId !== null && !LAYOUT_LEVELS.some(({ id }) => id === levelId)) {
+    return { ok: false, reason: 'outside', tiles };
+  }
+  const level = levelId === null ? undefined : levelElevation(levelId);
+  const floors = tiles.map((tile) => tileAt(room.grid, tile.x, tile.y, level));
+  if (floors.some((tile) => !tile)) {
+    return { ok: false, reason: 'outside', tiles: tiles.filter((_, i) => !floors[i]) };
+  }
+  const ground = Math.max(...floors.map((tile) => tile!.elevation));
+  const onLevel = levelOfRow({ level_id: levelId, tile_x: x, tile_y: y, elevation: ground });
   if (item.stackable) {
     const body = bodyOf(item, rotation, x, y);
     const host = topBelow([...(room.tops ?? []), ...furnitureTops(placements)], onLevel, body);
     if (host) {
       return isTaken(host, body, [...(room.things ?? []), ...furnitureThings(placements)])
         ? { ok: false, reason: 'occupied', tiles }
-        : { ok: true, elevation: roundElevation(host.z), ground: levelElevation(onLevel), host };
+        : { ok: true, elevation: roundElevation(Math.max(ground, host.z)), ground, host };
     }
   }
-
-  const level = levelId === undefined ? undefined : levelElevation(levelId);
-  const wrong = checkFloor(grid, tiles, { solid: false, level });
-  if (wrong) return { ok: false, reason: wrong.problem, tiles: wrong.tiles };
-  const ground = Math.max(...tiles.map((tile) => tileAt(grid, tile.x, tile.y, level)!.elevation));
-  const rivals = placements.flatMap((placed) => {
-    const other = findCatalogItem(placed.catalog_item_id);
-    return other?.layer === item.layer && levelOfRow(placed) === levelIdAt(ground) ? [{ placed, other }] : [];
-  });
-  const taken = tiles.filter((tile) => rivals.some(({ placed, other }) => covers(placed, other, tile)));
+  const taken = occupiedTiles(placements, item, tiles, onLevel);
   if (taken.length > 0) return { ok: false, reason: 'occupied', tiles: taken };
-  if (item.layer === 'world') {
-    const onLanding = checkFloor(grid, tiles, { solid: true, level });
-    if (onLanding) return { ok: false, reason: onLanding.problem, tiles: onLanding.tiles };
-    const low = tilesWithoutHeadroom(tiles, ground, item.footprint.height);
-    if (low.length > 0) return { ok: false, reason: 'headroom', tiles: low };
-    if (wouldCutOff(avatarGrid(grid, placements), tiles, ground)) return { ok: false, reason: 'cutoff', tiles };
-  }
   return { ok: true, elevation: roundElevation(ground), ground, host: null };
 }
 

@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { furnitureKey } from '@/engine/layout/ops';
 import { NO_EDITS } from '@/engine/layout/resolve';
-import { previewOf, useBuildStore } from '../buildStore';
+import { previewOf, rescueFor, stuckIn, useBuildStore } from '../buildStore';
 import { findCatalogItem } from '../catalog';
 import { draftPlacement, standAt, visibleFurniture } from '../layoutCommit';
 import type { LayoutPlacement } from '../layoutContracts';
 import { LayoutSync } from '../layoutSync';
 import { layoutRoom } from '../layoutWorld';
+import { stuckThings } from '../rescue';
 import { FakeDatabase, LIVE_SCOPE, mockLayoutBackend, placed, testId, WORLD } from './layoutBackend';
 
 vi.mock('server-only', () => ({}));
@@ -678,5 +679,127 @@ describe('reset reconciliation', () => {
     expect(store().askToReset()).toBe(true);
     await reset();
     expect(store().resetPrompt).toBeNull();
+  });
+});
+
+describe('rescuing stuck items across partners (LIT-169)', () => {
+  const STUCK_ID = testId(31);
+  const STUCK_KEY = furnitureKey(STUCK_ID);
+
+  it('lets the first player win when both rescue the same stuck item, and tells the other', async () => {
+    database.furniture = [placed({ id: STUCK_ID, catalog_item_id: STOOL, tile_x: 20, tile_y: 0, level_id: 'ground' })];
+    open();
+    await store().hydrate(LIVE_SCOPE);
+    expect(stuckIn(store())).toEqual([{ key: STUCK_KEY, problem: 'blocked' }]);
+
+    // Partner rescues the same item first before our commit reaches the server.
+    database.change((rows, layout_revision) =>
+      rows.map((item) => (item.id === STUCK_ID ? { ...item, tile_x: 20, tile_y: 2, level_id: 'ground', layout_revision } : item)));
+
+    expect(store().rescue(STUCK_KEY)).toBe(true);
+    await settled();
+    expect(saved(STUCK_ID)).toMatchObject({ tile_x: 20, tile_y: 2 });
+    expect(stuckIn(store())).toEqual([]);
+    expect(store().notice).toContain('Somebody else changed that first');
+    expect(store().undoStack).toEqual([]);
+  });
+
+  it('takes back a rescue whose spot was just taken and offers the next free spot', async () => {
+    database.furniture = [placed({ id: STUCK_ID, catalog_item_id: STOOL, tile_x: 20, tile_y: 0, level_id: 'ground' })];
+    open();
+    await store().hydrate(LIVE_SCOPE);
+
+    store().select(STUCK_KEY);
+    const first = rescueFor(store())!;
+    expect(first).not.toBeNull();
+
+    // Partner puts another stool on the exact destination spot before our rescue arrives.
+    database.change((rows, layout_revision) => [
+      ...rows, placed({
+        id: testId(32), catalog_item_id: STOOL, tile_x: first.origin.x, tile_y: first.origin.y,
+        level_id: first.level, layout_revision,
+      }),
+    ]);
+
+    expect(store().rescue(STUCK_KEY)).toBe(true);
+    await settled();
+    expect(store().notice).toBe('That change wasn’t saved. Something is already there.');
+    expect(saved(STUCK_ID)).toMatchObject({ tile_x: 20, tile_y: 0 });
+    expect(stuckIn(store())).toEqual([{ key: STUCK_KEY, problem: 'blocked' }]);
+
+    // Offered again with a new free spot, which now commits cleanly.
+    store().select(STUCK_KEY);
+    const second = rescueFor(store())!;
+    expect(second).not.toBeNull();
+    expect(second.origin).not.toEqual(first.origin);
+    expect(store().rescue(STUCK_KEY)).toBe(true);
+    await settled();
+    expect(stuckIn(store())).toEqual([]);
+    expect(saved(STUCK_ID)).toMatchObject({ tile_x: second.origin.x, tile_y: second.origin.y });
+  });
+
+  it('clears the stuck list and drops stale undo steps when the partner moves the item', async () => {
+    database.furniture = [placed({ id: STUCK_ID, catalog_item_id: STOOL, tile_x: 20, tile_y: 0, level_id: 'ground' })];
+    open();
+    await store().hydrate(LIVE_SCOPE);
+    recolor(STUCK_ID, 'sage');
+    await settled();
+    expect(store().undoStack).toHaveLength(1);
+    expect(stuckIn(store())).toEqual([{ key: STUCK_KEY, problem: 'blocked' }]);
+
+    database.change((rows, layout_revision) =>
+      rows.map((item) => (item.id === STUCK_ID ? { ...item, tile_x: 20, tile_y: 24, level_id: 'ground', layout_revision } : item)));
+    store().catchUp(WORLD, database.revision);
+    await vi.waitFor(() => expect(stuckIn(store())).toEqual([]));
+    expect(store().undoStack).toEqual([]);
+  });
+
+  it('handles offline rollback and local preview rescues like any other edit', async () => {
+    vi.useFakeTimers();
+    database.furniture = [placed({ id: STUCK_ID, catalog_item_id: STOOL, tile_x: 20, tile_y: 0, level_id: 'ground' })];
+    open();
+    await store().hydrate(LIVE_SCOPE);
+    const online = backend.intercept;
+    backend.intercept = async () => { throw new TypeError('offline'); };
+
+    expect(store().rescue(STUCK_KEY)).toBe(true);
+    expect(stuckIn(store())).toEqual([]);
+    await vi.runAllTimersAsync();
+    expect(stuckIn(store())).toEqual([{ key: STUCK_KEY, problem: 'blocked' }]);
+    expect(store().notice).toContain('wasn’t saved');
+
+    // Local preview (no Supabase) rescues locally in memory and supports undo.
+    backend.intercept = online;
+    vi.useRealTimers();
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', '');
+    expect(store().rescue(STUCK_KEY)).toBe(true);
+    await settled();
+    expect(stuckIn(store())).toEqual([]);
+    expect(store().undo()).toBe(true);
+    await settled();
+    expect(stuckIn(store())).toEqual([{ key: STUCK_KEY, problem: 'blocked' }]);
+    expect(store().notice).toBeNull();
+  });
+
+  it('recomputes the stuck list when an object is put back or a platform changes below an item', async () => {
+    // Store the lounge sofa first, then place a stool where the sofa stands by default (6, 25 on lounge).
+    database.objects = [{ object_id: 'sofa', state: 'stored', revision: 1 }];
+    database.furniture = [placed({ id: STUCK_ID, catalog_item_id: STOOL, tile_x: 6, tile_y: 25, elevation: 0.69, level_id: 'lounge' })];
+    open();
+    await store().hydrate(LIVE_SCOPE);
+    expect(stuckIn(store())).toEqual([]);
+
+    // Put the sofa back to its default spot -> the stool there is immediately marked stuck.
+    database.objects = [{ object_id: 'sofa', state: 'default', revision: ++database.revision }];
+    await settled();
+    expect(stuckIn(store())).toEqual([{ key: STUCK_KEY, problem: 'blocked' }]);
+
+    // Changing the platform below an item immediately marks it uneven in stuckThings.
+    const onLounge = placed({ id: STUCK_ID, catalog_item_id: STOOL, tile_x: 8, tile_y: 20, elevation: 0.69, level_id: 'lounge' });
+    expect(stuckThings({ furniture: [onLounge], objects: [], deletedObjectIds: [], platforms: {} }, [onLounge])).toEqual([]);
+    expect(stuckThings({
+      furniture: [onLounge], objects: [], deletedObjectIds: [],
+      platforms: { 'p:8:20': { value: 'ground', revision: 1 } },
+    }, [onLounge])).toEqual([{ key: STUCK_KEY, problem: 'uneven' }]);
   });
 });

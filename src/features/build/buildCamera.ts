@@ -51,6 +51,12 @@ function coveredInsets(): Insets {
   return isPaletteBeside() ? { left: 16, top: 76, right: 330, bottom: 130 } : { left: 12, top: 124, right: 12, bottom: 250 };
 }
 
+/** Brings a point of the world into the unobstructed part of the map, zooming in if needed. */
+export function framePoint(view: WorldView | null | undefined, point: WorldPoint | null): void {
+  if (!view || !point) return;
+  frameWorld(view, point, freeCenter(window.innerWidth, window.innerHeight), BUILD_ZOOM);
+}
+
 /** The middle of the part of the map that nothing covers. */
 export function freeCenter(width: number, height: number): ScreenPoint {
   const { left, top, right, bottom } = coveredInsets();

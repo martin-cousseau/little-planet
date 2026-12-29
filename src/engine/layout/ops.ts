@@ -86,10 +86,10 @@ export type FurniturePatch = Partial<FurnitureGeometry & Pick<FurnitureItem, 'va
 export type LayoutOp<F extends FurnitureItem = FurnitureItem> =
   | SurfaceOp
   | PlatformOp
-  | { kind: 'furniture.insert'; item: F }
-  | { kind: 'furniture.update'; id: string; baseRevision: number; patch: FurniturePatch }
+  | { kind: 'furniture.insert'; item: F; restore?: true }
+  | { kind: 'furniture.update'; id: string; baseRevision: number; patch: FurniturePatch; restore?: true }
   | { kind: 'furniture.delete'; id: string; baseRevision: number }
-  | { kind: 'object.set'; objectId: string; baseRevision: number; position: ObjectPosition }
+  | { kind: 'object.set'; objectId: string; baseRevision: number; position: ObjectPosition; restore?: true }
   | { kind: 'object.store'; objectId: string; baseRevision: number }
   | { kind: 'object.default'; objectId: string; baseRevision: number };
 

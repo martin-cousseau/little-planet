@@ -292,15 +292,15 @@ function tableSpots(top: TableTop, { width, depth }: { width: number; depth: num
   });
 }
 
-/** The spot closest to a tile where the item fits on the level, or null if it fits nowhere. */
-export function nearestFit(
+/** Every spot on the level where the item fits, from closest to `around` to farthest. */
+export function* fitsNear(
   room: BuildRoom,
   placements: readonly Placed[],
   item: BuildItem,
   rotation: Rotation,
   around: ScreenPoint,
   level: string,
-): ScreenPoint | null {
+): Generator<ScreenPoint> {
   const { grid } = room;
   const size = rotatedSize(item, rotation);
   const wanted = isFine(item) ? { x: around.x + 0.5 - size.width / 2, y: around.y + 0.5 - size.depth / 2 }
@@ -364,8 +364,22 @@ export function nearestFit(
     }
   }
   const far = ({ x, y }: ScreenPoint) => Math.hypot(x - wanted.x, y - wanted.y);
-  return spots.sort((a, b) => far(a) - far(b)).find((origin) =>
-    previewPlacement(room, placements, item, origin, rotation, level).ok) ?? null;
+  spots.sort((a, b) => far(a) - far(b));
+  for (const origin of spots) {
+    if (previewPlacement(room, placements, item, origin, rotation, level).ok) yield origin;
+  }
+}
+
+/** The spot closest to a tile where the item fits on the level, or null if it fits nowhere. */
+export function nearestFit(
+  room: BuildRoom,
+  placements: readonly Placed[],
+  item: BuildItem,
+  rotation: Rotation,
+  around: ScreenPoint,
+  level: string,
+): ScreenPoint | null {
+  return fitsNear(room, placements, item, rotation, around, level).next().value ?? null;
 }
 
 /** An open tile in the middle of a level. */

@@ -4,21 +4,22 @@ import {
   memo, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode, type RefObject,
 } from 'react';
 import { worldToScreen } from '@/engine/isoMath';
+import { outlineOf, type SpotProblem } from '@/engine/layout/validate';
 import type { HeldItem, ScreenBounds } from '@/engine/types';
 import { CheckIcon, CloseIcon } from '@/hud/icons';
 import { audioEngine } from '@/lib/audio';
 import { useWorldStore } from '@/store/worldStore';
-import { SearchIcon } from '../shared/icons';
+import { SearchIcon, WarningIcon } from '../shared/icons';
 import { deriveCamera, useCameraTransform, type WorldView } from '../shared/worldView';
 import { BUILD_ZOOM, frameWorld, freeCenter, panBy, shiftIntoView, tilesTooSmall } from './buildCamera';
 import { BuildGesture, type GestureSample, type GestureTarget } from './buildGesture';
 import { floorAt, levelCenter, nearestFit, PREVIEW_REASONS, type PlacementPreview } from './buildGrid';
 import { isMapItem } from './buildItem';
 import { aimViewOf, createGestureHost, handMiddle, isNearHand, keyNear } from './buildPointer';
-import { handOf, previewOf, settingOf, useBuildStore, type Hand } from './buildStore';
-import { boxPath, WORLD_PIXELS } from './furnitureArt';
+import { handOf, itemOf, previewOf, rescueFor, settingOf, stuckIn, useBuildStore, type Hand } from './buildStore';
+import { boxPath, footprintPath, WORLD_PIXELS } from './furnitureArt';
 import { boundsOf, heldOf } from './held';
-import { isDeck, levelIdAt } from './layoutWorld';
+import { isDeck, levelElevation, levelIdAt } from './layoutWorld';
 import { furnitureHitPath } from './nb3Furniture';
 import { rotatedSize } from './placement';
 import { selectables, type Selectable } from './selectable';
@@ -30,6 +31,7 @@ interface HitAreaProps {
   selected: boolean;
   /** False while something is in hand. Then a tap means the floor behind it. */
   selectable: boolean;
+  stuckProblem?: SpotProblem;
 }
 
 function HitPath({ bounds: { left, top, right, bottom }, path, active = true, ghost = false }: {
@@ -57,7 +59,7 @@ function HitPath({ bounds: { left, top, right, bottom }, path, active = true, gh
  * An invisible target above something that the canvas shows, and a ring around it once it is selected.
  * Taps and drags are up to `BuildGesture`; the click here is that of a keyboard or a screen reader.
  */
-const HitArea = memo(function HitArea({ target, selected, selectable }: HitAreaProps) {
+const HitArea = memo(function HitArea({ target, selected, selectable, stuckProblem }: HitAreaProps) {
   const { key, label, origin, bounds, hit, ring, zIndex, throughDeck } = target;
   const tappable = selectable && !throughDeck;
   function select() {
@@ -68,7 +70,9 @@ const HitArea = memo(function HitArea({ target, selected, selectable }: HitAreaP
     <div
       role={selectable ? 'button' : undefined}
       tabIndex={selectable ? 0 : undefined}
-      aria-label={selectable ? `Select ${label}` : undefined}
+      aria-label={selectable
+        ? (stuckProblem ? `Select ${label}, stuck: ${PREVIEW_REASONS[stuckProblem]}` : `Select ${label}`)
+        : undefined}
       aria-pressed={selectable ? selected : undefined}
       data-build-key={key}
       onClick={(event) => {
@@ -201,6 +205,8 @@ function ActiveBuildOverlay({ view, children }: BuildModeOverlayProps) {
   const homeLevel = useBuildStore((state) => state.homeLevel);
   const preview = useBuildStore(previewOf);
   const held = useBuildStore(heldOf);
+  const stuck = useBuildStore(stuckIn);
+  const rescue = useBuildStore(rescueFor);
 
   const hand = useMemo(() => handOf({
     layout, moving, rotation, selectedCatalogItemId: catalogId, selectedVariant: catalogVariant, selectedKey,
@@ -210,6 +216,19 @@ function ActiveBuildOverlay({ view, children }: BuildModeOverlayProps) {
   const { room, others } = useBuildStore((state) => settingOf(state, heldKey));
   const targets = brush !== 'arrange' ? [] : selectables(layout, placements, homeLevel);
   const hit = useMemo(() => hand && handlePath(hand), [hand]);
+  const stuckByKey = useMemo(() => new Map(stuck.map(({ key, problem }) => [key, problem])), [stuck]);
+  const rescueOutline = useMemo(() => {
+    if (holding || !selectedKey || !rescue) return null;
+    const item = itemOf(layout, selectedKey)?.item;
+    if (!item) return null;
+    const size = isMapItem(item) ? outlineOf(item.objectId, rescue.rotation) : rotatedSize(item, rescue.rotation);
+    if (!size) return null;
+    const inset = Math.min(0.04, size.width / 4, size.depth / 4);
+    return {
+      origin: worldToScreen({ x: rescue.origin.x, y: rescue.origin.y, z: levelElevation(rescue.level) }, WORLD_PIXELS),
+      path: footprintPath(size.width, size.depth, inset),
+    };
+  }, [holding, selectedKey, rescue, layout]);
 
   useEffect(() => {
     const host = createGestureHost(view, () => mapSize(surfaceRef.current));
@@ -333,13 +352,51 @@ function ActiveBuildOverlay({ view, children }: BuildModeOverlayProps) {
             item={hand?.item}
           />
           {targets.map((target) => (
-            <HitArea key={target.key} target={target} selected={target.key === selectedKey} selectable={!holding} />
+            <HitArea
+              key={target.key}
+              target={target}
+              selected={target.key === selectedKey}
+              selectable={!holding}
+              stuckProblem={stuckByKey.get(target.key)}
+            />
           ))}
+          {rescueOutline && (
+            <svg
+              aria-hidden="true"
+              data-rescue-outline=""
+              className="pointer-events-none absolute h-px w-px overflow-visible"
+              style={{ left: rescueOutline.origin.x, top: rescueOutline.origin.y }}
+            >
+              <path d={rescueOutline.path} className="lp-footprint" data-tone="rescue" />
+            </svg>
+          )}
           {children}
           {brush === 'edges' && <EdgeHandles level={level} />}
         </div>
         {held && <HeldCanvas view={view} />}
         <div ref={aboveRef} className="lp-world">
+          {targets.map((target) => {
+            if (!stuckByKey.has(target.key) || target.key === heldKey) return null;
+            const middle = target.origin.x + (target.bounds.left + target.bounds.right) / 2;
+            const top = target.origin.y + target.bounds.top - 6;
+            return (
+              <div
+                key={target.key}
+                aria-hidden="true"
+                data-stuck-badge={target.key}
+                data-dimmed={target.throughDeck || undefined}
+                data-selected={target.key === selectedKey || undefined}
+                className="lp-stuck-pin pointer-events-none absolute"
+                style={{ left: middle, top }}
+              >
+                <div className="lp-unzoom">
+                  <span className="lp-stuck-badge">
+                    <WarningIcon size={14} />
+                  </span>
+                </div>
+              </div>
+            );
+          })}
           {held && hit && preview && <HeldHandle held={held} hit={hit} reason={preview.reason} />}
         </div>
       </div>

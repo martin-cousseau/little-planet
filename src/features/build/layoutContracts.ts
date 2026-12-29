@@ -42,6 +42,8 @@ const requestOpSchema = z.discriminatedUnion('kind', [
       /** Straight into storage, for taking back that something was removed from there. */
       stored: z.literal(true).optional(),
     }),
+    /** Puts back something that was stuck before, so an undo can return it where it stood. */
+    restore: z.literal(true).optional(),
   }),
   z.strictObject({
     kind: z.literal('furniture.update'),
@@ -49,6 +51,7 @@ const requestOpSchema = z.discriminatedUnion('kind', [
     baseRevision: revision,
     patch: z.strictObject({ variant, tile_x: tile, tile_y: tile, rotation, level_id: levelId, stored: z.boolean() }).partial()
       .refine((patch) => Object.keys(patch).length > 0, 'Nothing to change'),
+    restore: z.literal(true).optional(),
   }),
   z.strictObject({ kind: z.literal('furniture.delete'), id: uuid, baseRevision: revision }),
   z.strictObject({
@@ -56,6 +59,7 @@ const requestOpSchema = z.discriminatedUnion('kind', [
     position: z.strictObject({
       level_id: levelId, pos_x: offset, pos_y: offset, rotation, host_key: hostKey.nullable(),
     }),
+    restore: z.literal(true).optional(),
   }),
   z.strictObject({ kind: z.literal('object.store'), objectId, baseRevision: revision }),
   z.strictObject({ kind: z.literal('object.default'), objectId, baseRevision: revision }),
@@ -206,6 +210,7 @@ export function toRequestOps(ops: readonly LayoutOp[]): LayoutRequestOp[] {
         return {
           kind: op.kind,
           item: { id, catalog_item_id, variant, tile_x, tile_y, rotation, ...(level_id !== null && { level_id }), ...(stored && { stored }) },
+          ...(op.restore && { restore: true }),
         };
       }
       case 'furniture.update': {
@@ -220,6 +225,7 @@ export function toRequestOps(ops: readonly LayoutOp[]): LayoutRequestOp[] {
             ...(level_id != null && { level_id }),
             ...(stored !== undefined && { stored }),
           },
+          ...(op.restore && { restore: true }),
         };
       }
       case 'furniture.delete':
@@ -229,6 +235,7 @@ export function toRequestOps(ops: readonly LayoutOp[]): LayoutRequestOp[] {
         return {
           kind: op.kind, objectId: op.objectId, baseRevision: op.baseRevision,
           position: { level_id, pos_x, pos_y, rotation, host_key: host_key as `a:${string}` | null },
+          ...(op.restore && { restore: true }),
         };
       }
       default:

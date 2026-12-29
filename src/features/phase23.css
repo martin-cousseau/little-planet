@@ -453,6 +453,40 @@
     stroke-dasharray: 6 5;
   }
 
+  .lp-footprint[data-tone='rescue'] {
+    fill: rgba(110, 214, 152, 0.28);
+    stroke: var(--lp-live);
+    stroke-width: calc(2.5px / var(--lp-zoom, 1));
+    stroke-dasharray: 8 5;
+  }
+
+  .lp-stuck-pin {
+    transition: opacity 160ms ease;
+  }
+
+  .lp-stuck-pin[data-dimmed] {
+    opacity: 0.35;
+  }
+
+  .lp-stuck-badge {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    translate: -50% -100%;
+    border-radius: 8px;
+    border: 1.5px solid #fff6e8;
+    background: #c45328;
+    color: #fff6e8;
+    box-shadow: 0 2px 6px rgba(20, 12, 8, 0.45);
+  }
+
+  .lp-stuck-pin[data-selected] .lp-stuck-badge {
+    border-color: var(--lp-live);
+    box-shadow: 0 0 0 2px rgba(29, 22, 19, 0.72), 0 2px 8px rgba(20, 12, 8, 0.55);
+  }
+
   .lp-ghost-badge {
     position: absolute;
     bottom: 6px;

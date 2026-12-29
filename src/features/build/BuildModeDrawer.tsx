@@ -10,6 +10,7 @@ import { useBuildStore } from './buildStore';
 import { BuildToolbar, type BuildToolbarProps } from './BuildToolbar';
 import { DeleteForeverDialog } from './DeleteForeverDialog';
 import { ResetRoomDialog } from './ResetRoomDialog';
+import { StuckStrip } from './StuckStrip';
 import { useBuildKeys } from './useBuildKeys';
 
 const NOTICE_MS = 6000;
@@ -47,7 +48,8 @@ export function BuildModeDrawer(props: BuildToolbarProps) {
       <BuildToolbar {...props} />
       <BuildNotice />
       <div className="lp-build-dock">
-        <BuildActionCard />
+        <StuckStrip view={props.view} />
+        <BuildActionCard view={props.view} />
         <BuildPalette />
       </div>
       <DeleteForeverDialog />

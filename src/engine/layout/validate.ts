@@ -257,6 +257,7 @@ const ALL_LEVEL_ELEVATIONS: readonly number[] = arrangeLevel(NO_EDITS).levels.ma
  */
 export function checkObjectSpot(
   edits: LayoutEdits, objectId: string, position: ObjectPosition, around: Surroundings = {},
+  { restore = false }: { restore?: boolean } = {},
 ): FloorCheck | null {
   const refuse = (problem: SpotProblem, tiles: ScreenPoint[] = []): FloorCheck => ({ problem, tiles });
   const assembly = findAssembly(objectId);
@@ -268,11 +269,12 @@ export function checkObjectSpot(
   if (assembly.placement === 'structure') return checkStructureSpot(edits, objectId, position, outline, around);
   if (position.host_key !== null) return refuse('unknown');
 
-  return checkFloorStandingSpot(edits, objectId, position, outline, around);
+  return checkFloorStandingSpot(edits, objectId, position, outline, around, restore);
 }
 
 function checkFloorStandingSpot(
   edits: LayoutEdits, objectId: string, position: ObjectPosition, outline: Outline, around: Surroundings,
+  restore = false,
 ): FloorCheck | null {
   const refuse = (problem: SpotProblem, tiles: ScreenPoint[] = []): FloorCheck => ({ problem, tiles });
   const level = arrangeLevel(NO_EDITS).levels.find(({ id }) => id === position.level_id)?.elevationSteps;
@@ -283,13 +285,14 @@ function checkFloorStandingSpot(
   // The default map was drawn by hand, with a pot on a landing and flower beds outside. What
   // stood in nobody's way at first can always go back, unless something has come there since.
   const checked = isHome(objectId, position) ? tilesFreeAtHome(objectId, tiles, level, solid, room) : tiles;
-  const spot = checkFloor(room, checked, { solid, level });
+  const spot = checkFloor(room, checked, { solid: solid && !restore, level });
   if (spot || !solid) return spot;
   const { obstacles = [] } = around;
   const taken = tiles.filter((tile) => obstacles.some(({ x, y, width, depth, floor }) =>
     Math.abs(floor - level) <= LEVEL_TOLERANCE &&
     tile.x >= x && tile.x < x + width && tile.y >= y && tile.y < y + depth));
   if (taken.length > 0) return refuse('occupied', taken);
+  if (restore) return null;
   // What holds up the loft has to reach it.
   if (findAssembly(objectId)?.placement === 'floor' && !isHome(objectId, position)) {
     const low = tilesWithoutHeadroom(tiles, level, outline.height);
@@ -592,10 +595,12 @@ function checkTableSpot(
 export const turnedBack = (rotation: LayoutRotation) => (rotation ^ 1) as LayoutRotation;
 
 /** The same for an object that is there already, wherever that is. Nothing is wrong with one that is not on the map. */
-export function checkObject(edits: LayoutEdits, objectId: string, around: Surroundings = {}): FloorCheck | null {
+export function checkObject(
+  edits: LayoutEdits, objectId: string, around: Surroundings = {}, options?: { restore?: boolean },
+): FloorCheck | null {
   const edit = edits.objects.find(({ object_id }) => object_id === objectId);
   if (edit?.state === 'stored') return null;
-  if (edit?.state === 'placed') return checkObjectSpot(edits, objectId, edit, around);
+  if (edit?.state === 'placed') return checkObjectSpot(edits, objectId, edit, around, options);
   const home = homePosition(objectId);
   if (home) return checkObjectSpot(edits, objectId, home, around);
   const assembly = findAssembly(objectId);

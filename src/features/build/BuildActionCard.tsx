@@ -1,13 +1,17 @@
 'use client';
 
-import { useState, type ReactNode } from 'react';
+import { useState, type ReactNode, type RefObject } from 'react';
 import { CheckIcon, CloseIcon } from '@/hud/icons';
 import { audioEngine } from '@/lib/audio';
-import { MoreIcon, MoveIcon, PutAwayIcon, RotateIcon, TrashIcon } from '../shared/icons';
+import { MoreIcon, MoveIcon, PutAwayIcon, RotateIcon, TrashIcon, WarningIcon } from '../shared/icons';
+import type { WorldView } from '../shared/worldView';
 import { levelOf } from './arrange';
-import { PREVIEW_REASONS } from './buildGrid';
+import { framePoint } from './buildCamera';
+import { BUILD_LEVELS, PREVIEW_REASONS } from './buildGrid';
 import { canRotateItem, isMapItem } from './buildItem';
-import { handOf, isDeletable, itemOf, previewOf, useBuildStore } from './buildStore';
+import {
+  handOf, isDeletable, itemOf, previewOf, rescueFor, stuckIn, useBuildStore, worldCenterOf,
+} from './buildStore';
 import { findVariant, type CatalogItem } from './catalog';
 
 function Swatches({ item, variant }: { item: CatalogItem; variant: string | null }) {
@@ -74,16 +78,23 @@ function Action({
 }
 
 /** What can be done with the item in hand, or with the selected one. It leaves while something is dragged. */
-export function BuildActionCard() {
+export function BuildActionCard({ view }: { view?: RefObject<WorldView | null> } = {}) {
   const hand = useBuildStore((state) => handOf(state)?.item);
   const layout = useBuildStore((state) => state.layout);
   const selectedKey = useBuildStore((state) => state.selectedKey);
   const freshVariant = useBuildStore((state) => state.selectedVariant);
   const preview = useBuildStore(previewOf);
   const dragging = useBuildStore((state) => state.dragging);
+  const stuck = useBuildStore(stuckIn);
+  const rescue = useBuildStore(rescueFor);
   /** The key of what the rest of the buttons are shown for. */
   const [more, setMore] = useState<string | null>(null);
-  const { confirm, stepBack, rotate, startMoving, removeSelected, storeSelected, askToDelete } = useBuildStore.getState();
+  /** The key that was just rescued, so the rescue button becomes "Next stuck item (N)" in place. */
+  const [rescuedKey, setRescuedKey] = useState<string | null>(null);
+  if (rescuedKey !== null && rescuedKey !== selectedKey) setRescuedKey(null);
+  const {
+    confirm, stepBack, rotate, startMoving, removeSelected, storeSelected, askToDelete, rescue: rescueItem, select,
+  } = useBuildStore.getState();
   const selected = itemOf(layout, selectedKey);
   const item = hand ?? selected?.item;
   if (!item) return null;
@@ -98,7 +109,34 @@ export function BuildActionCard() {
   const showsMore = canDelete && more === selectedKey;
   const canRotate = canRotateItem(item);
 
-  const status = !hand ? 'Placed'
+  const stuckEntry = !hand && selectedKey ? stuck.find(({ key }) => key === selectedKey) : undefined;
+  const showNext = !hand && !stuckEntry && rescuedKey !== null && rescuedKey === selectedKey && stuck.length > 0;
+  const currentLevel = selectedKey ? levelOf(layout, selectedKey) : null;
+  const rescueFloor = rescue ? (BUILD_LEVELS.find(({ id }) => id === rescue.level)?.label ?? rescue.level) : null;
+  const rescueButtonLabel = stuckEntry && rescue
+    ? (rescue.level !== currentLevel ? `Move to free spot on ${rescueFloor}` : 'Move to nearest free spot')
+    : showNext
+      ? `Next stuck item (${stuck.length})`
+      : null;
+
+  function onRescueAction() {
+    if (stuckEntry && selectedKey) {
+      if (rescueItem(selectedKey)) {
+        setRescuedKey(selectedKey);
+        framePoint(view?.current, worldCenterOf(useBuildStore.getState().layout, selectedKey));
+      }
+      return;
+    }
+    const next = stuck[0];
+    if (!next) return;
+    audioEngine.play('ui.inspectorTap');
+    setRescuedKey(null);
+    select(next.key);
+    framePoint(view?.current, worldCenterOf(useBuildStore.getState().layout, next.key));
+  }
+
+  const status = !hand
+    ? (stuckEntry ? `Stuck: ${PREVIEW_REASONS[stuckEntry.problem]}` : 'Placed')
     : !preview
       ? (isMapItem(item) && item.mounted ? 'Tap a wall or mount to place it'
         : isMapItem(item) && item.structureKind === 'main_staircase' ? 'Tap a loft edge to place the stairs'
@@ -107,7 +145,9 @@ export function BuildActionCard() {
               : 'Tap the floor to place it')
       : preview.ok ? 'Fits here'
         : PREVIEW_REASONS[preview.reason!];
-  const tone = !preview ? 'text-[var(--lp-glass-muted)]' : preview.ok ? 'text-[var(--lp-live)]' : 'text-[#ffa595]';
+  const tone = !hand
+    ? (stuckEntry ? 'text-[#ffd27d]' : 'text-[var(--lp-glass-muted)]')
+    : !preview ? 'text-[var(--lp-glass-muted)]' : preview.ok ? 'text-[var(--lp-live)]' : 'text-[#ffa595]';
 
   return (
     <section
@@ -121,6 +161,7 @@ export function BuildActionCard() {
           <p className="truncate text-[14px] font-semibold leading-tight tracking-[-0.01em]">{item.label}</p>
           <p role="status" className={`flex items-center gap-1 text-[12px] font-medium leading-snug ${tone}`}>
             {hand && preview && (preview.ok ? <CheckIcon size={12} /> : <CloseIcon size={12} />)}
+            {!hand && stuckEntry && <WarningIcon size={12} />}
             {status}
           </p>
         </div>
@@ -143,6 +184,21 @@ export function BuildActionCard() {
           </Action>
         )}
       </div>
+      {rescueButtonLabel && (
+        <button
+          type="button"
+          data-rescue-action={stuckEntry ? 'move' : 'next'}
+          onClick={onRescueAction}
+          className="flex min-h-11 w-full items-center justify-center gap-1.5 rounded-full bg-[var(--lp-live)] px-3 text-[13px] font-semibold text-[var(--lp-espresso)] transition-colors hover:opacity-90"
+        >
+          {rescueButtonLabel}
+        </button>
+      )}
+      {!hand && stuckEntry && !rescue && (
+        <p role="status" data-rescue-none="" className="px-2 py-1 text-center text-[12.5px] font-medium text-[#ffa595]">
+          No free spot for this. Make room, or store it.
+        </p>
+      )}
       {showsMore && (
         <button
           type="button"

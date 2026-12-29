@@ -381,3 +381,135 @@ describe('DELETE /api/world-layout', () => {
     expect(await erase(deletion('sofa'))).toMatchObject({ status: 503, body: { error: { code: 'LAYOUT_UNAVAILABLE' } } });
   });
 });
+
+describe('restore flag (LIT-169)', () => {
+  it('never lets restore reach database operations while keeping null level_id and computing elevation', async () => {
+    // Restore via furniture.update back into a wall with omitted level_id (null).
+    const update = await send(commitBody({
+      kind: 'furniture.update', id: SOFA, baseRevision: 0,
+      patch: { tile_x: 20, tile_y: 0, rotation: 0 }, restore: true,
+    }));
+    expect(update).toMatchObject({ status: 200, body: { revision: 1 } });
+    expect(database.commits[0]!.p_ops).toEqual([{
+      op: 'furniture.update', id: SOFA, tile_x: 20, tile_y: 0, rotation: 0, elevation: 0,
+      level_id: null, host_key: null, host_x: null, host_y: null,
+    }]);
+    expect(JSON.stringify(database.commits)).not.toContain('restore');
+
+    // Restore via furniture.insert into a wall.
+    const third = testId(3);
+    const inserted = await send(commitBody({
+      kind: 'furniture.insert',
+      item: { id: third, catalog_item_id: 'lp2_rattan_stool', variant: 'oat', tile_x: 0, tile_y: 0, rotation: 0 },
+      restore: true,
+    }));
+    expect(inserted.status).toBe(200);
+    expect(database.furniture.find(({ id }) => id === third)).toMatchObject({ tile_x: 0, tile_y: 0, level_id: null, elevation: 0 });
+    expect(JSON.stringify(database.commits)).not.toContain('restore');
+
+    // Restore via object.set for a tall map object below the loft (headroom tolerated).
+    const obj = await send(commitBody({
+      kind: 'object.set', objectId: 'bookshelf_left', baseRevision: 0,
+      position: { level_id: 'ground', pos_x: 5, pos_y: 5, rotation: 0, host_key: null },
+      restore: true,
+    }));
+    expect(obj.status).toBe(200);
+    expect(JSON.stringify(database.commits)).not.toContain('restore');
+  });
+
+  it('still refuses occupied spots, missing floor tiles, incomplete positions and normal moves into a wall', async () => {
+    // Occupied by OTHER at (26, 24)
+    expect(await send(commitBody({
+      kind: 'furniture.update', id: SOFA, baseRevision: 0,
+      patch: { tile_x: 26, tile_y: 24, rotation: 0, level_id: 'ground' }, restore: true,
+    }))).toMatchObject({
+      status: 422, body: { error: { code: 'LAYOUT_REFUSED', details: { reason: 'occupied', keys: [`u:${SOFA}`] } } },
+    });
+
+    // Map object restore onto occupied furniture is still refused.
+    expect(await send(commitBody({
+      kind: 'object.set', objectId: 'bookshelf_left', baseRevision: 0,
+      position: { level_id: 'ground', pos_x: 20, pos_y: 24, rotation: 0, host_key: null },
+      restore: true,
+    }))).toMatchObject({
+      status: 422, body: { error: { code: 'LAYOUT_REFUSED', details: { reason: 'occupied', keys: ['a:bookshelf_left'] } } },
+    });
+
+    // Missing floor tile completely outside the room grid.
+    expect(await send(commitBody({
+      kind: 'furniture.update', id: SOFA, baseRevision: 0,
+      patch: { tile_x: 50, tile_y: 50, rotation: 0, level_id: 'ground' }, restore: true,
+    }))).toMatchObject({
+      status: 422, body: { error: { code: 'LAYOUT_REFUSED', details: { reason: 'outside', keys: [`u:${SOFA}`] } } },
+    });
+
+    // Unknown level_id refused.
+    expect(await send(commitBody({
+      kind: 'furniture.update', id: SOFA, baseRevision: 0,
+      patch: { tile_x: 20, tile_y: 0, rotation: 0, level_id: 'attic' }, restore: true,
+    }))).toMatchObject({
+      status: 422, body: { error: { code: 'LAYOUT_REFUSED', details: { reason: 'outside', keys: [`u:${SOFA}`] } } },
+    });
+
+    // Incomplete positions on furniture.update with restore are refused.
+    for (const patch of [
+      { tile_x: 20, tile_y: 0 },
+      { tile_x: 20, rotation: 0 },
+      { tile_y: 0, rotation: 0 },
+      { stored: true },
+    ]) {
+      expect(await send(commitBody({
+        kind: 'furniture.update', id: SOFA, baseRevision: 0, patch, restore: true,
+      }))).toMatchObject({
+        status: 422, body: { error: { code: 'LAYOUT_REFUSED', details: { reason: 'unknown', keys: [`u:${SOFA}`] } } },
+      });
+    }
+
+    // Normal move into a wall without restore is still refused.
+    expect(await send(commitBody(move(SOFA, 0, 20, 0)))).toMatchObject({
+      status: 422, body: { error: { code: 'LAYOUT_REFUSED', details: { reason: 'blocked', keys: [`u:${SOFA}`] } } },
+    });
+
+    // Schema rejects restore: false or restore on ops that do not support it.
+    expect(await send(commitBody({
+      kind: 'furniture.update', id: SOFA, baseRevision: 0,
+      patch: { tile_x: 20, tile_y: 0, rotation: 0 }, restore: false,
+    }))).toMatchObject({ status: 400, body: { error: { code: 'INVALID_LAYOUT_INPUT' } } });
+    expect(await send(commitBody({ kind: 'furniture.delete', id: SOFA, baseRevision: 0, restore: true })))
+      .toMatchObject({ status: 400, body: { error: { code: 'INVALID_LAYOUT_INPUT' } } });
+
+    expect(database.commits).toEqual([]);
+  });
+
+  it('cannot bypass stairs rules, platform rules or revive a deleted object', async () => {
+    // Stairs rules unchanged.
+    expect(await send(commitBody({
+      kind: 'object.set', objectId: 'main_staircase', baseRevision: 0,
+      position: { level_id: 'ground', pos_x: 20, pos_y: 28, rotation: 0, host_key: null },
+      restore: true,
+    }))).toMatchObject({
+      status: 422, body: { error: { code: 'LAYOUT_REFUSED', details: { keys: ['a:main_staircase'] } } },
+    });
+
+    // Platform rules unchanged: cannot lower a lounge cell under placed furniture.
+    database.furniture = [placed({ id: SOFA, tile_x: 10, tile_y: 30, elevation: 0.69, level_id: 'lounge' })];
+    expect(await send(commitBody(
+      { kind: 'platform.set', key: 'p:10:30', value: 'ground', baseRevision: 0 },
+      { kind: 'furniture.update', id: SOFA, baseRevision: 0, patch: { tile_x: 10, tile_y: 30, rotation: 0, level_id: 'lounge' }, restore: true },
+    ))).toMatchObject({
+      status: 422, body: { error: { code: 'LAYOUT_REFUSED', details: { reason: 'occupied', keys: ['p:10:30'] } } },
+    });
+
+    // Deleted objects cannot be revived.
+    database.deletedObjectIds = ['bookshelf_left'];
+    expect(await send(commitBody({
+      kind: 'object.set', objectId: 'bookshelf_left', baseRevision: 0,
+      position: { level_id: 'ground', pos_x: 12, pos_y: 13, rotation: 0, host_key: null },
+      restore: true,
+    }))).toMatchObject({
+      status: 410, body: { error: { code: 'LAYOUT_OBJECT_DELETED', details: { keys: ['a:bookshelf_left'] } } },
+    });
+
+    expect(database.commits).toEqual([]);
+  });
+});
