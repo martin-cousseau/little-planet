@@ -43,6 +43,17 @@ All Supabase API calls flow through a server-side HttpOnly cookie proxy (`app/ap
 - **Tier 2 — Opt-In Shared:** Mood check-ins, project goals, journal entries explicitly marked `is_shared = true` within a Space, safe journal calendar day-status metadata via `get_member_journal_overview`, or gentle cycle cues shared only when toggled by the author.
 - **Tier 3 — Strictly Owner-Only Private:** Private journal entries (`is_shared = false` and legacy unbound entries), private check-in notes, and raw cycle logs enforced at the PostgreSQL RLS layer (`auth.uid() = user_id`) so non-owners receive zero rows.
 
+### Shared World Layout (`src/engine/layout/`, `src/features/build/`, `app/api/world-layout/route.ts`)
+
+Every world has one layout with one revision, which all members of its Space edit together.
+
+- **Assemblies:** `src/data/sunlitHubAssemblies.json` groups the sprites of the default map into things a player would move, each with a permanent ID. `scripts/generate-layout-registry.mjs` keeps the registry in PostgreSQL in step.
+- **Operations:** An edit is a list of plain operations (`src/engine/layout/ops.ts`) that can be applied, inverted, and rebased. The browser shows them at once on top of the last confirmed layout, so an edit that fails leaves no trace.
+- **Validation:** `POST /api/world-layout` loads the layout as the player, rebases the edit onto it, checks it with the same rules as the browser (`layoutCommit.ts`), and commits against exactly that revision. Heights, floors, and hosts are always derived and never accepted from a request. For now it only takes catalog furniture.
+- **Conflicts:** Edits to different things all survive. Of two edits to the same thing the first one wins, and the other player is told. A mutation ID makes every retry safe.
+- **Database boundary:** PostgreSQL enforces membership, atomicity, revisions, known objects, and tombstones. It does not know the floor plan, so a member who calls the RPC directly could misplace things in their own Space, but cannot bring back what was deleted forever.
+- **Realtime:** `space:<id>:layout` announces new revisions of `world_layouts`. The browser then fetches the whole layout, also after a reconnect or when the tab becomes visible.
+
 ## 5. Multi-Horizon Analytics (`src/features/analytics/`, `app/api/analytics/route.ts`)
 
 Analytics opens from the Life Hub drawer header as a fullscreen native `<dialog>` portal without modifying top-bar HUD controls or adding external chart dependencies.

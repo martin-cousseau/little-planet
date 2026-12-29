@@ -46,7 +46,7 @@ There is no hosted public demo yet. Follow the [self-host guide](#self-hosting-g
 ## Features
 
 - **Sunlit Conservatory (`/`):** Real-time 2-player isometric world with tap-to-walk A\* pathfinding, virtual touch stick / keyboard movement, live Presence, 10 Hz movement interpolation, ephemeral speech bubbles, emotes, kiss interactions, floating daily mood emojis, and 24-hour pinned map notes.
-- **Wardrobe & Build Mode:** Live-synced avatar customization (male/female presentation, skin tones, hairstyles, outfits, accessories, and presets — partners can dress each other) plus 24 placeable isometric furniture items with rotations and color variants.
+- **Wardrobe & Build Mode:** Live-synced avatar customization (male/female presentation, skin tones, hairstyles, outfits, accessories, and presets — partners can dress each other) plus 24 placeable isometric furniture items with rotations and color variants. Both partners arrange the same room, and see each other's changes live.
 - **Multi-Species Pets:** Six shared companion species (`cat`, `dog`, `bunny`, `fox`, `shiba`, `owl`) with curated coats, autonomous AI routines, petting/care, and Realtime sync.
 - **Life Hub & Analytics:** Daily check-ins (with shared Sunlit Coin rewards), collaborative Goals & Daily Tasks, shared Trips planner, a private-by-default Journal with optional per-entry space sharing and calendar dashboards, an owner-only Cycle Tracker (with optional period-date-only partner summary), and a fullscreen Multi-Horizon Analytics dashboard.
 - **Dedicated Destinations:** Standalone **Gym Tracker** at `/gym` (programs, workout runner, set logs, milestones) and **Travel Planet** at `/travel` (pure Canvas2D orthographic Earth globe, personal stay history, stats, and Schengen 90/180 estimates).
@@ -145,12 +145,12 @@ For more detail, see [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) and [`docs
 
 The steps below set up a new instance. See [`docs/SELF_HOSTING.md`](./docs/SELF_HOSTING.md) for a list of migrations, email template details, and troubleshooting.
 
-### 1. Create a Supabase Project & Apply Migrations `001–019`
+### 1. Create a Supabase Project & Apply Migrations `001–020`
 
 1. Create a new project on [Supabase](https://supabase.com/dashboard) (Free tier).
 2. From **Project Settings -> API**, note your **Project URL**, **anon / publishable key**, and **service_role key**.
-3. Apply **all 19 SQL migrations** in [`supabase/migrations/`](./supabase/migrations/) **in numerical order (`001` through `019`)**:
-   - **Option A — Supabase SQL Editor:** Open **SQL Editor** and run each file from `001_core_spaces_worlds.sql` through `019_pet_neglect_death_pricing.sql` in exact order (`001`, `002`, ..., `019`).
+3. Apply **all 20 SQL migrations** in [`supabase/migrations/`](./supabase/migrations/) **in numerical order (`001` through `020`)**:
+   - **Option A — Supabase SQL Editor:** Open **SQL Editor** and run each file from `001_core_spaces_worlds.sql` through `020_world_layouts.sql` in exact order (`001`, `002`, ..., `020`).
    - **Option B — `psql`:** Set `SUPABASE_DB_URL` to the connection string from your project **Connect** dialog, then run this from the repository root:
      ```bash
      (
@@ -162,7 +162,7 @@ The steps below set up a new instance. See [`docs/SELF_HOSTING.md`](./docs/SELF_
        done
      )
      ```
-Apply migrations only to a fresh database; do not rerun the whole set. The loop stops at the first error, and each migration runs in its own transaction. Migrations `006`, `007`, `010`, `014`, `015`, `016`, and `018` also register their Realtime tables (including `public.space_sync_versions`) on the `supabase_realtime` publication automatically.
+Apply migrations only to a fresh database; do not rerun the whole set. The loop stops at the first error, and each migration runs in its own transaction. Migrations `006`, `007`, `010`, `014`, `015`, `016`, `018`, and `020` also register their Realtime tables (including `public.space_sync_versions` and `public.world_layouts`) on the `supabase_realtime` publication automatically.
 
 ### 2. Configure Supabase Auth (Magic Link + 6-Digit OTP)
 
