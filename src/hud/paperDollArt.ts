@@ -1126,4 +1126,72 @@ k5443k
 ...................qr
 `,
   },
+  'spiral-yoga-mat-roll': {
+    x: 3,
+    y: 30,
+    rows: `
+..............kkkk
+.............k4554k
+............k456654k
+...........k4566.54k
+...........k455..4k
+..........k4544.44k
+.........k4544444k
+........k4544444k
+.......k4544444k
+......k4544444k
+.....k4544444k
+....k4544444k
+...k4544444k
+..k4544444k
+.k4544444k
+k4544444k
+k444444k
+.kkkkkk
+`,
+  },
+  'wood-tennis-racket': {
+    x: 17,
+    y: 30,
+    rows: `
+....kkkkk
+..kk55555kk
+.k55wwwww55k
+.k5w5w5w5w5k
+.k5wwwwwww5k
+.k5w5w5w5w5k
+.k5wwwwwww5k
+.k55wwwww55k
+..kk55555kk
+....kk4kk
+.....k4k
+.....k4k
+.....k3k
+.....k3k
+.....k3k
+....k333k
+....k323k
+.....kkk
+`,
+  },
+  'draped-gym-towel': {
+    x: 6,
+    y: 29,
+    rows: `
+.....kkkkkkkkkkk
+...kkwwwwwwwwwwwkk
+..kwwwwwwwwwwwwwk
+..kwwkwwwwwwwwwkwwk
+..kwwkwwwwwwwwwkwwk
+..kLLkwwwwwwwwwkLLk
+..kwwkwwwwwwwwwkwwk
+..kwwk........kwwk
+..kLLk........kLLk
+..kwwk........kwwk
+..kwwk........kwwk
+..kLLk........kLLk
+..kwwk........kwwk
+..kkkk........kkkk
+`,
+  },
 };

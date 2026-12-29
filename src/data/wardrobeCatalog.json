@@ -616,6 +616,51 @@
         "male": "/assets/characters/wardrobe/male_bottom_striped-rugby-shorts_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_bottom_striped-rugby-shorts_nb3_4x3.png"
       }
+    },
+    {
+      "id": "spiral-yoga-mat-roll",
+      "slot": "accessory",
+      "label": "Spiral Yoga Mat Roll",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "sportive",
+      "paletteHint": "#CF796B",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_accessory_spiral-yoga-mat-roll_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_accessory_spiral-yoga-mat-roll_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "wood-tennis-racket",
+      "slot": "accessory",
+      "label": "Wood Tennis Racket",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "sportive",
+      "paletteHint": "#C7935B",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_accessory_wood-tennis-racket_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_accessory_wood-tennis-racket_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "draped-gym-towel",
+      "slot": "accessory",
+      "label": "Draped Gym Towel",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "sportive",
+      "paletteHint": "#EFE7D8",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_accessory_draped-gym-towel_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_accessory_draped-gym-towel_nb3_4x3.png"
+      }
     }
   ],
   "sets": [
