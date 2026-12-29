@@ -390,7 +390,9 @@ export function paintFurnitureShadow(ctx: PixelContext, item: FurnitureDrawable)
 }
 
 /** Paints only the furniture sprite (or plain-grid fallback block). Used directly by hit-test probes. */
-export function paintFurnitureSprite(ctx: PixelContext, item: FurnitureDrawable, plainGrid = false): void {
+export function paintFurnitureSprite(
+  ctx: PixelContext, item: FurnitureDrawable, plainGrid = false, ignoreFaded = false,
+): void {
   const { layout, sprite, cssFilter, entity, aabb, screenBounds } = item;
   if (!sprite) {
     // A plain grid has no art to go with. In a real room nothing shows until the sprite is there.
@@ -398,7 +400,7 @@ export function paintFurnitureSprite(ctx: PixelContext, item: FurnitureDrawable,
     return;
   }
   ctx.save();
-  ctx.globalAlpha = item.faded ? COVER_ALPHA : 1;
+  ctx.globalAlpha = item.faded && !ignoreFaded ? COVER_ALPHA : 1;
   ctx.globalCompositeOperation = 'source-over';
   if (!layout) {
     ctx.drawImage(sprite, screenBounds.left, screenBounds.top);
@@ -435,9 +437,11 @@ export function paintFurnitureSprite(ctx: PixelContext, item: FurnitureDrawable,
 }
 
 /** Paints a furniture item including its contact shadow (for world items with catalog layouts). */
-export function paintFurniture(ctx: PixelContext, item: FurnitureDrawable, plainGrid = false): void {
-  if (item.layout && item.sprite && item.layer === 'world' && !item.faded) {
+export function paintFurniture(
+  ctx: PixelContext, item: FurnitureDrawable, plainGrid = false, ignoreFaded = false,
+): void {
+  if (item.layout && item.sprite && item.layer === 'world' && (!item.faded || ignoreFaded)) {
     paintFurnitureShadow(ctx, item);
   }
-  paintFurnitureSprite(ctx, item, plainGrid);
+  paintFurnitureSprite(ctx, item, plainGrid, ignoreFaded);
 }

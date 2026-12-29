@@ -1,7 +1,7 @@
 import { coveringIds, type Coverer } from '@/engine/covering';
-import { SUNLIT_LAYOUT } from '@/engine/layout/definitions';
 import { furnitureKey } from '@/engine/layout/ops';
 import { furnitureSpriteId } from '@/engine/layout/resolve';
+import { deckLevelIdSet, isDeckMapObject } from '@/engine/mezzanineFade';
 import type { AABB3D, FurniturePlacement, MapObjectPlacement, ModularWorldLayout } from '@/engine/types';
 import { memoizeLast } from '../shared/memoizeLast';
 import { handOf, previewOf, type BuildStore } from './buildStore';
@@ -40,21 +40,15 @@ const standing = memoizeLast((placements: readonly LayoutPlacement[], { furnitur
   placements.filter(({ id }) => !furniture.has(furnitureKey(id))));
 const engineFurniture = memoizeLast(toEngineFurniture);
 
-const placementOf = new Map(SUNLIT_LAYOUT.assemblies.flatMap(({ members, placement }) =>
-  members.map((member) => [member, placement] as const)));
-
 /** The loft and everything on it, except for walls that hide nothing but the wall below them. */
-const deckIds = memoizeLast((layout: ModularWorldLayout, placements: readonly LayoutPlacement[]): string[] => [
-  ...layout.slabs.filter(({ levelId }) => isDeck(levelId)).map(({ id }) => id),
-  ...layout.objects.filter(({ id, levelId, aabb }) => {
-    if (!isDeck(levelId)) return false;
-    const placement = placementOf.get(id);
-    // One step up hides what is one tile further back in both directions.
-    const hidesFloor = aabb.xMax - aabb.zMin > 0 && aabb.yMax - aabb.zMin > 0;
-    return (placement !== 'shell' && placement !== 'mounted') || hidesFloor;
-  }).map(({ id }) => id),
-  ...placements.filter((row) => isDeck(levelOfRow(row))).map(({ id }) => furnitureSpriteId(id)),
-]);
+const deckIds = memoizeLast((layout: ModularWorldLayout, placements: readonly LayoutPlacement[]): string[] => {
+  const deckLevels = deckLevelIdSet(layout);
+  return [
+    ...layout.slabs.filter(({ levelId }) => deckLevels.has(levelId)).map(({ id }) => id),
+    ...layout.objects.filter((obj) => isDeckMapObject(obj, deckLevels)).map(({ id }) => id),
+    ...placements.filter((row) => deckLevels.has(levelOfRow(row))).map(({ id }) => furnitureSpriteId(id)),
+  ];
+});
 
 const coverers = memoizeLast((layout: ModularWorldLayout, furniture: readonly FurniturePlacement[]): Coverer[] => [
   ...layout.objects.filter(({ layer }) => layer !== 'floor_decal'),

@@ -1,7 +1,10 @@
 import { COVER_ALPHA } from './covering';
 import { sortRenderables } from './depthSort';
-import { paintFurniture, unionBounds, type FurnitureDrawable } from './furnitureArt';
+import { boundsEqual, paintFurniture, unionBounds, type FurnitureDrawable } from './furnitureArt';
 import { ELEVATION_STEP_PX, projectAABBToScreenBounds, TILE_HEIGHT, TILE_WIDTH, worldToScreen } from './isoMath';
+import {
+  deckLevelsKey, partitionStillRoomForDecks, type DeckLayerPartition,
+} from './mezzanineFade';
 import { createCanvas, getPixelContext, type PixelContext, type Sheet, type SpriteImage } from './paperDoll';
 import { logical } from './pixelBlock';
 import {
@@ -144,6 +147,61 @@ function sortLayout({ objects, slabs }: ModularWorldLayout): Record<'decals' | '
   return { decals: ranked(decals), items: ranked(items) };
 }
 
+/** One cached static layer (chunks at settled zoom + overview fallback). */
+interface CachedLayer {
+  readonly opaque: boolean;
+  shown?: ChunkSet;
+  /** The chunks of a new zoom level, until there are enough of them to fill the view. */
+  pending?: ChunkSet;
+  /** Undefined until it is painted, null where offscreen canvases are not available. */
+  overview?: { canvas: Sheet; scale: number; bounds: ScreenBounds } | null;
+  /** Supplemental overview tiles at `overview.scale` for furniture overhanging `overview.bounds`. */
+  readonly overviewExtras: Map<string, Sheet>;
+  overviewExtrasFailed: boolean;
+}
+
+function createCachedLayer(opaque: boolean): CachedLayer {
+  return { opaque, overviewExtras: new Map(), overviewExtrasFailed: false };
+}
+
+function resetCachedLayer(layer: CachedLayer) {
+  layer.shown = layer.pending = layer.overview = undefined;
+  layer.overviewExtras.clear();
+  layer.overviewExtrasFailed = false;
+}
+
+type LayerPainter = (
+  ctx: PixelContext, origin: DeviceOrigin, areas: readonly ScreenBounds[], hits: (bounds: ScreenBounds) => boolean,
+) => void;
+
+interface SplitDeckCache {
+  partition: DeckLayerPartition;
+  buildFadesWholeDeck: boolean;
+  readonly below: CachedLayer;
+  readonly deck: CachedLayer;
+  readonly above: CachedLayer;
+}
+
+function collectBandChanges(
+  beforeItems: readonly StillDrawable[],
+  beforeIds: ReadonlySet<string>,
+  afterItems: readonly StillDrawable[],
+  afterIds: ReadonlySet<string>,
+): ScreenBounds[] {
+  const areas: ScreenBounds[] = [];
+  for (const item of beforeItems) {
+    if (beforeIds.has(item.id) && !afterIds.has(item.id)) areas.push(paintBoundsOf(item));
+  }
+  for (const item of afterItems) {
+    if (afterIds.has(item.id) && !beforeIds.has(item.id)) areas.push(paintBoundsOf(item));
+  }
+  return areas;
+}
+
+function stillItemsOf(still: StillRoom): StillDrawable[] {
+  return [...still.decals, ...still.world, ...still.overlays];
+}
+
 /**
  * Paints the static room of a ModularWorldLayout together with its placed furniture.
  *
@@ -152,6 +210,10 @@ function sortLayout({ objects, slabs }: ModularWorldLayout): Record<'decals' | '
  * repaints just the small regions around live actors and effects, with actors sorted in
  * between. Layout or furniture edits repaint only the parts of the chunks and overview
  * that changed.
+ *
+ * When a mezzanine deck fades (local player underneath), a lazy 3-layer split cache
+ * (`below`, transparent `deck`, transparent `above`) caches each static band once so
+ * deck alpha tweens composite at full frame rate without rebuilding chunks.
  */
 export class ModularHubArt {
   private sprites = new WeakMap<MapObjectPlacement, CutSprite>();
@@ -165,14 +227,11 @@ export class ModularHubArt {
   items: readonly MapDrawable[];
   /** Combined immutable snapshot of map geometry and placed furniture. */
   stillRoom: StillRoom;
-  private shown?: ChunkSet;
-  /** The chunks of a new zoom level, until there are enough of them to fill the view. */
-  private pending?: ChunkSet;
-  /** Undefined until it is painted, null where offscreen canvases are not available. */
-  private overview?: { canvas: Sheet; scale: number } | null;
-  /** Supplemental overview tiles at `overview.scale` for furniture overhanging `layout.bounds`. */
-  private readonly overviewExtras = new Map<string, Sheet>();
-  private overviewExtrasFailed = false;
+  private readonly fullLayer = createCachedLayer(true);
+  /** Memoized partition for the latest `(stillRoom, layout, deckKey)` even when offscreen caching is off. */
+  private cachedPartition?: { stillRoom: StillRoom; layout: ModularWorldLayout; partition: DeckLayerPartition };
+  /** Lazy 3-layer static chunk cache used only while a mezzanine deck is fading. */
+  private splitCache?: SplitDeckCache;
   /** Images that an updated layout needs and that have not arrived. */
   private missing: string[] = [];
   /** Sprites and slabs that are see-through for now. */
@@ -198,10 +257,12 @@ export class ModularHubArt {
     const after = createStillRoom(this.decals, this.items, furniture);
     const damage = diffStillRoomFurniture(before, after);
     this.stillRoom = after;
+    this.cachedPartition = undefined;
     if (damage.length > 0) {
-      this.repaint(damage);
-      this.pruneChunksOutsideCoverage();
-      this.syncOverviewExtras(damage);
+      this.repaintFull(damage);
+      this.syncSplitAfterRoomChange(before, damage, false);
+    } else if (this.splitCache) {
+      this.splitCache.partition = this.partitionForDecks(this.splitCache.partition.deckLevelIds);
     }
     return damage;
   }
@@ -215,6 +276,7 @@ export class ModularHubArt {
     this.layout = layout;
     ({ decals: this.decals, items: this.items } = sortLayout(layout));
     this.stillRoom = createStillRoom(this.decals, this.items, before.stillRoom.furniture);
+    this.cachedPartition = undefined;
     // Halved and cut images depend on nothing but the image and are still good.
     this.sprites = new WeakMap();
     this.missing = layout.requiredUrls.filter(url => !this.image(url));
@@ -243,18 +305,17 @@ export class ModularHubArt {
       if (shifted || shadows.some(area => overlaps(area, tile.bounds))) this.floorTiles.delete(key);
     }
     if (moved) {
-      this.overview = undefined;
-      this.overviewExtras.clear();
-      this.overviewExtrasFailed = false;
+      this.fullLayer.overview = undefined;
+      this.fullLayer.overviewExtras.clear();
+      this.fullLayer.overviewExtrasFailed = false;
     }
     const damage = [
       ...changed.map(({ screenBounds }) => screenBounds), ...shadows,
       ...swappedAreas(before.stillRoom.decals, this.stillRoom.decals),
       ...swappedAreas(before.stillRoom.world, this.stillRoom.world),
     ];
-    this.repaint(damage);
-    this.pruneChunksOutsideCoverage();
-    this.syncOverviewExtras(damage);
+    this.repaintFull(damage);
+    this.syncSplitAfterRoomChange(before.stillRoom, damage, moved);
   }
 
   /** Makes some of the room see-through, and everything else solid again. */
@@ -262,14 +323,74 @@ export class ModularHubArt {
     if (faded === this.faded) return;
     const before = this.faded;
     this.faded = faded;
-    this.repaint(this.items.filter(({ id }) => before.has(id) !== faded.has(id)).map(({ screenBounds }) => screenBounds));
+    const mapChanged = (item: MapDrawable) => before.has(item.id) !== faded.has(item.id);
+    const fullDamage = [...this.decals, ...this.items].filter(mapChanged).map(({ screenBounds }) => screenBounds);
+    if (fullDamage.length > 0) {
+      this.repaintLayer(this.fullLayer, fullDamage, this.paintFullContent);
+      this.syncOverviewExtras(this.fullLayer, this.paintFullContent, fullDamage);
+    }
+    if (!this.splitCache) return;
+
+    const split = this.splitCache;
+    const { partition } = split;
+    const wasWhole = split.buildFadesWholeDeck;
+    const isWhole = this.buildFadesWholeDeck(partition.deckLevelIds);
+    split.buildFadesWholeDeck = isWhole;
+
+    const belowDamage: ScreenBounds[] = [];
+    for (const item of [...partition.belowDecals, ...partition.belowWorld]) {
+      if (item.kind === 'map_object' && mapChanged(item)) belowDamage.push(item.screenBounds);
+    }
+    if (belowDamage.length > 0) {
+      this.repaintLayer(split.below, belowDamage, this.splitBelowPainter(split));
+      this.syncOverviewExtras(split.below, this.splitBelowPainter(split), belowDamage);
+    }
+
+    const deckDamage: ScreenBounds[] = [];
+    for (const item of [...partition.deckDecals, ...partition.deckWorld, ...partition.deckOverlays]) {
+      const wasFaded = item.kind === 'map_object' ? (!wasWhole && before.has(item.id)) : (!wasWhole && Boolean(item.faded));
+      const isFaded = item.kind === 'map_object' ? (!isWhole && faded.has(item.id)) : (!isWhole && Boolean(item.faded));
+      if (wasFaded !== isFaded) deckDamage.push(paintBoundsOf(item));
+    }
+    if (deckDamage.length > 0 && partition.deckBounds) {
+      this.repaintLayer(split.deck, deckDamage, this.splitDeckPainter(split));
+    }
+
+    const aboveDamage: ScreenBounds[] = [];
+    for (const item of partition.aboveWorld) {
+      if (item.kind === 'map_object' && mapChanged(item)) aboveDamage.push(item.screenBounds);
+    }
+    if (aboveDamage.length > 0 && partition.aboveBounds) {
+      this.repaintLayer(split.above, aboveDamage, this.splitAbovePainter(split));
+    }
+  }
+
+  /** Whether build mode currently fades a slab belonging to `deckLevelIds`. */
+  buildFadesWholeDeck(deckLevelIds: ReadonlySet<string>): boolean {
+    if (this.faded.size === 0 || deckLevelIds.size === 0) return false;
+    for (const slab of this.layout.slabs) {
+      if (deckLevelIds.has(slab.levelId) && this.faded.has(slab.id)) return true;
+    }
+    return false;
+  }
+
+  /** Memoized 4-band static room partition for `deckLevelIds`. */
+  partitionForDecks(deckLevelIds: ReadonlySet<string>): DeckLayerPartition {
+    const key = deckLevelsKey(deckLevelIds);
+    const cached = this.cachedPartition;
+    if (cached && cached.stillRoom === this.stillRoom && cached.layout === this.layout && cached.partition.deckKey === key) {
+      return cached.partition;
+    }
+    const partition = partitionStillRoomForDecks(this.stillRoom, this.layout, deckLevelIds);
+    this.cachedPartition = { stillRoom: this.stillRoom, layout: this.layout, partition };
+    return partition;
   }
 
   /** Paints the picture of the whole room. Call it once every image is there. */
   prepare() {
-    if (this.overview === undefined) {
-      this.overview = this.paintOverview();
-      this.syncOverviewExtras();
+    if (this.fullLayer.overview === undefined) {
+      this.fullLayer.overview = this.paintOverview(this.fullLayer, this.layout.bounds, this.paintFullContent);
+      this.syncOverviewExtras(this.fullLayer, this.paintFullContent);
     }
   }
 
@@ -283,48 +404,197 @@ export class ModularHubArt {
     this.frame++;
     this.showArrivals();
     this.prepare();
-    if (!this.overview || this.overviewExtrasFailed) return false;
-    this.updateChunks(view, settled);
-    const { bounds } = this.layout;
-    const shown = this.shown;
-    const cells = shown ? this.cells(view, shown.scale) : [];
-    if (!shown || cells.some(({ key }) => !shown.chunks.has(key))) {
-      const { canvas, scale } = this.overview;
-      const ratio = view.scale / scale;
-      ctx.imageSmoothingEnabled = true;
-      if (this.overviewExtras.size > 0) {
-        const extraSize = CHUNK_SIZE * ratio;
-        for (const [key, extra] of this.overviewExtras) {
-          const [column, row] = key.split(',').map(Number);
-          ctx.drawImage(
-            extra, view.originX + column! * extraSize, view.originY + row! * extraSize, extraSize, extraSize,
-          );
-        }
-      }
-      ctx.drawImage(
-        canvas, view.originX + bounds.left * view.scale, view.originY + bounds.top * view.scale,
-        canvas.width * ratio, canvas.height * ratio);
-      ctx.imageSmoothingEnabled = false;
+    return this.drawLayer(
+      this.fullLayer, ctx, view, settled, this.coverageBounds(), this.layout.bounds, this.paintFullContent, true,
+    );
+  }
+
+  /** Blits the cached `below` static layer (base floor + non-deck items behind the deck). */
+  drawSplitBelow(
+    ctx: PixelContext, view: DeviceView, settled: boolean, deckLevelIds: ReadonlySet<string>,
+  ): boolean {
+    this.screen = ctx;
+    this.frame++;
+    this.showArrivals();
+    const split = this.ensureSplitCache(deckLevelIds);
+    const painter = this.splitBelowPainter(split);
+    if (split.below.overview === undefined) {
+      split.below.overview = this.paintOverview(split.below, this.layout.bounds, painter);
+      this.syncOverviewExtras(split.below, painter);
     }
-    if (!shown) return true;
-    const size = CHUNK_SIZE * view.scale / shown.scale;
-    for (const { key, column, row } of cells) {
-      const chunk = shown.chunks.get(key);
-      if (chunk) ctx.drawImage(chunk, view.originX + column * size, view.originY + row * size, size, size);
+    return this.drawLayer(
+      split.below, ctx, view, settled, this.coverageBounds(), this.layout.bounds, painter, true,
+    );
+  }
+
+  /** Blits the cached transparent `deck` static layer (deck slab, edges, railings, deck props/furniture). */
+  drawSplitDeck(
+    ctx: PixelContext, view: DeviceView, settled: boolean, deckLevelIds: ReadonlySet<string>,
+  ): boolean {
+    const split = this.ensureSplitCache(deckLevelIds);
+    const bounds = split.partition.deckBounds;
+    if (!bounds || bounds.right <= bounds.left || bounds.bottom <= bounds.top) return true;
+    const painter = this.splitDeckPainter(split);
+    if (split.deck.overview === undefined) {
+      split.deck.overview = this.paintOverview(split.deck, bounds, painter);
     }
-    return true;
+    return this.drawLayer(split.deck, ctx, view, settled, bounds, bounds, painter, false);
+  }
+
+  /** Blits the cached transparent `above` static layer (foreground non-deck geometry in front of the deck). */
+  drawSplitAbove(
+    ctx: PixelContext, view: DeviceView, settled: boolean, deckLevelIds: ReadonlySet<string>,
+  ): boolean {
+    const split = this.ensureSplitCache(deckLevelIds);
+    const bounds = split.partition.aboveBounds;
+    if (!bounds || bounds.right <= bounds.left || bounds.bottom <= bounds.top) return true;
+    const painter = this.splitAbovePainter(split);
+    if (split.above.overview === undefined) {
+      split.above.overview = this.paintOverview(split.above, bounds, painter);
+    }
+    return this.drawLayer(split.above, ctx, view, settled, bounds, bounds, painter, false);
   }
 
   /** Paints either a map object/slab or a placed furniture record onto a transformed context. */
-  drawStillItem(ctx: PixelContext, item: StillDrawable, origin: DeviceOrigin, areas?: readonly ScreenBounds[]) {
-    if (item.kind === 'map_object') this.draw(ctx, item, origin, areas);
-    else paintFurniture(ctx, item, false);
+  drawStillItem(
+    ctx: PixelContext, item: StillDrawable, origin: DeviceOrigin, areas?: readonly ScreenBounds[], ignoreFaded = false,
+  ) {
+    if (item.kind === 'map_object') this.draw(ctx, item, origin, areas, ignoreFaded);
+    else paintFurniture(ctx, item, false, ignoreFaded);
   }
 
   /** World-pixel envelope covered by chunks (layout bounds plus any overhanging furniture). */
   private coverageBounds(): ScreenBounds {
     const { furnitureBounds } = this.stillRoom;
     return furnitureBounds ? unionBounds(this.layout.bounds, furnitureBounds) : this.layout.bounds;
+  }
+
+  private ensureSplitCache(deckLevelIds: ReadonlySet<string>): SplitDeckCache {
+    const partition = this.partitionForDecks(deckLevelIds);
+    const buildWhole = this.buildFadesWholeDeck(deckLevelIds);
+    if (this.splitCache && this.splitCache.partition.deckKey === partition.deckKey) {
+      if (this.splitCache.partition !== partition) {
+        this.splitCache.partition = partition;
+      }
+      this.splitCache.buildFadesWholeDeck = buildWhole;
+      return this.splitCache;
+    }
+    this.splitCache = {
+      partition,
+      buildFadesWholeDeck: buildWhole,
+      below: createCachedLayer(true),
+      deck: createCachedLayer(false),
+      above: createCachedLayer(false),
+    };
+    return this.splitCache;
+  }
+
+  private readonly paintFullContent: LayerPainter = (ctx, origin, areas, hits) => {
+    this.drawBase(ctx, origin, areas);
+    for (const item of this.stillRoom.decals) {
+      if (hits(paintBoundsOf(item))) this.drawStillItem(ctx, item, origin, areas);
+    }
+    for (const item of this.stillRoom.world) {
+      if (hits(paintBoundsOf(item))) this.drawStillItem(ctx, item, origin, areas);
+    }
+    for (const item of this.stillRoom.overlays) {
+      if (hits(item.paintBounds)) paintFurniture(ctx, item, false);
+    }
+  };
+
+  private splitBelowPainter(split: SplitDeckCache): LayerPainter {
+    return (ctx, origin, areas, hits) => {
+      const { belowDecals, belowWorld } = split.partition;
+      this.drawBase(ctx, origin, areas);
+      for (const item of belowDecals) {
+        if (hits(paintBoundsOf(item))) this.drawStillItem(ctx, item, origin, areas);
+      }
+      for (const item of belowWorld) {
+        if (hits(paintBoundsOf(item))) this.drawStillItem(ctx, item, origin, areas);
+      }
+    };
+  }
+
+  private splitDeckPainter(split: SplitDeckCache): LayerPainter {
+    return (ctx, origin, areas, hits) => {
+      const { deckDecals, deckWorld, deckOverlays } = split.partition;
+      const ignoreFaded = split.buildFadesWholeDeck;
+      for (const item of deckDecals) {
+        if (hits(paintBoundsOf(item))) this.drawStillItem(ctx, item, origin, areas, ignoreFaded);
+      }
+      for (const item of deckWorld) {
+        if (hits(paintBoundsOf(item))) this.drawStillItem(ctx, item, origin, areas, ignoreFaded);
+      }
+      for (const item of deckOverlays) {
+        if (hits(item.paintBounds)) paintFurniture(ctx, item, false, ignoreFaded);
+      }
+    };
+  }
+
+  private splitAbovePainter(split: SplitDeckCache): LayerPainter {
+    return (ctx, origin, areas, hits) => {
+      const { aboveWorld, aboveOverlays } = split.partition;
+      for (const item of aboveWorld) {
+        if (hits(paintBoundsOf(item))) this.drawStillItem(ctx, item, origin, areas);
+      }
+      for (const item of aboveOverlays) {
+        if (hits(item.paintBounds)) paintFurniture(ctx, item, false);
+      }
+    };
+  }
+
+  private repaintFull(damage: readonly ScreenBounds[]) {
+    this.repaintLayer(this.fullLayer, damage, this.paintFullContent);
+    this.pruneChunksOutsideCoverage(this.fullLayer, this.coverageBounds());
+    this.syncOverviewExtras(this.fullLayer, this.paintFullContent, damage);
+  }
+
+  private syncSplitAfterRoomChange(
+    beforeStill: StillRoom, damage: readonly ScreenBounds[], layoutBoundsMoved: boolean,
+  ) {
+    const split = this.splitCache;
+    if (!split) return;
+    const oldPartition = split.partition;
+    const newPartition = this.partitionForDecks(oldPartition.deckLevelIds);
+    split.partition = newPartition;
+    split.buildFadesWholeDeck = this.buildFadesWholeDeck(newPartition.deckLevelIds);
+
+    const beforeItems = stillItemsOf(beforeStill);
+    const afterItems = stillItemsOf(this.stillRoom);
+
+    const belowDamage = [...damage, ...collectBandChanges(beforeItems, oldPartition.belowIds, afterItems, newPartition.belowIds)];
+    if (layoutBoundsMoved) {
+      split.below.overview = undefined;
+      split.below.overviewExtras.clear();
+      split.below.overviewExtrasFailed = false;
+    }
+    this.repaintLayer(split.below, belowDamage, this.splitBelowPainter(split));
+    this.pruneChunksOutsideCoverage(split.below, this.coverageBounds());
+    this.syncOverviewExtras(split.below, this.splitBelowPainter(split), belowDamage);
+
+    const deckDamage = [...damage, ...collectBandChanges(beforeItems, oldPartition.deckIds, afterItems, newPartition.deckIds)];
+    this.syncTransparentLayer(split.deck, oldPartition.deckBounds, newPartition.deckBounds, deckDamage, this.splitDeckPainter(split));
+
+    const aboveDamage = [...damage, ...collectBandChanges(beforeItems, oldPartition.aboveIds, afterItems, newPartition.aboveIds)];
+    this.syncTransparentLayer(split.above, oldPartition.aboveBounds, newPartition.aboveBounds, aboveDamage, this.splitAbovePainter(split));
+  }
+
+  private syncTransparentLayer(
+    layer: CachedLayer,
+    oldBounds: ScreenBounds | null,
+    newBounds: ScreenBounds | null,
+    damage: readonly ScreenBounds[],
+    painter: LayerPainter,
+  ) {
+    if (!newBounds || newBounds.right <= newBounds.left || newBounds.bottom <= newBounds.top) {
+      resetCachedLayer(layer);
+      return;
+    }
+    if (!oldBounds || !boundsEqual(oldBounds, newBounds)) {
+      layer.overview = undefined;
+    }
+    this.repaintLayer(layer, damage, painter);
+    this.pruneChunksOutsideCoverage(layer, newBounds);
   }
 
   /** Adds the sprites that an updated layout had to leave out. */
@@ -336,36 +606,115 @@ export class ModularHubArt {
     if (levels.some(level => level.tileRegions.some(region => arrived.has(region.spriteUrl)))) this.forgetRoom();
     else {
       const damage = objects.filter(({ spriteUrl }) => arrived.has(spriteUrl)).map(({ screenBounds }) => screenBounds);
-      this.repaint(damage);
-      this.syncOverviewExtras(damage);
+      this.repaintLayer(this.fullLayer, damage, this.paintFullContent);
+      this.syncOverviewExtras(this.fullLayer, this.paintFullContent, damage);
+      if (this.splitCache) {
+        const split = this.splitCache;
+        this.repaintLayer(split.below, damage, this.splitBelowPainter(split));
+        this.syncOverviewExtras(split.below, this.splitBelowPainter(split), damage);
+        if (split.partition.deckBounds) this.repaintLayer(split.deck, damage, this.splitDeckPainter(split));
+        if (split.partition.aboveBounds) this.repaintLayer(split.above, damage, this.splitAbovePainter(split));
+      }
     }
   }
 
-  /** Paints some parts of the room again, in every finished piece that shows them. */
-  private repaint(areas: readonly ScreenBounds[]) {
+  private drawLayer(
+    layer: CachedLayer,
+    ctx: PixelContext,
+    view: DeviceView,
+    settled: boolean,
+    coverage: ScreenBounds,
+    overviewBounds: ScreenBounds,
+    painter: LayerPainter,
+    useOverviewExtras: boolean,
+  ): boolean {
+    if (!layer.overview || (useOverviewExtras && layer.overviewExtrasFailed)) return false;
+    this.updateChunks(layer, view, settled, coverage, painter);
+    const shown = layer.shown;
+    const cells = shown ? this.cells(view, shown.scale, coverage) : [];
+    const missingCells = shown ? cells.filter(({ key }) => !shown.chunks.has(key)) : [];
+
+    if (!shown) {
+      this.drawOverview(layer, ctx, view, overviewBounds, useOverviewExtras);
+      return true;
+    }
+
+    const size = CHUNK_SIZE * view.scale / shown.scale;
+    if (missingCells.length > 0) {
+      if (layer.opaque) {
+        this.drawOverview(layer, ctx, view, overviewBounds, useOverviewExtras);
+      } else if (typeof ctx.clip === 'function') {
+        ctx.save();
+        ctx.beginPath();
+        for (const { column, row } of missingCells) {
+          ctx.rect(view.originX + column * size, view.originY + row * size, size, size);
+        }
+        ctx.clip();
+        this.drawOverview(layer, ctx, view, overviewBounds, false);
+        ctx.restore();
+      } else {
+        this.drawOverview(layer, ctx, view, overviewBounds, false);
+        return true;
+      }
+    }
+    for (const { key, column, row } of cells) {
+      const chunk = shown.chunks.get(key);
+      if (chunk) ctx.drawImage(chunk, view.originX + column * size, view.originY + row * size, size, size);
+    }
+    return true;
+  }
+
+  private drawOverview(
+    layer: CachedLayer,
+    ctx: PixelContext,
+    view: DeviceView,
+    bounds: ScreenBounds,
+    useOverviewExtras: boolean,
+  ) {
+    const overview = layer.overview;
+    if (!overview) return;
+    const { canvas, scale } = overview;
+    const ratio = view.scale / scale;
+    ctx.imageSmoothingEnabled = true;
+    if (useOverviewExtras && layer.overviewExtras.size > 0) {
+      const extraSize = CHUNK_SIZE * ratio;
+      for (const [key, extra] of layer.overviewExtras) {
+        const [column, row] = key.split(',').map(Number);
+        ctx.drawImage(
+          extra, view.originX + column! * extraSize, view.originY + row! * extraSize, extraSize, extraSize,
+        );
+      }
+    }
+    ctx.drawImage(
+      canvas, view.originX + bounds.left * view.scale, view.originY + bounds.top * view.scale,
+      canvas.width * ratio, canvas.height * ratio);
+    ctx.imageSmoothingEnabled = false;
+  }
+
+  /** Paints some parts of a layer again, in every finished piece that shows them. */
+  private repaintLayer(layer: CachedLayer, areas: readonly ScreenBounds[], painter: LayerPainter) {
     if (areas.length === 0) return;
-    for (const set of [this.shown, this.pending]) {
+    for (const set of [layer.shown, layer.pending]) {
       if (!set) continue;
       for (const [key, chunk] of set.chunks) {
         const [column, row] = key.split(',').map(Number);
-        if (!this.paintAreas(chunk, column! * CHUNK_SIZE, row! * CHUNK_SIZE, set.scale, areas)) {
+        if (!this.paintAreas(chunk, column! * CHUNK_SIZE, row! * CHUNK_SIZE, set.scale, areas, layer.opaque, painter)) {
           set.chunks.delete(key);
         }
       }
     }
-    if (!this.overview) return;
-    const { canvas, scale } = this.overview;
-    if (!this.paintAreas(canvas, this.layout.bounds.left * scale, this.layout.bounds.top * scale, scale, areas)) {
-      this.overview = undefined;
-      this.overviewExtras.clear();
-      this.overviewExtrasFailed = false;
+    if (!layer.overview) return;
+    const { canvas, scale, bounds } = layer.overview;
+    if (!this.paintAreas(canvas, bounds.left * scale, bounds.top * scale, scale, areas, layer.opaque, painter)) {
+      layer.overview = undefined;
+      layer.overviewExtras.clear();
+      layer.overviewExtrasFailed = false;
     }
   }
 
-  /** Removes resident chunks outside the current room + furniture coverage envelope. */
-  private pruneChunksOutsideCoverage() {
-    const bounds = this.coverageBounds();
-    for (const set of [this.shown, this.pending]) {
+  /** Removes resident chunks outside the current coverage envelope. */
+  private pruneChunksOutsideCoverage(layer: CachedLayer, bounds: ScreenBounds) {
+    for (const set of [layer.shown, layer.pending]) {
       if (!set) continue;
       const size = CHUNK_SIZE / set.scale;
       const minCol = Math.floor(bounds.left / size);
@@ -382,18 +731,18 @@ export class ModularHubArt {
   }
 
   /** Maintains supplemental overview tiles only where furniture overhangs `layout.bounds`. */
-  private syncOverviewExtras(damage?: readonly ScreenBounds[]) {
-    if (!this.overview) {
-      this.overviewExtras.clear();
-      this.overviewExtrasFailed = false;
+  private syncOverviewExtras(layer: CachedLayer, painter: LayerPainter, damage?: readonly ScreenBounds[]) {
+    if (!layer.overview) {
+      layer.overviewExtras.clear();
+      layer.overviewExtrasFailed = false;
       return;
     }
-    const { scale } = this.overview;
+    const { scale } = layer.overview;
     const { bounds } = this.layout;
     const { furnitureBounds, furniture } = this.stillRoom;
     if (!furnitureBounds || containsBounds(bounds, furnitureBounds)) {
-      this.overviewExtras.clear();
-      this.overviewExtrasFailed = false;
+      layer.overviewExtras.clear();
+      layer.overviewExtrasFailed = false;
       return;
     }
 
@@ -405,8 +754,8 @@ export class ModularHubArt {
     const needed = new Set<string>();
     const ovLeft = Math.round(bounds.left * scale);
     const ovTop = Math.round(bounds.top * scale);
-    const ovRight = ovLeft + this.overview.canvas.width;
-    const ovBottom = ovTop + this.overview.canvas.height;
+    const ovRight = ovLeft + layer.overview.canvas.width;
+    const ovBottom = ovTop + layer.overview.canvas.height;
     for (const key of candidateKeys) {
       const [col, row] = key.split(',').map(Number);
       const x0 = col! * CHUNK_SIZE;
@@ -415,58 +764,63 @@ export class ModularHubArt {
       if (!insideOverview) needed.add(key);
     }
 
-    for (const key of this.overviewExtras.keys()) {
-      if (!needed.has(key)) this.overviewExtras.delete(key);
+    for (const key of layer.overviewExtras.keys()) {
+      if (!needed.has(key)) layer.overviewExtras.delete(key);
     }
     if (damage && damage.length > 0) {
-      for (const [key, sheet] of this.overviewExtras) {
+      for (const [key, sheet] of layer.overviewExtras) {
         const [col, row] = key.split(',').map(Number);
-        if (!this.paintAreas(sheet, col! * CHUNK_SIZE, row! * CHUNK_SIZE, scale, damage)) {
-          this.overviewExtras.delete(key);
+        if (!this.paintAreas(sheet, col! * CHUNK_SIZE, row! * CHUNK_SIZE, scale, damage, layer.opaque, painter)) {
+          layer.overviewExtras.delete(key);
         }
       }
     }
 
-    this.overviewExtrasFailed = false;
+    layer.overviewExtrasFailed = false;
     for (const key of needed) {
-      if (this.overviewExtras.has(key)) continue;
+      if (layer.overviewExtras.has(key)) continue;
       const [col, row] = key.split(',').map(Number);
-      const canvas = this.paintStill(col! * CHUNK_SIZE, row! * CHUNK_SIZE, CHUNK_SIZE, CHUNK_SIZE, scale);
+      const canvas = this.paintStill(
+        col! * CHUNK_SIZE, row! * CHUNK_SIZE, CHUNK_SIZE, CHUNK_SIZE, scale, layer.opaque, painter,
+      );
       if (!canvas) {
-        this.overviewExtrasFailed = true;
+        layer.overviewExtrasFailed = true;
         return;
       }
-      this.overviewExtras.set(key, canvas);
+      layer.overviewExtras.set(key, canvas);
     }
   }
 
-  private updateChunks(view: DeviceView, settled: boolean) {
+  private updateChunks(
+    layer: CachedLayer, view: DeviceView, settled: boolean, coverage: ScreenBounds, painter: LayerPainter,
+  ) {
     if (!settled) {
-      this.pending = undefined;
+      layer.pending = undefined;
       return;
     }
-    if (this.shown?.scale !== view.scale && this.pending?.scale !== view.scale) {
-      this.pending = { scale: view.scale, chunks: new Map() };
+    if (layer.shown?.scale !== view.scale && layer.pending?.scale !== view.scale) {
+      layer.pending = { scale: view.scale, chunks: new Map() };
     }
-    const target = this.shown?.scale === view.scale ? this.shown : this.pending!;
-    const visible = this.cells(view, view.scale);
+    const target = layer.shown?.scale === view.scale ? layer.shown : layer.pending!;
+    const visible = this.cells(view, view.scale, coverage);
     const missing = visible.filter(({ key }) => !target.chunks.has(key));
-    for (const cell of missing.slice(0, CHUNKS_PER_FRAME)) this.paintChunk(target, cell);
+    for (const cell of missing.slice(0, CHUNKS_PER_FRAME)) this.paintChunk(target, cell, layer.opaque, painter);
     if (visible.some(({ key }) => !target.chunks.has(key))) return;
-    this.shown = target;
-    this.pending = undefined;
+    layer.shown = target;
+    layer.pending = undefined;
     if (missing.length > 0) return;
     // With nothing else to do, get ahead of the camera, and forget what it left behind.
-    const next = this.cells(view, view.scale, 1).find(({ key }) => !target.chunks.has(key));
+    const next = this.cells(view, view.scale, coverage, 1).find(({ key }) => !target.chunks.has(key));
     if (!next) return;
-    this.paintChunk(target, next);
-    const near = new Set(this.cells(view, view.scale, 2).map(({ key }) => key));
+    this.paintChunk(target, next, layer.opaque, painter);
+    const near = new Set(this.cells(view, view.scale, coverage, 2).map(({ key }) => key));
     for (const key of target.chunks.keys()) if (!near.has(key)) target.chunks.delete(key);
   }
 
-  /** The chunks of a zoom level that the view and the room have in common, plus `margin` chunks around it. */
-  private cells({ scale, originX, originY, width, height }: DeviceView, chunkScale: number, margin = 0): Cell[] {
-    const bounds = this.coverageBounds();
+  /** The chunks of a zoom level that the view and the bounds have in common, plus `margin` chunks around it. */
+  private cells(
+    { scale, originX, originY, width, height }: DeviceView, chunkScale: number, bounds: ScreenBounds, margin = 0,
+  ): Cell[] {
     const size = CHUNK_SIZE / chunkScale;
     const first = (view: number, room: number) => Math.max(Math.floor(view / size) - margin, Math.floor(room / size));
     const last = (view: number, room: number) => Math.min(Math.ceil(view / size) + margin, Math.ceil(room / size));
@@ -481,25 +835,30 @@ export class ModularHubArt {
     return cells;
   }
 
-  private paintChunk(target: ChunkSet, { key, column, row }: Cell) {
-    const canvas = this.paintStill(column * CHUNK_SIZE, row * CHUNK_SIZE, CHUNK_SIZE, CHUNK_SIZE, target.scale);
+  private paintChunk(target: ChunkSet, { key, column, row }: Cell, opaque: boolean, painter: LayerPainter) {
+    const canvas = this.paintStill(
+      column * CHUNK_SIZE, row * CHUNK_SIZE, CHUNK_SIZE, CHUNK_SIZE, target.scale, opaque, painter,
+    );
     if (canvas) target.chunks.set(key, canvas);
   }
 
-  private paintOverview() {
-    const { left, right, top, bottom } = this.layout.bounds;
-    const scale = Math.min(FLOOR_CACHE_SCALE, OVERVIEW_SIZE / Math.max(right - left, bottom - top));
-    const canvas = this.paintStill(
-      left * scale, top * scale, Math.ceil((right - left) * scale), Math.ceil((bottom - top) * scale), scale);
-    return canvas && { canvas, scale };
+  private paintOverview(layer: CachedLayer, bounds: ScreenBounds, painter: LayerPainter) {
+    const { left, right, top, bottom } = bounds;
+    const scale = Math.min(FLOOR_CACHE_SCALE, OVERVIEW_SIZE / Math.max(1, right - left, bottom - top));
+    const width = Math.max(1, Math.ceil((right - left) * scale));
+    const height = Math.max(1, Math.ceil((bottom - top) * scale));
+    const canvas = this.paintStill(left * scale, top * scale, width, height, scale, layer.opaque, painter);
+    return canvas && { canvas, scale, bounds };
   }
 
-  /** Everything that never moves inside a rectangle of device pixels. */
-  private paintStill(left: number, top: number, width: number, height: number, scale: number): Sheet | null {
+  /** Everything static in a layer inside a rectangle of device pixels. */
+  private paintStill(
+    left: number, top: number, width: number, height: number, scale: number, opaque: boolean, painter: LayerPainter,
+  ): Sheet | null {
     const canvas = this.canvasFactory(width, height);
     const ctx = getPixelContext(canvas);
     if (!canvas || !ctx || typeof ctx.clip !== 'function') return null;
-    this.paintPart(ctx, left, top, scale, [{ left: 0, right: width, top: 0, bottom: height }]);
+    this.paintPart(ctx, left, top, scale, [{ left: 0, right: width, top: 0, bottom: height }], opaque, painter);
     return canvas;
   }
 
@@ -509,6 +868,7 @@ export class ModularHubArt {
    */
   private paintAreas(
     canvas: Sheet, left: number, top: number, scale: number, areas: readonly ScreenBounds[],
+    opaque: boolean, painter: LayerPainter,
   ): boolean {
     const [originX, originY] = [-Math.round(left), -Math.round(top)];
     const parts = areas.map(area => ({
@@ -525,17 +885,26 @@ export class ModularHubArt {
     ctx.beginPath();
     for (const part of parts) ctx.rect(part.left, part.top, part.right - part.left, part.bottom - part.top);
     ctx.clip();
-    this.paintPart(ctx, left, top, scale, parts);
+    this.paintPart(ctx, left, top, scale, parts, opaque, painter);
     ctx.restore();
     return true;
   }
 
   /** Paints at least `parts` of a canvas whose corner is `left` and `top`, all of it in device pixels. */
-  private paintPart(ctx: PixelContext, left: number, top: number, scale: number, parts: readonly ScreenBounds[]) {
+  private paintPart(
+    ctx: PixelContext, left: number, top: number, scale: number, parts: readonly ScreenBounds[],
+    opaque: boolean, painter: LayerPainter,
+  ) {
     const origin = { scale, originX: -Math.round(left), originY: -Math.round(top) };
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = this.layout.backdropColor;
-    for (const part of parts) ctx.fillRect(part.left, part.top, part.right - part.left, part.bottom - part.top);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+    if (opaque) {
+      ctx.fillStyle = this.layout.backdropColor;
+      for (const part of parts) ctx.fillRect(part.left, part.top, part.right - part.left, part.bottom - part.top);
+    } else {
+      for (const part of parts) ctx.clearRect(part.left, part.top, part.right - part.left, part.bottom - part.top);
+    }
     ctx.imageSmoothingEnabled = false;
     ctx.setTransform(scale, 0, 0, scale, origin.originX, origin.originY);
     // Filtered and rounded sprites can spill up to CHANGE_MARGIN device pixels beyond logical bounds.
@@ -548,17 +917,7 @@ export class ModularHubArt {
     const envelope = boundsUnion(areas);
     const hits = (bounds: ScreenBounds) =>
       overlaps(bounds, envelope) && (areas.length === 1 || areas.some(area => overlaps(bounds, area)));
-
-    this.drawBase(ctx, origin, areas);
-    for (const item of this.stillRoom.decals) {
-      if (hits(paintBoundsOf(item))) this.drawStillItem(ctx, item, origin, areas);
-    }
-    for (const item of this.stillRoom.world) {
-      if (hits(paintBoundsOf(item))) this.drawStillItem(ctx, item, origin, areas);
-    }
-    for (const item of this.stillRoom.overlays) {
-      if (hits(item.paintBounds)) paintFurniture(ctx, item, false);
-    }
+    painter(ctx, origin, areas, hits);
   }
 
   /** The terrace, the ground floor and the lounge, with every shadow on them, at least inside `areas`. */
@@ -572,8 +931,8 @@ export class ModularHubArt {
    * rounding error would decide which one gets it, and a sprite has to look the same
    * in a finished chunk and next to an actor. Floors are drawn only inside `areas`.
    */
-  draw(ctx: PixelContext, item: MapDrawable, origin: DeviceOrigin, areas?: readonly ScreenBounds[]) {
-    if (!this.faded.has(item.id)) {
+  draw(ctx: PixelContext, item: MapDrawable, origin: DeviceOrigin, areas?: readonly ScreenBounds[], ignoreFaded = false) {
+    if (ignoreFaded || !this.faded.has(item.id)) {
       this.drawSolid(ctx, item, origin, areas);
       return;
     }
@@ -626,9 +985,9 @@ export class ModularHubArt {
   /** Drops everything that was painted. The next frame paints the picture of the whole room before it shows anything. */
   private forgetRoom() {
     this.floorTiles.clear();
-    this.shown = this.pending = this.overview = undefined;
-    this.overviewExtras.clear();
-    this.overviewExtrasFailed = false;
+    resetCachedLayer(this.fullLayer);
+    this.splitCache = undefined;
+    this.cachedPartition = undefined;
   }
 
   private sprite(placement: MapObjectPlacement): CutSprite | undefined {
