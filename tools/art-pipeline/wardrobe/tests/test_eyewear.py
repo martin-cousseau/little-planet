@@ -18,9 +18,14 @@ from wardrobe.process_garment import build_parser
 from wardrobe.regions import (
     EYEWEAR_MATCH_DISTANCE,
     HELD_MATCH_DISTANCE,
+    accessory_roi_mask,
     clean_held_accessory_cell,
+    extract_eyewear_cell,
     extract_region_sheet,
+    get_cell_region,
+    load_regions,
 )
+from wardrobe.separate import BodyCell, BodyReference, separate_accessory
 from wardrobe.validate import (
     EYEWEAR_BAND_BOTTOM_OFFSET,
     EYEWEAR_BAND_TOP_OFFSET,
@@ -157,6 +162,94 @@ class EyewearExtractionTest(unittest.TestCase):
             "--extraction", "eyewear",
         ])
         self.assertEqual(args.extraction, "eyewear")
+
+    def test_attached_hair_fringe_and_ear_outline_do_not_fuse_to_eyewear(self) -> None:
+        # Place redrawn hair & dark ear outline directly touching front frames and
+        # back temple arms. extract_eyewear_cell must keep the glasses & 2px temples
+        # without fusing the attached donor fringes.
+        base, generated = sheets()
+        regions = load_regions()
+        dark_outline = (42, 28, 28, 255)
+        hair_redraw = (122, 74, 48, 255)  # within 18.0 of HAIR
+
+        # Front: add dark hair/cheek outline directly below right rim & hair touching left rim
+        front_base = get_cell(base, 0, 0).copy()
+        front_base[40:46, 56:58] = dark_outline
+        front_gen = get_cell(generated, 0, 0).copy()
+        front_gen[41:46, 56] = dark_outline  # pre-existing dark outline touching frame
+        front_gen[36:40, 38:40] = hair_redraw  # redrawn hair touching left rim
+
+        roi_front = accessory_roi_mask(get_cell_region(regions, "male", 0, 0), "eyes")
+        ext_front = extract_eyewear_cell(front_gen, front_base, roi_mask=roi_front)
+        self.assertGreater(int(np.count_nonzero(ext_front[35:41, 40:57, 3])), 40)
+        self.assertEqual(int(np.count_nonzero(ext_front[42:46, 56, 3])), 0)
+        self.assertEqual(int(np.count_nonzero(ext_front[36:40, 38:40, 3])), 0)
+
+        # Back: 2px horizontal temple arm with dark ear outline hanging below it
+        back_base = get_cell(base, 2, 0).copy()
+        back_base[34:44, 34:36] = SKIN
+        back_base[36:43, 36] = dark_outline
+        back_gen = back_base.copy()
+        back_gen[34:36, 30:38] = TEMPLE  # 2px tall horizontal temple arm (16 px)
+        back_gen[37:43, 35] = dark_outline  # shifted ear outline touching temple
+
+        roi_back = accessory_roi_mask(get_cell_region(regions, "male", 2, 0), "eyes")
+        ext_back = extract_eyewear_cell(back_gen, back_base, roi_mask=roi_back)
+        self.assertGreaterEqual(int(np.count_nonzero(ext_back[34:36, 30:38, 3])), 12)
+        self.assertEqual(int(np.count_nonzero(ext_back[38:43, 35, 3])), 0)
+
+    def test_thin_eyewear_separation_keeps_2px_back_temple_and_drops_detached_hair(self) -> None:
+        base, _generated = sheets()
+        regions = load_regions()
+        patch = np.zeros_like(base)
+        for r in range(ROWS):
+            for c in range(COLS):
+                cell = blank()
+                if r < 2:
+                    add_glasses(cell)
+                    # Detached 9px redrawn hair blob below left rim
+                    cell[43:46, 35:38] = (120, 72, 46, 255)
+                else:
+                    # 2px tall horizontal amber temple arm (would be erased by binary_open!)
+                    cell[34:36, 32:42] = TEMPLE
+                set_cell(patch, r, c, cell)
+
+        cells = {}
+        for r in range(ROWS):
+            for c in range(COLS):
+                b = get_cell(base, r, c)
+                empty = np.zeros((CELL_H, CELL_W), dtype=bool)
+                cells[(r, c)] = BodyCell(
+                    region=get_cell_region(regions, "male", r, c),
+                    base=b,
+                    head=empty,
+                    skin=empty,
+                    hair=empty,
+                    upper_garment=empty,
+                    lower_garment=empty,
+                    silhouette=b[..., 3] > 0,
+                    neck=np.zeros_like(b),
+                )
+        body = BodyReference("male", cells, np.array([SKIN[:3]], dtype=np.float32))
+        palette = np.array([FRAME[:3], LENS[:3], TEMPLE[:3]], dtype=np.float32)
+
+        # Standard on_head=True without preserve_thin destroys the 2px horizontal temple arm
+        standard = separate_accessory(patch, body, palette, on_head=True, preserve_thin=False).patch
+        self.assertEqual(int(np.count_nonzero(get_cell(standard, 2, 0)[34:36, 32:42, 3])), 0)
+
+        # preserve_thin=True with EYEWEAR_MATCH_DISTANCE keeps the 2px temple arm and drops the hair blob
+        thin = separate_accessory(
+            patch,
+            body,
+            palette,
+            on_head=True,
+            preserve_thin=True,
+            donor_distance=EYEWEAR_MATCH_DISTANCE,
+            min_component_pixels=6,
+        ).patch
+        self.assertGreaterEqual(int(np.count_nonzero(get_cell(thin, 2, 0)[34:36, 32:42, 3])), 16)
+        self.assertEqual(int(np.count_nonzero(get_cell(thin, 0, 0)[43:46, 35:38, 3])), 0)
+        self.assertGreater(int(np.count_nonzero(get_cell(thin, 0, 0)[35:41, 40:57, 3])), 40)
 
 
 class EyewearValidationTest(unittest.TestCase):

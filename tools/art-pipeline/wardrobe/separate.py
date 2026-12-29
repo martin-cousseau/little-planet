@@ -536,40 +536,66 @@ def _back_torso(donor: BodyCell) -> np.ndarray:
 
 
 def _warp_counterpart(
-    cell: np.ndarray, donor: BodyCell, other: BodyCell, middle_shift: Optional[int] = None
+    cell: np.ndarray,
+    donor: BodyCell,
+    other: BodyCell,
+    middle_shift: Optional[int] = None,
+    *,
+    fallback_transparent: bool = False,
+    alpha_source: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """Counterpart cell moved onto this presentation's shoulders, without resampling.
 
     Each half follows its own shoulder edge. `middle_shift` moves the torso between
-    the sleeves separately, to line up seams, stripes and prints on the back.
+    the sleeves separately, to line up seams, stripes and prints on the back. When
+    `fallback_transparent=True`, any torso pixel where `middle_shift` lands on a
+    transparent source pixel falls back to the shoulder-aligned pixel so large torso
+    shifts never tear vertical cracks between sleeve and back.
     """
     dy, shift_left, shift_right = _align_shoulders(donor, other)
     left, right = _outer_edges(donor.silhouette)
     columns = np.arange(CELL_W)
     torso = _back_torso(donor)
     out = np.zeros_like(cell)
+    shoulder_out = np.zeros_like(cell) if (fallback_transparent and middle_shift is not None) else None
+    alpha_ref = alpha_source if alpha_source is not None else cell
     for y in range(CELL_H):
         src_y = y - dy
         if not 0 <= src_y < CELL_H or left[y] < 0:
             continue
         middle = (left[y] + right[y]) // 2
-        shift = np.where(columns <= middle, shift_left[y], shift_right[y])
-        if middle_shift is not None:
-            shift = np.where(torso[y], middle_shift, shift)
+        shoulder_shift = np.where(columns <= middle, shift_left[y], shift_right[y])
+        shift = np.where(torso[y], middle_shift, shoulder_shift) if middle_shift is not None else shoulder_shift
         src_x = columns - shift
         valid = (src_x >= 0) & (src_x < CELL_W)
         out[y, valid] = cell[src_y, src_x[valid]]
+        if shoulder_out is not None:
+            fb_x = columns - shoulder_shift
+            fb_valid = (fb_x >= 0) & (fb_x < CELL_W)
+            shoulder_out[y, fb_valid] = cell[src_y, fb_x[fb_valid]]
+            ref_row = np.zeros(CELL_W, dtype=bool)
+            ref_row[valid] = alpha_ref[src_y, src_x[valid], 3] > 0
+            use_fb = (~ref_row) & fb_valid
+            out[y, use_fb] = shoulder_out[y, use_fb]
     return out
 
 
 def _find_middle_shift(
-    cell: np.ndarray, counterpart: np.ndarray, hidden: np.ndarray, donor: BodyCell, other: BodyCell
+    cell: np.ndarray,
+    counterpart: np.ndarray,
+    hidden: np.ndarray,
+    donor: BodyCell,
+    other: BodyCell,
+    *,
+    penalize_gaps: bool = False,
 ) -> int:
     """Horizontal torso shift that best continues the fabric around a hidden area."""
     neck_y = int(donor.region["neckY"])
     border = dilate_8(hidden, 4) & ~hidden & (cell[..., 3] > 200) & (YY > neck_y + 6)
     x0, x1 = donor.region["hipX"]
     border &= (XX >= x0) & (XX <= x1)
+    body_hidden = hidden & donor.silhouette & (YY >= neck_y + 2)
+    body_hidden_count = max(1, int(np.count_nonzero(body_hidden)))
     best, best_cost = 0, np.inf
     for shift in range(-6, 7):
         warped = _warp_counterpart(counterpart, donor, other, shift)
@@ -578,6 +604,9 @@ def _find_middle_shift(
             continue
         delta = cell[shared][:, :3].astype(np.float32) - warped[shared][:, :3].astype(np.float32)
         cost = float(np.minimum(np.linalg.norm(delta, axis=-1), 90.0).mean()) + 0.4 * abs(shift)
+        if penalize_gaps:
+            uncovered = int(np.count_nonzero(body_hidden & (warped[..., 3] == 0)))
+            cost += 150.0 * (uncovered / float(body_hidden_count))
         if cost < best_cost:
             best, best_cost = shift, cost
     return best
@@ -763,17 +792,40 @@ class SeparatedPatch:
 
 
 def _find_lower_garment_slivers(
-    cell: np.ndarray, donor: BodyCell, skin: np.ndarray
+    cell: np.ndarray,
+    donor: BodyCell,
+    skin: np.ndarray,
+    *,
+    clean_top: bool = False,
 ) -> np.ndarray:
-    """Donor skirt or trouser slivers cut out together with the hands."""
+    """Donor skirt or trouser slivers cut out together with the hands (and below hem when clean_top)."""
     region = donor.region
     beside_hips = (XX <= int(region["leftArmMaxX"]) + 1) | (XX >= int(region["rightArmMinX"]) - 1)
     opaque = cell[..., 3] > 0
-    zone = opaque & ~skin & beside_hips & (YY > int(region["waistY"]))
     outlined = np.where(dilate_8(donor.lower_garment, 1)[..., None], donor.base, 0).astype(np.uint8)
+    if not clean_top:
+        zone = opaque & ~skin & beside_hips & (YY > int(region["waistY"]))
+        lower = zone & (_local_base_distance(cell, outlined, 1) < 30.0)
+        slivers = lower & ~dilate_8(skin, 1)
+        # Whatever is left there without touching a hand, a sleeve or the hem.
+        attached = flood_fill_mask(opaque & ~slivers, skin | (opaque & ~zone), connectivity=8)
+        return slivers | (zone & ~attached)
+
+    # Opt-in clean_top path: also strip donor skirt pixels clinging directly below/beside
+    # hands (protecting only crisp 1px dark hand outlines) and any donor lower-garment
+    # pixels strictly below the runtime top-erase boundary.
+    _h, _s, lightness = _hsl(cell)
+    overlap = max(0, int(region.get("overlapPx", 2)))
+    waist_y = int(region["waistY"])
+    below_cut = YY >= waist_y + overlap // 2
+    zone = opaque & ~skin & ((beside_hips & (YY > waist_y)) | below_cut)
     lower = zone & (_local_base_distance(cell, outlined, 1) < 30.0)
-    slivers = lower & ~dilate_8(skin, 1)
-    # Whatever is left there without touching a hand, a sleeve or the hem.
+    hand_outline = dilate_4(skin, 1) & (lightness < 0.22)
+    # Protect crisp dark hem outlines directly beneath non-skirt top fabric.
+    non_lower_fabric = opaque & ~skin & ~lower & (lightness >= 0.22)
+    hem_outline = np.zeros_like(opaque)
+    hem_outline[1:, :] = below_cut[1:, :] & (lightness[1:, :] < 0.22) & non_lower_fabric[:-1, :]
+    slivers = lower & ~hand_outline & ~hem_outline
     attached = flood_fill_mask(opaque & ~slivers, skin | (opaque & ~zone), connectivity=8)
     return slivers | (zone & ~attached)
 
@@ -784,6 +836,8 @@ def _clean_top_cell(
     body: BodyReference,
     item_palette: np.ndarray,
     shadow_px: int = HAIR_SHADOW_PX,
+    *,
+    clean_top: bool = False,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Return (cell without donor pixels, skin, area hidden by donor hair)."""
     hair = find_donor_hair(cell, donor, body, item_palette, shadow_px)
@@ -807,7 +861,7 @@ def _clean_top_cell(
     visible[head] = 0
     skin &= ~head
 
-    slivers = _find_lower_garment_slivers(visible, donor, skin)
+    slivers = _find_lower_garment_slivers(visible, donor, skin, clean_top=clean_top)
     visible[slivers] = 0
     return visible, skin & ~slivers, hair
 
@@ -832,6 +886,51 @@ def _fill_notches(cell: np.ndarray, hidden: np.ndarray, donor: BodyCell) -> np.n
         for y, x in zip(*np.nonzero(gaps)):
             window = (slice(max(0, y - 1), y + 2), slice(max(0, x - 1), x + 2))
             near = out[window][opaque[window]]
+            out[y, x] = near[np.argsort(_luminance(near[:, :3]), kind="stable")[len(near) // 2]]
+    return out
+
+
+def _fill_hair_gaps(
+    cell: np.ndarray, hidden: np.ndarray, donor: BodyCell, skin: np.ndarray
+) -> np.ndarray:
+    """Close remaining interior hair-occlusion gaps inside `donor.silhouette` from adjacent fabric.
+
+    Bridges horizontal gaps (up to 6 px wide) bounded on both sides by opaque non-skin
+    garment pixels, then closes residual interior edge notches with >= 4 fabric neighbors.
+    """
+    out = cell.copy()
+    neck_y = int(donor.region["neckY"])
+    waist_y = int(donor.region["waistY"])
+    inside = hidden & donor.silhouette & (YY >= neck_y + 2) & (YY < waist_y)
+
+    # 1. Bridge horizontal interior spans bounded on both sides by opaque garment fabric.
+    fabric = (out[..., 3] > 0) & ~skin
+    for y in range(max(0, neck_y + 2), min(CELL_H, waist_y)):
+        gap_xs = np.flatnonzero(inside[y] & (out[y, :, 3] == 0))
+        if len(gap_xs) == 0:
+            continue
+        for run in np.split(gap_xs, np.flatnonzero(np.diff(gap_xs) > 1) + 1):
+            x0, x1 = int(run[0]), int(run[-1])
+            if x1 - x0 + 1 > 6:
+                continue
+            has_left = x0 > 0 and bool(fabric[y, x0 - 1])
+            has_right = x1 + 1 < CELL_W and bool(fabric[y, x1 + 1])
+            if not (has_left and has_right):
+                continue
+            left_px = out[y, x0 - 1]
+            right_px = out[y, x1 + 1]
+            for x in run:
+                out[y, x] = left_px if (x - x0) <= (x1 - x) else right_px
+
+    # 2. Iteratively fill remaining interior pockets bordered by >= 4 non-skin fabric pixels.
+    for _ in range(4):
+        fabric = (out[..., 3] > 0) & ~skin
+        gaps = inside & (out[..., 3] == 0) & (_count_neighbors_8(fabric) >= 4)
+        if not np.any(gaps):
+            break
+        for y, x in zip(*np.nonzero(gaps)):
+            window = (slice(max(0, y - 1), y + 2), slice(max(0, x - 1), x + 2))
+            near = out[window][fabric[window]]
             out[y, x] = near[np.argsort(_luminance(near[:, :3]), kind="stable")[len(near) // 2]]
     return out
 
@@ -882,13 +981,16 @@ def separate_top(
     *,
     same_item: bool = True,
     pattern_axis: Optional[str] = None,
+    clean_top: bool = False,
 ) -> SeparatedPatch:
     """Remove the donor from an extracted top and rebuild fabric behind its hair."""
     palette = _item_palette(patch, body, "top")
     # A print is cut off at the hair itself, so as much of it as possible stays.
     shadow_px = HAIR_SHADOW_PX if pattern_axis is None else 1
     cells = {
-        key: _clean_top_cell(get_cell(patch, *key), donor, body, palette, shadow_px)
+        key: _clean_top_cell(
+            get_cell(patch, *key), donor, body, palette, shadow_px, clean_top=clean_top
+        )
         for key, donor in body.cells.items()
     }
     hidden_pixels = sum(int(np.count_nonzero(hair)) for _cell, _skin, hair in cells.values())
@@ -901,17 +1003,31 @@ def separate_top(
                 "the other presentation to rebuild it."
             )
         other_patch, other_body = counterpart
-        other = separate_top(other_patch, other_body)
+        other = separate_top(other_patch, other_body, clean_top=clean_top)
         pairs = []
         for key, (cell, skin, hair) in cells.items():
             donor, other_donor = body.cells[key], other_body.cells[key]
             source = get_cell(other.patch, *key)
             middle = None
             if key[0] >= 2 and np.any(hair):
-                middle = _find_middle_shift(cell, source, hair, donor, other_donor)
-            warped = _warp_counterpart(source, donor, other_donor, middle)
+                middle = _find_middle_shift(
+                    cell, source, hair, donor, other_donor, penalize_gaps=clean_top
+                )
+            warped = _warp_counterpart(
+                source, donor, other_donor, middle, fallback_transparent=clean_top
+            )
             skin_layer = np.repeat(get_cell(other.skin[..., None], *key), 4, axis=2).astype(np.uint8)
-            warped_skin = _warp_counterpart(skin_layer, donor, other_donor, middle)[..., 0] > 0
+            warped_skin = (
+                _warp_counterpart(
+                    skin_layer,
+                    donor,
+                    other_donor,
+                    middle,
+                    fallback_transparent=clean_top,
+                    alpha_source=source,
+                )[..., 0]
+                > 0
+            )
             fills[key] = (warped, warped_skin)
             shared = (cell[..., 3] > 200) & (warped[..., 3] > 200) & ~skin & ~warped_skin
             shared &= (YY < int(donor.region["waistY"]) - 2) & ~hair
@@ -947,6 +1063,8 @@ def separate_top(
             cell[fill, 3] = warped[fill][:, 3]
             skin = skin | exposed
             cell = _fill_notches(cell, hair, body.cells[key])
+            if clean_top:
+                cell = _fill_hair_gaps(cell, hair, body.cells[key], skin)
         specks = _find_neck_specks(cell, donor_region=body.cells[key].region)
         cell[specks] = 0
         skin = (skin & ~specks) | _fill_neck_gap(cell, body.cells[key])
@@ -1068,7 +1186,12 @@ class FrameMetal:
         return metal
 
 
-def accessory_palette(sources: Sequence[Tuple[np.ndarray, BodyReference]]) -> np.ndarray:
+def accessory_palette(
+    sources: Sequence[Tuple[np.ndarray, BodyReference]],
+    *,
+    min_component_pixels: int = 5,
+    min_foreign_distance: float = 26.0,
+) -> np.ndarray:
     """Colors of an accessory: solid areas the donor character cannot explain.
 
     Pass the item's sheets of every presentation. The donors wear different clothes, so
@@ -1078,9 +1201,11 @@ def accessory_palette(sources: Sequence[Tuple[np.ndarray, BodyReference]]) -> np
     for patch, body in sources:
         for key, donor in body.cells.items():
             cell = get_cell(patch, *key)
-            foreign = (cell[..., 3] > 200) & (_local_base_distance(cell, donor.base, 2) > 26.0)
+            foreign = (cell[..., 3] > 200) & (
+                _local_base_distance(cell, donor.base, 2) > min_foreign_distance
+            )
             foreign &= _nearest_color_distance(cell[..., :3], body.skin_palette) > 12.0
-            samples.append(cell[remove_small_components(foreign, 5)])
+            samples.append(cell[remove_small_components(foreign, min_component_pixels)])
     pixels = np.concatenate(samples)
     if len(pixels) == 0:
         raise ValueError("The accessory cannot be told apart from the donor character.")
@@ -1131,6 +1256,9 @@ def separate_accessory(
     *,
     on_head: bool = False,
     frame: Optional[FrameMetal] = None,
+    preserve_thin: bool = False,
+    donor_distance: float = 30.0,
+    min_component_pixels: int = 6,
 ) -> SeparatedPatch:
     """Remove redrawn eyes, brows, ears, hair, skin and clothing around an accessory.
 
@@ -1139,6 +1267,11 @@ def separate_accessory(
     the donor explains better than the item are peeled off from the outside, so shading
     inside the item is never touched. Carried items can hang from a brown leather strap
     that looks like the donor's hair, so dark brown is only peeled off headwear.
+
+    When `preserve_thin=True` (opt-in for eyewear and thin jewelry), uses a tighter
+    2 px neighborhood at `donor_distance`, skips morphological `binary_open` so 1-2 px
+    temple arms and necklace chains stay continuous, drops detached donor-explained
+    fragments, and only recovers 1 px dark outlines that did not already exist on the base.
     """
     if frame is not None:
         return SeparatedPatch(_separate_frame(patch, frame), np.zeros(patch.shape[:2], dtype=bool))
@@ -1146,8 +1279,12 @@ def separate_accessory(
     for key, donor in body.cells.items():
         cell = get_cell(patch, *key).copy()
         opaque = cell[..., 3] > 0
+        if not np.any(opaque):
+            set_cell(out, *key, cell)
+            continue
         hue, saturation, lightness = _hsl(cell)
-        to_donor = _local_base_distance(cell, donor.base, 3)
+        donor_radius = 2 if preserve_thin else 3
+        to_donor = _local_base_distance(cell, donor.base, donor_radius)
         to_item = _nearest_color_distance(cell[..., :3], palette)
         to_skin = _nearest_color_distance(cell[..., :3], body.skin_palette)
         skin = _is_warm_skin(cell) & (to_skin < 20.0) & (to_skin < to_item + 4.0)
@@ -1155,21 +1292,45 @@ def separate_accessory(
         leather = hue_in_range(hue, 21.0, 40.0) & (saturation >= 0.40) & (lightness < 0.60)
         leather &= (to_item < 26.0) & (not on_head)
         skin &= ~leather
-        donor_like = ~leather & (to_donor < 30.0) & (to_item > np.minimum(9.0, to_donor + 3.0))
+        donor_like = ~leather & (to_donor < donor_distance) & (to_item > np.minimum(9.0, to_donor + 3.0))
         if not on_head:
             donor_like &= (lightness > 0.5) | ~hue_in_range(hue, 330.0, 60.0)
         loose = opaque & (skin | donor_like)
         outside = np.pad(~opaque, 1, constant_values=True)
         rim = dilate_4(outside)[1:-1, 1:-1] & loose
         item = opaque & ~flood_fill_mask(loose, rim, connectivity=4)
-        # Threads of donor clothing or hair in a color the item also has.
-        solid = dilate_8(binary_open(item, connectivity=4), 1)
-        item &= solid | leather | ((to_donor >= 30.0) & (not on_head)) | (
-            (lightness <= 0.5) & hue_in_range(hue, 330.0, 60.0) & (not on_head)
-        )
-        item = remove_small_components(item, 6)
-        # Its own outline is as dark as the donor's, so it is found by adjacency.
-        item |= opaque & ~skin & (lightness < 0.30) & dilate_4(item, 1)
+        if not preserve_thin:
+            # Threads of donor clothing or hair in a color the item also has.
+            solid = dilate_8(binary_open(item, connectivity=4), 1)
+            item &= solid | leather | ((to_donor >= donor_distance) & (not on_head)) | (
+                (lightness <= 0.5) & hue_in_range(hue, 330.0, 60.0) & (not on_head)
+            )
+            item = remove_small_components(item, min_component_pixels)
+            # Its own outline is as dark as the donor's, so it is found by adjacency.
+            item |= opaque & ~skin & (lightness < 0.30) & dilate_4(item, 1)
+        else:
+            # Preserve 1-2 px chains/temple arms (no binary_open), but drop detached
+            # components that are mostly donor-explained after peeling.
+            unexplained = to_donor >= donor_distance
+            labels, sizes = connected_components(item, connectivity=8)
+            kept = np.zeros_like(item)
+            for label in range(1, len(sizes)):
+                if sizes[label] < min_component_pixels:
+                    continue
+                comp = labels == label
+                n_unexp = int(np.count_nonzero(comp & unexplained))
+                share = n_unexp / float(sizes[label])
+                if n_unexp >= 16 or (n_unexp >= min_component_pixels and share >= 0.40):
+                    kept |= comp
+            _bh, _bs, base_l = _hsl(donor.base)
+            new_outline = (
+                opaque
+                & ~skin
+                & (lightness < 0.30)
+                & ((donor.base[..., 3] <= 64) | (base_l >= 0.30))
+                & dilate_4(kept, 1)
+            )
+            item = kept | new_outline
         cell[~item] = 0
         set_cell(out, *key, cell)
     return SeparatedPatch(out, np.zeros(patch.shape[:2], dtype=bool))
@@ -1190,6 +1351,10 @@ class ItemRule:
     pattern_axis: Optional[str] = None
     on_head: bool = False
     frame: Optional[FrameMetal] = None
+    preserve_thin: bool = False
+    donor_distance: float = 30.0
+    min_component_pixels: int = 6
+    clean_top: bool = False
 
 
 ITEM_RULES: Dict[str, ItemRule] = {
@@ -1262,11 +1427,31 @@ def separate_item(
             counterpart if presentation == "female" else None,
             same_item=counterpart_id == item_id,
             pattern_axis=rule.pattern_axis if presentation == "female" else None,
+            clean_top=rule.clean_top,
         )
     if rule.frame is not None:
         return separate_accessory(patch, body, np.zeros((0, 3), np.float32), frame=rule.frame)
     sources = [(patch, body)] + ([counterpart] if counterpart is not None else [])
-    return separate_accessory(patch, body, accessory_palette(sources), on_head=rule.on_head)
+    if rule.preserve_thin:
+        try:
+            palette = accessory_palette(
+                sources,
+                min_component_pixels=min(3, rule.min_component_pixels),
+                min_foreign_distance=min(26.0, rule.donor_distance),
+            )
+        except ValueError:
+            palette = np.zeros((0, 3), dtype=np.float32)
+    else:
+        palette = accessory_palette(sources)
+    return separate_accessory(
+        patch,
+        body,
+        palette,
+        on_head=rule.on_head,
+        preserve_thin=rule.preserve_thin,
+        donor_distance=rule.donor_distance,
+        min_component_pixels=rule.min_component_pixels,
+    )
 
 
 def skin_mask_image(skin: np.ndarray) -> Image.Image:

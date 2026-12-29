@@ -14,7 +14,7 @@ Runs end-to-end processing on a raw Gemini Nano Banana 3 sprite sheet:
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -44,7 +44,7 @@ try:
     )
     from .key_and_slice import SliceResult, key_and_slice_sheet
     from .register import RegistrationResult, register_sheet
-    from .regions import ACCESSORY_EXTRACTIONS, ACCESSORY_ROIS, drop_small_islands_sheet, female_skirt_flare_mask, replace_legacy_top_remnants, build_cell_region_mask, extract_region_sheet, get_cell_region, load_regions
+    from .regions import ACCESSORY_EXTRACTIONS, ACCESSORY_ROIS, EYEWEAR_MATCH_DISTANCE, drop_small_islands_sheet, female_skirt_flare_mask, replace_legacy_top_remnants, build_cell_region_mask, extract_region_sheet, get_cell_region, load_regions
     from .separate import (
         ITEM_RULES,
         SEPARABLE_SLOTS,
@@ -79,7 +79,7 @@ except ImportError:  # pragma: no cover - direct CLI invocation
     )
     from key_and_slice import SliceResult, key_and_slice_sheet  # type: ignore
     from register import RegistrationResult, register_sheet  # type: ignore
-    from regions import ACCESSORY_EXTRACTIONS, ACCESSORY_ROIS, drop_small_islands_sheet, female_skirt_flare_mask, replace_legacy_top_remnants, build_cell_region_mask, extract_region_sheet, get_cell_region, load_regions  # type: ignore
+    from regions import ACCESSORY_EXTRACTIONS, ACCESSORY_ROIS, EYEWEAR_MATCH_DISTANCE, drop_small_islands_sheet, female_skirt_flare_mask, replace_legacy_top_remnants, build_cell_region_mask, extract_region_sheet, get_cell_region, load_regions  # type: ignore
     from separate import (  # type: ignore
         ITEM_RULES,
         SEPARABLE_SLOTS,
@@ -393,6 +393,7 @@ def run_pipeline(
     accessory_roi: str = "full",
     accessory_extraction: str = "diff",
     min_island_pixels: int = 0,
+    clean_top: bool = False,
     counterpart_dir: Optional[Path] = None,
     separate_donor: bool = True,
     repo_root: Path = REPO_ROOT,
@@ -408,7 +409,13 @@ def run_pipeline(
     if accessory_extraction not in ACCESSORY_EXTRACTIONS:
         raise ValueError(f"Unsupported accessory extraction: {accessory_extraction!r}")
     if accessory_extraction != "diff" and slot != "accessory":
-        raise ValueError("--extraction hat|headset|scarf|camera|ukulele|held|headwear|eyewear is only valid for --slot accessory")
+        raise ValueError(
+            "--extraction "
+            + "|".join(e for e in ACCESSORY_EXTRACTIONS if e != "diff")
+            + " is only valid for --slot accessory"
+        )
+    if clean_top and slot != "top":
+        raise ValueError("--clean-top is only valid for --slot top")
     if min_island_pixels < 0:
         raise ValueError(f"min_island_pixels must be >= 0, got {min_island_pixels}")
 
@@ -438,14 +445,51 @@ def run_pipeline(
         accessory_roi=accessory_roi,
         accessory_extraction=accessory_extraction,
         accessory_palette=palette_hint,
+        clean_hem=clean_top,
     )
 
     # Remove the donor's face, hair, hands and clothes; list exposed skin in a mask
     separated: Optional[SeparatedPatch] = None
     if separate_donor and slot in SEPARABLE_SLOTS:
         rule = ITEM_RULES.get(item_id)
-        if rule is None and accessory_extraction in ("hat", "headset", "headwear"):
-            rule = ItemRule(on_head=True)
+        if rule is None:
+            if accessory_extraction in ("hat", "headset", "headwear"):
+                rule = ItemRule(on_head=True)
+            elif accessory_extraction == "eyewear":
+                rule = ItemRule(
+                    on_head=True,
+                    preserve_thin=True,
+                    donor_distance=EYEWEAR_MATCH_DISTANCE,
+                    min_component_pixels=6,
+                )
+            elif accessory_extraction == "jewelry":
+                rule = ItemRule(
+                    on_head=True,
+                    preserve_thin=True,
+                    donor_distance=EYEWEAR_MATCH_DISTANCE,
+                    min_component_pixels=4,
+                )
+            elif slot == "top" and clean_top:
+                rule = ItemRule(clean_top=True)
+        else:
+            if slot == "top" and clean_top and not rule.clean_top:
+                rule = replace(rule, clean_top=True)
+            elif accessory_extraction == "eyewear" and not rule.preserve_thin:
+                rule = replace(
+                    rule,
+                    on_head=True,
+                    preserve_thin=True,
+                    donor_distance=EYEWEAR_MATCH_DISTANCE,
+                    min_component_pixels=6,
+                )
+            elif accessory_extraction == "jewelry" and not rule.preserve_thin:
+                rule = replace(
+                    rule,
+                    on_head=True,
+                    preserve_thin=True,
+                    donor_distance=EYEWEAR_MATCH_DISTANCE,
+                    min_component_pixels=4,
+                )
         separated = separate_item(
             to_rgba_array(extracted),
             presentation=presentation,
@@ -686,7 +730,8 @@ def build_parser() -> argparse.ArgumentParser:
         default="full",
         help=(
             "Accessory slot only: limit diff extraction to the eye band (glasses), the head zone (hats, "
-            "headbands), the neck and chest zone (scarves, cameras), the shoulder zone (back-slung items), the torso zone (bags, held items), or the full cell (default)"
+            "headbands), the neck and chest zone (scarves, cameras), the shoulder zone (back-slung items), "
+            "the jewelry zone (ears, neck and upper chest), the torso zone (bags, held items), or the full cell (default)"
         ),
     )
     parser.add_argument(
@@ -695,7 +740,19 @@ def build_parser() -> argparse.ArgumentParser:
         default="diff",
         help=(
             "Accessory slot only: diff against the base (default), hat extracted by its "
-            "--palette-hint color on the crown, headset cleaned to its neutral ear cups and band, scarf extracted by color, or direction-aware camera or ukulele extraction, or held for hand-held and hip accessories, which drops redrawn body fragments component by component, or headwear for visors, headbands and similar head items, which drops redrawn hair fragments and checks only the face, or eyewear for glasses, which drops redrawn hair fragments with a tighter match distance and checks the face outside the eye band"
+            "--palette-hint color on the crown, headset cleaned to its neutral ear cups and band, "
+            "scarf extracted by color, direction-aware camera or ukulele extraction, held for hand-held "
+            "and hip accessories, headwear for visors and headbands, eyewear for glasses (unexplained-core "
+            "extraction with thin temple preservation and eye-band face validation), or jewelry for thin "
+            "chains, pendants and ear studs (dual-threshold hysteresis with donor-explained fragment rejection)"
+        ),
+    )
+    parser.add_argument(
+        "--clean-top",
+        action="store_true",
+        help=(
+            "Opt-in cleanup for --slot top: exclude donor lower-garment and skin bleed during "
+            "hem extension and sliver cleanup, and prevent/fill back-view hair-occlusion cracks"
         ),
     )
     parser.add_argument(
@@ -759,6 +816,7 @@ def main(argv: List[str] | None = None) -> int:
         accessory_roi=args.roi,
         accessory_extraction=args.extraction,
         min_island_pixels=args.min_island_pixels,
+        clean_top=args.clean_top,
         counterpart_dir=args.counterpart_dir,
         separate_donor=not args.no_separate,
     )

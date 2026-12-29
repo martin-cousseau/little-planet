@@ -705,8 +705,19 @@ def _drop_garment_seams(hair: np.ndarray, neck_y: int) -> np.ndarray:
     return hair & dilate_8(locks, 1)
 
 
-ACCESSORY_ROIS = ("eyes", "head", "neck", "shoulder", "torso", "full")
-ACCESSORY_EXTRACTIONS = ("diff", "hat", "headset", "scarf", "camera", "ukulele", "held", "headwear", "eyewear")
+ACCESSORY_ROIS = ("eyes", "head", "neck", "shoulder", "torso", "jewelry", "full")
+ACCESSORY_EXTRACTIONS = (
+    "diff",
+    "hat",
+    "headset",
+    "scarf",
+    "camera",
+    "ukulele",
+    "held",
+    "headwear",
+    "eyewear",
+    "jewelry",
+)
 
 
 def accessory_roi_mask(cell_region: Dict[str, Any], roi: str) -> np.ndarray:
@@ -719,6 +730,8 @@ def accessory_roi_mask(cell_region: Dict[str, Any], roi: str) -> np.ndarray:
     - "neck": from just below the chin to just below the waist (scarves and other neckwear).
     - "shoulder": from beside the head down to the hips (back-slung instruments and equipment).
     - "torso": from just above the neck line down to the feet (bags, held items).
+    - "jewelry": ears, neck and upper chest (studs, drop earrings, chains, pendants),
+      excluding the hair crown above the ears and the lower torso, waist and legs.
     - "full": the whole cell (default, unchanged behaviour).
 
     The head and torso zones overlap by a few rows around the neck so a scarf or
@@ -738,6 +751,9 @@ def accessory_roi_mask(cell_region: Dict[str, Any], roi: str) -> np.ndarray:
         return yy < neck_y + overlap + 2
     if roi == "neck":
         return (yy >= max(0, neck_y - 6)) & (yy < int(cell_region["waistY"]) + 8)
+    if roi == "jewelry":
+        y_end = max(neck_y + 12, int(cell_region["waistY"]) - 6)
+        return (yy >= max(0, neck_y - 16)) & (yy < y_end)
     if roi == "shoulder":
         region = (yy >= max(0, neck_y - 23)) & (yy < int(cell_region["waistY"]) + 14)
         face = cell_region.get("faceBox")
@@ -758,6 +774,20 @@ HELD_SHARE_MIN_UNEXPLAINED_PIXELS = 12
 # default of 30. A tighter distance keeps those arms while still dropping detached
 # redrawn hair fragments, whose pixels stay within this distance of the hair.
 EYEWEAR_MATCH_DISTANCE = 18.0
+EYEWEAR_HIGH_DELTA = 32.0
+EYEWEAR_LOW_DELTA = 22.0
+
+# Thin jewelry (ear studs, chains, pendants) uses dual-threshold hysteresis seeded
+# from high-delta unexplained cores so weak-delta chain/pearl links over light
+# clothing stay connected while unrelated body/hair redraw jitter is rejected.
+JEWELRY_HIGH_DELTA = 44.0
+JEWELRY_LOW_DELTA = 18.0
+JEWELRY_STRONG_LOCAL_DISTANCE = 28.0
+JEWELRY_WEAK_LOCAL_DISTANCE = 16.0
+JEWELRY_PALETTE_BRIDGE_LOCAL_DISTANCE = 10.0
+JEWELRY_PALETTE_MATCH_DISTANCE = 22.0
+JEWELRY_MIN_STRONG_PIXELS = 3
+JEWELRY_MIN_COMPONENT_PIXELS = 4
 
 
 def _shift_cell(img: np.ndarray, dy: int, dx: int) -> np.ndarray:
@@ -943,6 +973,231 @@ def extract_accessory_cell(
 
     out = np.zeros_like(reg)
     out[final_mask] = reg[final_mask]
+    return out
+
+
+def extract_eyewear_cell(
+    reg_cell: np.ndarray,
+    base_cell: np.ndarray,
+    *,
+    alpha_delta_thresh: int = 40,
+    match_distance: float = EYEWEAR_MATCH_DISTANCE,
+    roi_mask: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Extract eyewear (frames, lenses, thin back-view temple arms) without hair/ear fringes.
+
+    Diffing blindly and dilating into dark pixels fuses nearby redrawn hair strands and
+    ear/cheek outlines onto the glasses component. Instead, seed strictly from pixels
+    unexplained by nearby base pixels (`_local_base_distance >= match_distance`) or
+    added silhouette, bridge thin 1-2 px temple arms via hysteresis, and add only 1 px
+    dark frame rims that did not already exist as dark outlines on the base cell.
+    """
+    reg = to_rgba_array(reg_cell)
+    base = to_rgba_array(base_cell)
+    roi = np.ones((CELL_H, CELL_W), dtype=bool) if roi_mask is None else np.asarray(roi_mask, dtype=bool)
+
+    reg_a = reg[..., 3].astype(np.int16)
+    base_a = base[..., 3].astype(np.int16)
+    reg_rgb = reg[..., :3].astype(np.float32)
+    base_rgb = base[..., :3].astype(np.float32)
+
+    added_alpha = (reg_a > 96) & ((reg_a - base_a) >= alpha_delta_thresh) & (base_a <= 64)
+    both_visible = (reg_a > 96) & (base_a > 64)
+    rgb_dist = np.linalg.norm(reg_rgb - base_rgb, axis=-1)
+    local_dist = _local_base_distance(reg, base, HELD_MATCH_RADIUS)
+
+    # Strong unexplained pixels (frames, lenses, overhanging rims, temple arms)
+    strong = roi & (
+        added_alpha
+        | (both_visible & (rgb_dist >= EYEWEAR_HIGH_DELTA) & (local_dist >= match_distance))
+    )
+    # Weak hysteresis support keeps thin 1-2 px temple arms intact without pulling hair redraws.
+    # Also bridge high-direct-delta pixels matching the learned frame/lens palette where brown
+    # hair 2 px away slightly lowers local_dist just below match_distance.
+    _h, _s, reg_l = rgb_to_hsl_numpy(reg[..., :3])
+    weak = roi & both_visible & (rgb_dist >= EYEWEAR_LOW_DELTA) & (local_dist >= match_distance)
+    non_dark_strong = strong & (reg_l >= 0.28)
+    if np.any(non_dark_strong):
+        core_palette = _palette(reg[non_dark_strong], 24)
+        to_core = _nearest_color_distance(reg[..., :3], core_palette)
+        weak = weak | (
+            roi
+            & both_visible
+            & (reg_l >= 0.28)
+            & (rgb_dist >= 40.0)
+            & (local_dist >= match_distance * 0.75)
+            & (to_core <= 18.0)
+        )
+    core = flood_fill_mask(strong | weak, strong, connectivity=8)
+    # Close 1 px concave pinholes inside frames/lenses only where visibly altered
+    soft_support = roi & (added_alpha | (both_visible & (rgb_dist >= EYEWEAR_LOW_DELTA)))
+    core = core | (binary_close(core, connectivity=4, iterations=1) & soft_support)
+    core = remove_small_components(core, min_size=3, connectivity=8)
+    if not np.any(core):
+        return np.zeros_like(reg)
+
+    # Recover crisp 1 px dark frame rim without grabbing pre-existing dark hair/ear outlines
+    _bh, _bs, base_l = rgb_to_hsl_numpy(base[..., :3])
+    neighbor = dilate_4(core) & (~core) & roi & (reg_a > 64)
+    new_dark_rim = (
+        (reg_l < 0.28)
+        & ((base_a <= 64) | (base_l >= 0.30))
+        & (added_alpha | (rgb_dist >= 28.0))
+    )
+    unexplained_edge = (local_dist >= match_distance) & (
+        added_alpha | (rgb_dist >= EYEWEAR_LOW_DELTA)
+    )
+    final_mask = core | (neighbor & (new_dark_rim | unexplained_edge))
+
+    candidate = np.zeros_like(reg)
+    candidate[final_mask] = reg[final_mask]
+    return clean_held_accessory_cell(
+        candidate,
+        base,
+        radius=HELD_MATCH_RADIUS,
+        match_distance=match_distance,
+    )
+
+
+def extract_jewelry_cell(
+    reg_cell: np.ndarray,
+    base_cell: np.ndarray,
+    *,
+    alpha_delta_thresh: int = 40,
+    roi_mask: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Extract thin jewelry (ear studs, 1-2 px chains, pendants) via dual-threshold hysteresis.
+
+    Seeds from high-delta pixels unexplained by the local base neighborhood (rejecting
+    1-2 px hair/cardigan/silhouette redraw jitter), then grows 8-connectedly through
+    moderate-delta chain/pearl pixels that are unexplained or match the learned core
+    jewelry palette. Preserves small high-contrast ear studs and back-view nape links
+    while rejecting disconnected body jitter.
+    """
+    reg = to_rgba_array(reg_cell)
+    base = to_rgba_array(base_cell)
+    roi = np.ones((CELL_H, CELL_W), dtype=bool) if roi_mask is None else np.asarray(roi_mask, dtype=bool)
+
+    reg_a = reg[..., 3].astype(np.int16)
+    base_a = base[..., 3].astype(np.int16)
+    reg_rgb = reg[..., :3].astype(np.float32)
+    base_rgb = base[..., :3].astype(np.float32)
+
+    added_alpha = (reg_a > 96) & ((reg_a - base_a) >= alpha_delta_thresh) & (base_a <= 64)
+    both_visible = (reg_a > 96) & (base_a > 64)
+    rgb_dist = np.linalg.norm(reg_rgb - base_rgb, axis=-1)
+    local_dist = _local_base_distance(reg, base, HELD_MATCH_RADIUS)
+    _h, reg_s, reg_l = rgb_to_hsl_numpy(reg[..., :3])
+    _bh, _bs, base_l = rgb_to_hsl_numpy(base[..., :3])
+
+    # Suppress 1 px outer silhouette-rim JPEG chroma shifts (slightly magenta-tinted dark
+    # plum/taupe outlines along the character edge) from seeding standalone jewelry cores.
+    base_fg = base_a > 32
+    base_rim = base_fg & (~erode_4(base_fg))
+    rim_zone = base_rim | (dilate_4(base_rim) & (base_a <= 64))
+    magenta_tinted_dark = (reg_l < 0.45) & (reg_rgb[..., 2] > reg_rgb[..., 1] + 2.0)
+    muted_dark = (reg_l < 0.34) & (reg_s < 0.42)
+
+    # Strong unexplained cores: require local_dist even on added_alpha so 1 px shifted
+    # hair/cheek silhouette pixels are rejected while overhanging pearls/gold pass.
+    raw_strong = (
+        roi
+        & (reg_a > 96)
+        & (local_dist >= JEWELRY_STRONG_LOCAL_DISTANCE)
+        & (~magenta_tinted_dark)
+        & (added_alpha | (both_visible & (rgb_dist >= JEWELRY_HIGH_DELTA)))
+    )
+    interior_strong = raw_strong & (~rim_zone) & (~muted_dark)
+    rim_strong = raw_strong & rim_zone & (
+        dilate_4(interior_strong)
+        | ((~muted_dark) & (reg_l >= 0.42) & (rgb_dist >= JEWELRY_HIGH_DELTA * 1.5))
+    )
+    strong = interior_strong | rim_strong
+    strong = remove_small_components(strong, min_size=JEWELRY_MIN_STRONG_PIXELS, connectivity=8)
+    if not np.any(strong):
+        return np.zeros_like(reg)
+
+    # Learn luminous or saturated core jewelry colors (e.g. pearl/silver L>=0.65 or
+    # gold/gem/bronze S>=0.35) so palette bridging connects thin chains and beads over
+    # light clothing without walking down muted midtone clothing seams or chin shadows.
+    is_jewelry_tone = (reg_l >= 0.65) | (reg_s >= 0.35)
+    palette_seeds = strong & is_jewelry_tone & (reg_l >= 0.32)
+    if not np.any(palette_seeds):
+        palette_seeds = strong & (reg_l >= 0.32)
+    if not np.any(palette_seeds):
+        palette_seeds = strong
+    core_palette = _palette(reg[palette_seeds], 32)
+    to_core = _nearest_color_distance(reg[..., :3], core_palette)
+
+    # Palette-matched weak pixels can bridge across any length of chain/beads; generic
+    # non-palette weak pixels are bounded to 1 px around strong cores so muted clothing
+    # plackets or chin shadows never grow long tails off the jewelry.
+    weak_palette = (
+        (rgb_dist >= JEWELRY_LOW_DELTA)
+        & (local_dist >= JEWELRY_PALETTE_BRIDGE_LOCAL_DISTANCE)
+        & (to_core <= JEWELRY_PALETTE_MATCH_DISTANCE)
+        & (reg_l >= 0.30)
+        & is_jewelry_tone
+        & (~magenta_tinted_dark)
+    )
+    weak_near_core = (
+        dilate_8(strong, 1)
+        & (rgb_dist >= 24.0)
+        & (local_dist >= JEWELRY_WEAK_LOCAL_DISTANCE)
+        & (~magenta_tinted_dark)
+    )
+    weak = roi & (reg_a > 96) & (
+        (added_alpha & (local_dist >= JEWELRY_WEAK_LOCAL_DISTANCE) & (~magenta_tinted_dark))
+        | (both_visible & (weak_palette | weak_near_core))
+    )
+
+    grown = flood_fill_mask(strong | weak, strong, connectivity=8)
+    # Bridge 1 px concave chain/bead gaps without expanding outward into skin or hair
+    bridged = (
+        binary_close(grown, connectivity=8, iterations=1)
+        & (~grown)
+        & roi
+        & (reg_a > 96)
+        & (~magenta_tinted_dark)
+        & ((rgb_dist >= 12.0) | (to_core <= JEWELRY_PALETTE_MATCH_DISTANCE))
+        & (local_dist >= JEWELRY_PALETTE_BRIDGE_LOCAL_DISTANCE)
+    )
+    grown = grown | bridged
+
+    # Recover crisp 1 px dark outline strictly where the base was not already dark outline
+    neighbor = dilate_4(grown) & (~grown) & roi & (reg_a > 64)
+    new_dark_rim = (
+        (reg_l < 0.30)
+        & (~magenta_tinted_dark)
+        & ((base_a <= 64) | (base_l >= 0.30))
+        & (rgb_dist >= 26.0)
+        & ((local_dist >= JEWELRY_WEAK_LOCAL_DISTANCE) | (_count_neighbors_4(grown) >= 2))
+    )
+    mask = grown | (neighbor & new_dark_rim)
+
+    # Component filter: preserve small studs and short back-view nape chains while
+    # dropping any fragment that lacks bright/colored interior jewelry support.
+    unexplained = local_dist >= JEWELRY_WEAK_LOCAL_DISTANCE
+    labels, sizes = connected_components(mask, connectivity=8)
+    keep = np.zeros_like(mask)
+    for label in range(1, len(sizes)):
+        if sizes[label] < JEWELRY_MIN_COMPONENT_PIXELS:
+            continue
+        comp = labels == label
+        n_strong = int(np.count_nonzero(comp & strong))
+        n_interior_strong = int(np.count_nonzero(comp & interior_strong))
+        n_bright = int(np.count_nonzero(comp & (reg_l >= 0.35)))
+        n_unexp = int(np.count_nonzero(comp & unexplained))
+        if (
+            n_strong >= JEWELRY_MIN_STRONG_PIXELS
+            and n_interior_strong >= 2
+            and n_bright >= 2
+            and (n_unexp >= 10 or (n_unexp / float(sizes[label])) >= 0.45)
+        ):
+            keep |= comp
+
+    out = np.zeros_like(reg)
+    out[keep] = reg[keep]
     return out
 
 
@@ -1243,6 +1498,10 @@ def find_top_hem_extension(
     cell_region: Dict[str, Any],
     mask: np.ndarray,
     start_y: int,
+    *,
+    clean_hem: bool = False,
+    presentation: Optional[str] = None,
+    row: int = 0,
 ) -> np.ndarray:
     """Continue each torso column below the nominal waist line to the generated top's hem.
 
@@ -1251,6 +1510,11 @@ def find_top_hem_extension(
     pixel matches the colors of the generated torso better than the colors of the lower
     body, then includes the dark outline of the hem. Lower-body pixels are never taken,
     so the top can still be combined with any bottom.
+
+    When `clean_hem=True` (opt-in), excludes donor lower-garment pixels and hand skin
+    from the torso palette sample and hem walk, and restricts hem-outline termination to
+    true dark outlines immediately below top fabric so dark-brown skirts are never pulled
+    into the patch.
     """
     extension = np.zeros((CELL_H, CELL_W), dtype=bool)
     limit = min(CELL_H, int(cell_region["shoeTopY"]) - 1, start_y + TOP_HEM_SEARCH_PX)
@@ -1270,33 +1534,128 @@ def find_top_hem_extension(
     waist_y = int(cell_region["waistY"])
     top_sample = (yy >= neck_y + 8) & (yy < waist_y - 5) & central & (cell[..., 3] > 200)
     bottom_band = (yy >= limit) & (yy < min(CELL_H, int(cell_region["shoeTopY"]), limit + 14)) & central
-    top_palette = _palette(cell[top_sample], 40)
-    bottom_palette = _palette(
-        np.concatenate(
-            [cell[bottom_band & (cell[..., 3] > 200)], base[bottom_band & (base[..., 3] > 200)]],
-            axis=0,
-        ),
-        32,
-    )
+
+    if not clean_hem:
+        top_palette = _palette(cell[top_sample], 40)
+        bottom_palette = _palette(
+            np.concatenate(
+                [cell[bottom_band & (cell[..., 3] > 200)], base[bottom_band & (base[..., 3] > 200)]],
+                axis=0,
+            ),
+            32,
+        )
+        if len(top_palette) == 0 or len(bottom_palette) == 0:
+            return extension
+
+        band = cell[start_y:limit, x0 : x1 + 1, :3]
+        to_top = _nearest_color_distance(band, top_palette)
+        to_bottom = _nearest_color_distance(band, bottom_palette)
+        is_top = (to_top + 12.0 < to_bottom) & (to_top < 70.0)
+        luminance = band.astype(np.float32) @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
+
+        for x in range(x0, x1 + 1):
+            if not (mask[start_y - 1, x] and cell[start_y - 1, x, 3] > 0):
+                continue
+            for y in range(start_y, limit):
+                if cell[y, x, 3] == 0:
+                    break
+                if is_top[y - start_y, x - x0]:
+                    extension[y, x] = True
+                    continue
+                if luminance[y - start_y, x - x0] < 85.0:
+                    extension[y, x] = True
+                break
+        return extension & (~mask)
+
+    # Clean-hem opt-in path: prevent donor lower-garment and hand-skin bleed below waist.
+    ch, cs, cl = rgb_to_hsl_numpy(cell[..., :3])
+    warm_skin = (cell[..., 3] > 128) & hue_in_range(ch, 350.0, 29.0) & (cs >= 0.36) & (cl >= 0.44)
+    dark_outline = (cell[..., 3] > 0) & (cl < 0.22)
+
+    if presentation in VALID_PRESENTATIONS:
+        base_lower = _classify_base_garments(base, presentation, row)["bottom"]
+    else:
+        base_lower = bottom_band & (base[..., 3] > 128)
+    base_lower_rgb = np.where(dilate_8(base_lower, 1)[..., None], base, 0).astype(np.uint8)
+    matches_base_lower = (cell[..., 3] > 0) & (_local_base_distance(cell, base_lower_rgb, 1) < 28.0)
+
+    clean_top_sample = top_sample & (~matches_base_lower) & (~warm_skin) & (~dark_outline)
+    if np.count_nonzero(clean_top_sample) < 12:
+        clean_top_sample = top_sample & (~matches_base_lower) & (~warm_skin)
+    if np.count_nonzero(clean_top_sample) == 0:
+        clean_top_sample = top_sample
+
+    bottom_pixels_list = [
+        cell[bottom_band & (cell[..., 3] > 200)],
+        base[bottom_band & (base[..., 3] > 200)],
+    ]
+    if np.any(base_lower & (base[..., 3] > 200)):
+        bottom_pixels_list.append(base[base_lower & (base[..., 3] > 200)])
+    top_palette = _palette(cell[clean_top_sample], 40)
+    bottom_palette = _palette(np.concatenate(bottom_pixels_list, axis=0), 32)
     if len(top_palette) == 0 or len(bottom_palette) == 0:
         return extension
 
-    band = cell[start_y:limit, x0 : x1 + 1, :3]
+    # Evaluate start_y - 1 as well so we only extend columns whose cut pixel is real top fabric.
+    eval_y0 = start_y - 1
+    band = cell[eval_y0:limit, x0 : x1 + 1, :3]
     to_top = _nearest_color_distance(band, top_palette)
     to_bottom = _nearest_color_distance(band, bottom_palette)
-    is_top = (to_top + 12.0 < to_bottom) & (to_top < 70.0)
-    luminance = band.astype(np.float32) @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
+    band_lower = matches_base_lower[eval_y0:limit, x0 : x1 + 1]
+    band_skin = warm_skin[eval_y0:limit, x0 : x1 + 1]
+    band_dark = dark_outline[eval_y0:limit, x0 : x1 + 1]
+    band_l = cl[eval_y0:limit, x0 : x1 + 1]
+    band_lum = band.astype(np.float32) @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
 
+    is_top_fabric = (
+        (to_top + 12.0 < to_bottom)
+        & (to_top < 70.0)
+        & (~band_lower)
+        & (~band_skin)
+        & (~band_dark)
+    )
+    is_hem_outline = (
+        (band_dark | (band_lum < 62.0))
+        & (~band_skin)
+        & (~(band_lower & (band_l >= 0.19)))
+    )
+
+    width = x1 - x0 + 1
     for x in range(x0, x1 + 1):
+        xi = x - x0
         if not (mask[start_y - 1, x] and cell[start_y - 1, x, 3] > 0):
             continue
+        # Only walk below start_y if the pixel directly above is genuine top fabric,
+        # or a vertical dark seam bordered horizontally by top fabric (never extend a
+        # column that is already brown skirt, skin, or a horizontal hem outline).
+        is_seam_top = (
+            band_dark[0, xi]
+            and not band_lower[0, xi]
+            and (
+                (xi > 0 and is_top_fabric[0, xi - 1])
+                or (xi + 1 < width and is_top_fabric[0, xi + 1])
+            )
+        )
+        if not (is_top_fabric[0, xi] or is_seam_top):
+            continue
         for y in range(start_y, limit):
+            yi = y - eval_y0
             if cell[y, x, 3] == 0:
                 break
-            if is_top[y - start_y, x - x0]:
+            if is_top_fabric[yi, xi]:
                 extension[y, x] = True
                 continue
-            if luminance[y - start_y, x - x0] < 85.0:
+            # Allow continuing through a vertical interior seam between top panels/sleeves
+            if (
+                is_hem_outline[yi, xi]
+                and (
+                    (xi > 0 and is_top_fabric[yi, xi - 1])
+                    or (xi + 1 < width and is_top_fabric[yi, xi + 1])
+                )
+            ):
+                extension[y, x] = True
+                continue
+            if is_hem_outline[yi, xi]:
                 extension[y, x] = True
             break
     return extension & (~mask)
@@ -1319,6 +1678,7 @@ def extract_region_sheet(
     accessory_extraction: str = "diff",
     accessory_palette: Optional[str] = None,
     back_extend_below: Optional[int] = None,
+    clean_hem: bool = False,
 ) -> Image.Image:
     """Extract a slot patch (or full hair sheet) from a registered 288x576 RGBA sheet."""
     if slot not in VALID_EXTRACT_SLOTS:
@@ -1352,63 +1712,70 @@ def extract_region_sheet(
                     roi_mask = accessory_roi_mask(
                         get_cell_region(roi_regions, presentation, row, col), accessory_roi
                     )
-                acc_cell = extract_accessory_cell(
-                    get_cell(reg_arr, row, col),
-                    get_cell(base_arr, row, col),
-                    alpha_delta_thresh=alpha_delta_thresh,
-                    color_delta_thresh=color_delta_thresh,
-                    min_component_pixels=min_component_pixels,
-                    roi_mask=roi_mask,
-                )
-                if accessory_extraction == "hat":
-                    if not accessory_palette:
-                        raise ValueError("hat extraction requires --palette-hint")
-                    acc_cell = extract_hat_cell(
-                        get_cell(reg_arr, row, col),
-                        get_cell_region(roi_regions, presentation, row, col),
-                        accessory_palette,
-                        roi_mask=roi_mask,
-                    )
-                elif accessory_extraction == "scarf":
-                    if not accessory_palette:
-                        raise ValueError("scarf extraction requires --palette-hint")
-                    acc_cell = extract_scarf_cell(
-                        get_cell(reg_arr, row, col),
-                        accessory_palette,
-                        roi_mask=roi_mask,
-                        min_component_pixels=min_component_pixels,
-                    )
-                elif accessory_extraction in ("camera", "ukulele"):
-                    try:
-                        from .strapped import extract_camera_cell, extract_ukulele_cell
-                    except ImportError:  # pragma: no cover - direct CLI invocation
-                        from strapped import extract_camera_cell, extract_ukulele_cell  # type: ignore
-                    extractor = extract_camera_cell if accessory_extraction == "camera" else extract_ukulele_cell
-                    acc_cell = extractor(
+                if accessory_extraction == "eyewear":
+                    acc_cell = extract_eyewear_cell(
                         get_cell(reg_arr, row, col),
                         get_cell(base_arr, row, col),
-                        get_cell_region(roi_regions, presentation, row, col),
-                        row,
-                        roi_mask=roi_mask,
-                    )
-                elif accessory_extraction == "headset":
-                    acc_cell = clean_headset_cell(acc_cell)
-                elif accessory_extraction in ("held", "headwear"):
-                    acc_cell = clean_held_accessory_cell(
-                        acc_cell,
-                        get_cell(base_arr, row, col),
-                    )
-                elif accessory_extraction == "eyewear":
-                    # Temple arms seen from behind are close in colour to the hair,
-                    # so eyewear uses a tighter match distance than the held default.
-                    # The shared held default is left unchanged.
-                    acc_cell = clean_held_accessory_cell(
-                        acc_cell,
-                        get_cell(base_arr, row, col),
+                        alpha_delta_thresh=alpha_delta_thresh,
                         match_distance=EYEWEAR_MATCH_DISTANCE,
+                        roi_mask=roi_mask,
                     )
-                elif accessory_extraction != "diff":
-                    raise ValueError(f"Unsupported accessory extraction: {accessory_extraction!r}")
+                elif accessory_extraction == "jewelry":
+                    acc_cell = extract_jewelry_cell(
+                        get_cell(reg_arr, row, col),
+                        get_cell(base_arr, row, col),
+                        alpha_delta_thresh=alpha_delta_thresh,
+                        roi_mask=roi_mask,
+                    )
+                else:
+                    acc_cell = extract_accessory_cell(
+                        get_cell(reg_arr, row, col),
+                        get_cell(base_arr, row, col),
+                        alpha_delta_thresh=alpha_delta_thresh,
+                        color_delta_thresh=color_delta_thresh,
+                        min_component_pixels=min_component_pixels,
+                        roi_mask=roi_mask,
+                    )
+                    if accessory_extraction == "hat":
+                        if not accessory_palette:
+                            raise ValueError("hat extraction requires --palette-hint")
+                        acc_cell = extract_hat_cell(
+                            get_cell(reg_arr, row, col),
+                            get_cell_region(roi_regions, presentation, row, col),
+                            accessory_palette,
+                            roi_mask=roi_mask,
+                        )
+                    elif accessory_extraction == "scarf":
+                        if not accessory_palette:
+                            raise ValueError("scarf extraction requires --palette-hint")
+                        acc_cell = extract_scarf_cell(
+                            get_cell(reg_arr, row, col),
+                            accessory_palette,
+                            roi_mask=roi_mask,
+                            min_component_pixels=min_component_pixels,
+                        )
+                    elif accessory_extraction in ("camera", "ukulele"):
+                        try:
+                            from .strapped import extract_camera_cell, extract_ukulele_cell
+                        except ImportError:  # pragma: no cover - direct CLI invocation
+                            from strapped import extract_camera_cell, extract_ukulele_cell  # type: ignore
+                        extractor = extract_camera_cell if accessory_extraction == "camera" else extract_ukulele_cell
+                        acc_cell = extractor(
+                            get_cell(reg_arr, row, col),
+                            get_cell(base_arr, row, col),
+                            get_cell_region(roi_regions, presentation, row, col),
+                            row,
+                            roi_mask=roi_mask,
+                        )
+                    elif accessory_extraction == "headset":
+                        acc_cell = clean_headset_cell(acc_cell)
+                    elif accessory_extraction in ("held", "headwear"):
+                        acc_cell = clean_held_accessory_cell(
+                            acc_cell,
+                            get_cell(base_arr, row, col),
+                        )
+                    elif accessory_extraction != "diff":
+                        raise ValueError(f"Unsupported accessory extraction: {accessory_extraction!r}")
                 set_cell(out_arr, row, col, acc_cell)
         return Image.fromarray(out_arr, mode="RGBA")
 
@@ -1442,6 +1809,9 @@ def extract_region_sheet(
                         cell_region,
                         mask,
                         start_y,
+                        clean_hem=clean_hem,
+                        presentation=presentation,
+                        row=row,
                     )
             elif slot == "hair_front":
                 hair_comp = _extract_hair_component_mask(cell, presentation, row, cell_region)
