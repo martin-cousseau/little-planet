@@ -144,6 +144,7 @@ export function Phase23Layer({ rendererRef, grid, inspectorOpen = false }: Phase
   const close = useFeatureUi((state) => state.close);
   const [gymOpen, setGymOpen] = useState(false);
   const wasGymOpenRef = useRef(false);
+  const lifeHubButtonRef = useRef<HTMLButtonElement | null>(null);
   const pinPlacementMode = usePinStore((state) => state.placementMode);
   const spaceId = useWorldStore((state) => state.spaceId);
   const userId = useWorldStore((state) => state.userId);
@@ -207,6 +208,10 @@ export function Phase23Layer({ rendererRef, grid, inspectorOpen = false }: Phase
     setGymOpen((wasOpen) => !wasOpen);
   }, []);
 
+  const closeLife = useCallback(() => {
+    if (useFeatureUi.getState().panel === 'life') close();
+  }, [close]);
+
   return (
     <>
       <div className="pointer-events-none absolute inset-0 isolate z-[1] overflow-hidden">
@@ -223,6 +228,7 @@ export function Phase23Layer({ rendererRef, grid, inspectorOpen = false }: Phase
           {DOCK.map(({ panel: target, label, icon: Icon }) => (
             <button
               key={target}
+              ref={target === 'life' ? lifeHubButtonRef : undefined}
               type="button"
               onClick={() => toggle(target)}
               aria-expanded={panel === target}
@@ -251,7 +257,9 @@ export function Phase23Layer({ rendererRef, grid, inspectorOpen = false }: Phase
 
       {panel === 'build' && <BuildModeDrawer onClose={close} />}
       {panel === 'pets' && <PetsDrawer onClose={close} />}
-      {panel === 'life' && <LifeModulesDrawer onClose={close} />}
+      {panel === 'life' && (
+        <LifeModulesDrawer onClose={closeLife} fallbackFocusRef={lifeHubButtonRef} />
+      )}
       <DailyCheckInPrompt blocked={gymOpen || inspectorOpen} />
       <GymTrackerModal
         isOpen={gymOpen}

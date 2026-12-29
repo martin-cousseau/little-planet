@@ -157,6 +157,29 @@ body {
     font-variant-numeric: tabular-nums;
   }
 
+  /* Normalize iOS WebKit intrinsic date sizing so native date inputs never overflow grid/flex tracks. */
+  input[type='date'] {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  @supports (-webkit-touch-callout: none) {
+    input[type='date'] {
+      -webkit-appearance: none;
+      appearance: none;
+    }
+
+    input[type='date']::-webkit-date-and-time-value {
+      min-width: 0;
+      max-width: 100%;
+      text-align: left;
+      margin: 0;
+    }
+  }
+
   /*
    * What one speaker says, over --x. It may use the screen from --from to --to.
    * When someone else (at --other) speaks too, each keeps to their own side, so

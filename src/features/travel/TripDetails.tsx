@@ -226,7 +226,7 @@ export function TripDetails({
         {/* Inline mark-completed flow for active stays */}
         {completing && trip.status === 'active' && !isArchived && canEdit && (
           <div className="space-y-3 rounded-2xl border border-[var(--travel-sage)]/35 bg-[var(--travel-sage)]/10 p-4">
-            <label className="block text-[12px] font-semibold text-[var(--travel-ink)]">
+            <label className="block min-w-0 text-[12px] font-semibold text-[var(--travel-ink)]">
               Departure date
               <input
                 type="date"

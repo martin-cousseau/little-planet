@@ -1,16 +1,19 @@
 'use client';
 
+import { useEffect, useRef } from 'react';
 import { PencilIcon } from '@/hud/icons';
 import { useWorldStore } from '@/store/worldStore';
 import { audioEngine } from '@/lib/audio';
 import { DAILY_CHECKIN_COIN_REWARD, usePlanetRewardsStore } from '../rewards/checkinRewards';
 import { TrashIcon } from '../shared/icons';
 import {
-  DeleteButton, Empty, Field, Group, ICON_BUTTON, NumberInput, PRIMARY_BUTTON, QUIET, SectionTitle,
+  DeleteButton, Empty, Field, Group, ICON_BUTTON, PRIMARY_BUTTON, QUIET, SectionTitle,
   TextArea, TextInput, Toggle,
 } from '../shared/ui';
 import { useLifeStore } from './lifeStore';
 import { formatDay, MoodFace, Tag, today, useDraft, useSave } from './panelKit';
+import { formatSleepDuration } from './sleepDuration';
+import { SleepDurationPicker } from './SleepDurationPicker';
 import { CHECKIN_MOODS, LIMITS, type CheckinInput, type DailyCheckin } from './types';
 
 const RECENT = 7;
@@ -42,7 +45,7 @@ function Entry({ row, mine, onEdit }: { row: DailyCheckin; mine: boolean; onEdit
           {mood} <span className={`font-normal ${QUIET}`}>· {formatDay(row.checkin_date)}</span>
         </p>
         <p className={`lp-tabular mt-0.5 text-xs ${QUIET}`}>
-          Energy {row.energy} of 5{row.sleep_hours !== null && ` · ${row.sleep_hours} h sleep`}
+          Energy {row.energy} of 5{row.sleep_hours !== null && ` · ${formatSleepDuration(row.sleep_hours)} sleep`}
         </p>
         {row.note && <p className="mt-1.5 whitespace-pre-wrap break-words text-[13px] leading-relaxed">{row.note}</p>}
         {mine && !row.shared_with_partner && <p className="mt-1.5"><Tag>Only you</Tag></p>}
@@ -62,12 +65,42 @@ function Entry({ row, mine, onEdit }: { row: DailyCheckin; mine: boolean; onEdit
   );
 }
 
-export function CheckInPanel() {
+export interface CheckInPanelProps {
+  /** Called after a check-in create or update succeeds while the panel is still mounted. */
+  onSaved?: () => void;
+}
+
+export function CheckInPanel({ onSaved }: CheckInPanelProps = {}) {
   const checkins = useLifeStore((state) => state.checkins);
   const ownerId = useLifeStore((state) => state.ownerId);
   const partner = useWorldStore((state) => state.partnerNickname);
   const { draft, open, close } = useDraft<CheckinInput>('checkin');
-  const { saving, save } = useSave(close);
+  const mountedRef = useRef(true);
+  const onSavedRef = useRef(onSaved);
+  const submittedDraftRef = useRef<CheckinInput | undefined>(undefined);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    onSavedRef.current = onSaved;
+  }, [onSaved]);
+
+  const { saving, save } = useSave(() => {
+    if (mountedRef.current) {
+      close();
+      onSavedRef.current?.();
+    } else if (
+      submittedDraftRef.current !== undefined &&
+      useLifeStore.getState().drafts.checkin === submittedDraftRef.current
+    ) {
+      close();
+    }
+  });
 
   const mine = checkins.filter((row) => row.user_id === ownerId);
   const theirs = checkins.filter((row) => row.user_id !== ownerId);
@@ -93,6 +126,7 @@ export function CheckInPanel() {
         className="space-y-5"
         onSubmit={(event) => {
           event.preventDefault();
+          submittedDraftRef.current = draft;
           void save(() => saveWithCoinSound(form));
         }}
       >
@@ -137,26 +171,24 @@ export function CheckInPanel() {
             ))}
           </div>
         </Group>
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Day">
-            <TextInput
-              type="date" required max={day} value={form.checkin_date}
-              onChange={(event) => {
-                const next = event.target.value;
-                if (!next) return;
-                const existing = on(next);
-                // Another day brings up what was saved for it.
-                open(existing ? inputOf(existing) : { ...form, checkin_date: next });
-              }}
-            />
-          </Field>
-          <Field label="Sleep" hint="hours">
-            <NumberInput
-              min={0} max={24} step={0.25} placeholder="7.5" value={form.sleep_hours}
-              onValue={(sleep_hours) => patch({ sleep_hours })}
-            />
-          </Field>
-        </div>
+        <Field label="Day">
+          <TextInput
+            type="date" required max={day} value={form.checkin_date}
+            onChange={(event) => {
+              const next = event.target.value;
+              if (!next) return;
+              const existing = on(next);
+              // Another day brings up what was saved for it.
+              open(existing ? inputOf(existing) : { ...form, checkin_date: next });
+            }}
+          />
+        </Field>
+        <Group label="Sleep">
+          <SleepDurationPicker
+            value={form.sleep_hours}
+            onChange={(sleep_hours) => patch({ sleep_hours })}
+          />
+        </Group>
         <Field label="Note">
           <TextArea
             value={form.note ?? ''} maxLength={LIMITS.notes} placeholder="Anything on your mind?"

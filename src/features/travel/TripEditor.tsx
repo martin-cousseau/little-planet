@@ -406,7 +406,7 @@ export function TripEditor({
 
         {/* Dates */}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <label className="block text-[12px] font-semibold text-[var(--travel-muted)]">
+          <label className="block min-w-0 text-[12px] font-semibold text-[var(--travel-muted)]">
             Arrival
             <input
               type="date"
@@ -421,7 +421,7 @@ export function TripEditor({
             />
           </label>
 
-          <label className="block text-[12px] font-semibold text-[var(--travel-muted)]">
+          <label className="block min-w-0 text-[12px] font-semibold text-[var(--travel-muted)]">
             Departure{' '}
             <span className="font-normal">
               {status === 'completed' ? '(required)' : '(optional)'}

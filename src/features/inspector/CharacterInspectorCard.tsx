@@ -10,6 +10,7 @@ import { KissHeartIcon } from '../interactions/icons';
 import { DumbbellIcon, MoonIcon, SproutIcon, TargetIcon } from '../shared/icons';
 import { ICON_BUTTON, PRIMARY_BUTTON, QUIET, QUIET_BUTTON } from '../shared/ui';
 import { formatDay, MoodFace } from '../life/panelKit';
+import { formatSleepDuration } from '../life/sleepDuration';
 import { BedIcon, BoltIcon, DropletIcon, NoteIcon } from './icons';
 import type {
   CharacterInspectorViewModel, InspectorCheckin, InspectorCycle, InspectorEphemeralMood,
@@ -235,7 +236,7 @@ function CheckinSection({
             <Stat icon={<BoltIcon size={12} />} label="Energy" value={`${checkin.energy}/5`} />
             <Stat
               icon={<BedIcon size={12} />} label="Sleep"
-              value={checkin.sleepHours === null ? '—' : `${checkin.sleepHours} h`}
+              value={checkin.sleepHours === null ? '—' : formatSleepDuration(checkin.sleepHours, { compact: true })}
             />
           </dl>
           {checkin.note && (

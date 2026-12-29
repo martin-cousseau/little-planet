@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState, type ComponentType } from 'react';
+import { useEffect, useMemo, useState, type ComponentType, type RefObject } from 'react';
 import { resolveNb3Presentation } from '@/engine/paperDoll';
 import { useWorldStore } from '@/store/worldStore';
 import { useTasksStore } from '@/stores/useTasksStore';
@@ -26,7 +26,13 @@ const TABS: readonly (TabItem<LifeTab> & { title: string; Panel: ComponentType }
   { id: 'cycle', label: 'Cycle', title: 'Cycle tracker', icon: MoonIcon, Panel: CyclePanel },
 ];
 
-export function LifeModulesDrawer({ onClose }: { onClose: () => void }) {
+export interface LifeModulesDrawerProps {
+  onClose: () => void;
+  /** Fallback focus target when the original opener is unavailable on close. */
+  fallbackFocusRef?: RefObject<HTMLElement | null>;
+}
+
+export function LifeModulesDrawer({ onClose, fallbackFocusRef }: LifeModulesDrawerProps) {
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
   const tab = useFeatureUi((state) => state.lifeTab);
   const setTab = useFeatureUi((state) => state.setLifeTab);
@@ -63,6 +69,7 @@ export function LifeModulesDrawer({ onClose }: { onClose: () => void }) {
       placement="side"
       width={isGoalsTab ? 'wide' : 'default'}
       onClose={onClose}
+      fallbackFocusRef={fallbackFocusRef}
       onEscape={() => {
         if (!analyticsOpen) return false;
         setAnalyticsOpen(false);
@@ -92,7 +99,9 @@ export function LifeModulesDrawer({ onClose }: { onClose: () => void }) {
       <DrawerBody key={activeTab} labelledBy={`lp-life-${activeTab}`}>
         {loading && activeTab !== 'health'
           ? <p role="status" className="py-6 text-center text-[13px] text-[var(--lp-glass-muted)]">Loading…</p>
-          : <Panel />}
+          : activeTab === 'checkin'
+            ? <CheckInPanel onSaved={onClose} />
+            : <Panel />}
       </DrawerBody>
       {analyticsOpen && (
         <AnalyticsDashboard onClose={() => setAnalyticsOpen(false)} />

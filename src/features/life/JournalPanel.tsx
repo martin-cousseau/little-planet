@@ -90,7 +90,7 @@ function JournalForm({ identity }: { identity: JournalIdentity }) {
         void save(() => createJournalEntry(input));
       }}
     >
-      <div className="grid grid-cols-[1fr_140px] gap-3">
+      <div className="grid grid-cols-[minmax(0,1fr)_140px] gap-3">
         <Field label="Title" hint="optional">
           <TextInput
             value={draft.title}

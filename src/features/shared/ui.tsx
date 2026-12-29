@@ -1,7 +1,7 @@
 'use client';
 
 import {
-  useEffect, useId, useRef, useState, type ComponentPropsWithRef, type ReactNode,
+  useEffect, useId, useRef, useState, type ComponentPropsWithRef, type ReactNode, type RefObject,
   type TextareaHTMLAttributes, type InputHTMLAttributes,
 } from 'react';
 import { createPortal } from 'react-dom';
@@ -32,6 +32,8 @@ interface DrawerProps {
   closeButton?: boolean;
   /** What Escape does first. True means that it has been dealt with. */
   onEscape?: () => boolean;
+  /** Fallback element to focus on close when the original opener is missing, body, or disconnected. */
+  fallbackFocusRef?: RefObject<HTMLElement | null>;
   children: ReactNode;
 }
 
@@ -40,18 +42,44 @@ interface DrawerProps {
  * on the body, because the stage takes every wheel and pinch for the camera.
  */
 export function GlassDrawer({
-  title, onClose, actions, placement, width = 'default', closeButton = true, onEscape, children,
+  title, onClose, actions, placement, width = 'default', closeButton = true, onEscape, fallbackFocusRef, children,
 }: DrawerProps) {
   const ref = useRef<HTMLElement>(null);
+  const fallbackFocusPropRef = useRef(fallbackFocusRef);
   const titleId = useId();
   const keyboardInset = useVisualViewportInset();
+
+  useEffect(() => {
+    fallbackFocusPropRef.current = fallbackFocusRef;
+  }, [fallbackFocusRef]);
 
   // The keyboard goes in with the player, and back to the button they came from.
   useEffect(() => {
     const opener = document.activeElement;
     ref.current?.focus({ preventScroll: true });
     return () => {
-      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+      const active = document.activeElement;
+      const focusMovedOutside =
+        active instanceof HTMLElement &&
+        active.isConnected &&
+        active !== document.body &&
+        active !== document.documentElement;
+      if (focusMovedOutside) return;
+
+      const canRestoreOpener =
+        opener instanceof HTMLElement &&
+        opener.isConnected &&
+        opener !== document.body &&
+        opener !== document.documentElement;
+      if (canRestoreOpener) {
+        opener.focus({ preventScroll: true });
+        return;
+      }
+
+      const fallback = fallbackFocusPropRef.current?.current;
+      if (fallback instanceof HTMLElement && fallback.isConnected) {
+        fallback.focus({ preventScroll: true });
+      }
     };
   }, []);
 
