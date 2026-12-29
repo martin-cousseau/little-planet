@@ -210,6 +210,16 @@ describe('undo', () => {
     expect(row(MINE)).toBeUndefined();
   });
 
+  it('does not bring back an item that both have removed', async () => {
+    store().selectPlacement(MINE);
+    database.change((rows) => rows.filter(({ id }) => id !== MINE));
+    store().removeSelected();
+    await settled();
+    expect(store()).toMatchObject({ notice: null, undoStack: [] });
+    expect(store().undo()).toBe(false);
+    expect(saved(MINE)).toBeUndefined();
+  });
+
   it('brings a removed item back under its own id, also before it was gone from the server', async () => {
     store().selectPlacement(MINE);
     store().removeSelected();

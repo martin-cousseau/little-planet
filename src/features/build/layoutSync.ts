@@ -202,7 +202,9 @@ export class LayoutSync {
     for (const op of committed?.ops ?? []) {
       const key = opKey(op);
       const revision = revisionOf(snapshot, key);
-      const ours = op.kind === 'furniture.delete' ? revision === null : revision === snapshot.committedRevision;
+      // Nothing was committed if somebody else had removed it already.
+      const ours = snapshot.committedRevision !== null &&
+        (op.kind === 'furniture.delete' ? revision === null : revision === snapshot.committedRevision);
       if (ours) foreign.delete(key);
     }
     if (foreign.size > 0) this.events.onForeignChange(foreign);
