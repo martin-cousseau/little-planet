@@ -541,6 +541,81 @@
         "male": "/assets/characters/wardrobe/male_shoes_two-tone-saddle-boots_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_shoes_two-tone-saddle-boots_nb3_4x3.png"
       }
+    },
+    {
+      "id": "racing-stripe-track-top",
+      "slot": "top",
+      "label": "Racing-Stripe Track Top",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "sportive",
+      "paletteHint": "#445670",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_top_racing-stripe-track-top_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_top_racing-stripe-track-top_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "numbered-cycling-jersey",
+      "slot": "top",
+      "label": "Numbered Cycling Jersey",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "sportive",
+      "paletteHint": "#D89A3F",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_top_numbered-cycling-jersey_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_top_numbered-cycling-jersey_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "cable-trim-tennis-pullover",
+      "slot": "top",
+      "label": "Cable-Trim Tennis Pullover",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "sportive",
+      "paletteHint": "#F2EAD9",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_top_cable-trim-tennis-pullover_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_top_cable-trim-tennis-pullover_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "side-snap-track-pants",
+      "slot": "bottom",
+      "label": "Side-Snap Track Pants",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "sportive",
+      "paletteHint": "#445670",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_bottom_side-snap-track-pants_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_bottom_side-snap-track-pants_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "striped-rugby-shorts",
+      "slot": "bottom",
+      "label": "Striped Rugby Shorts",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "sportive",
+      "paletteHint": "#4E6B55",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_bottom_striped-rugby-shorts_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_bottom_striped-rugby-shorts_nb3_4x3.png"
+      }
     }
   ],
   "sets": [
