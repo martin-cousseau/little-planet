@@ -5,6 +5,7 @@
  */
 
 import { resolvePetCoat } from '@/engine/petPalettes';
+import { PET_ADOPTION_COST } from '@/lib/petAdoptionCost';
 
 export type User = { id: string; email?: string };
 
@@ -97,6 +98,7 @@ export type Pet = {
   mood: PetMood;
   energy: number;
   last_petted_at: string | null;
+  neglect_clock_floor?: string | null;
   created_by: string | null;
   dying_at: string | null;
   death_reason: PetDeathReason | null;
@@ -117,12 +119,24 @@ export type AdoptPetInput = {
   name: string;
   x: number;
   y: number;
+  expectedCost?: number | null;
 };
 
 export type AdoptPetResult = {
   charged: boolean;
   pet: Pet | null;
   balance: number;
+  cost?: number;
+  adoptionPrice?: number;
+};
+
+export type PetAdoptionQuote = {
+  price: number;
+  base_cost: number;
+  surcharge: number;
+  neglect_deaths: number;
+  settled_count: number;
+  server_now: string;
 };
 
 export type BeginPetDeathResult = {
@@ -1187,6 +1201,7 @@ export function normalizePetRow(raw: Record<string, unknown>): Pet {
     mood,
     energy: toFiniteNumber(raw.energy, 80),
     last_petted_at: toNullableString(raw.last_petted_at),
+    neglect_clock_floor: toNullableString(raw.neglect_clock_floor),
     created_by: toNullableString(raw.created_by),
     dying_at: toNullableString(raw.dying_at),
     death_reason: normalizePetDeathReason(raw.death_reason),
@@ -1198,22 +1213,79 @@ export function normalizePetRow(raw: Record<string, unknown>): Pet {
 }
 
 /**
- * Atomically charges `PET_ADOPTION_COST` from the space balance and inserts the pet row.
- * Uses `petId` as both primary key and idempotency key so retries never double-charge.
+ * Settles any overdue neglected pets in `spaceId` on Postgres and returns the
+ * current server-computed pet adoption quote (`base_cost + surcharge * deaths`).
+ */
+export async function getPetAdoptionQuote(spaceId: string): Promise<PetAdoptionQuote> {
+  const result = await call<unknown>('rpc', {
+    name: 'get_pet_adoption_quote',
+    args: { p_space_id: spaceId },
+  });
+  const record = Array.isArray(result) ? result[0] : result;
+  if (!record || typeof record !== 'object' || Array.isArray(record)) {
+    throw new RequestError(502, 'Malformed adoption quote response.', 'INVALID_QUOTE_RESPONSE');
+  }
+  const raw = record as Record<string, unknown>;
+  const price = raw.price;
+  const baseCost = raw.base_cost;
+  const surcharge = raw.surcharge;
+  const neglectDeaths = raw.neglect_deaths;
+  const settledCount = raw.settled_count ?? 0;
+  const serverNow = raw.server_now;
+  if (
+    typeof price !== 'number' ||
+    !Number.isSafeInteger(price) ||
+    price < PET_ADOPTION_COST ||
+    typeof baseCost !== 'number' ||
+    !Number.isSafeInteger(baseCost) ||
+    baseCost <= 0 ||
+    typeof surcharge !== 'number' ||
+    !Number.isSafeInteger(surcharge) ||
+    surcharge < 0 ||
+    typeof neglectDeaths !== 'number' ||
+    !Number.isSafeInteger(neglectDeaths) ||
+    neglectDeaths < 0 ||
+    typeof settledCount !== 'number' ||
+    !Number.isSafeInteger(settledCount) ||
+    settledCount < 0
+  ) {
+    throw new RequestError(502, 'Malformed adoption quote response.', 'INVALID_QUOTE_RESPONSE');
+  }
+  return {
+    price,
+    base_cost: baseCost,
+    surcharge,
+    neglect_deaths: neglectDeaths,
+    settled_count: settledCount,
+    server_now:
+      typeof serverNow === 'string' && serverNow.length > 0
+        ? serverNow
+        : new Date().toISOString(),
+  };
+}
+
+/**
+ * Atomically settles neglected pets, charges the server-computed adoption price
+ * from the space balance, and inserts the pet row. Uses `petId` as both primary
+ * key and idempotency key so retries never double-charge.
  */
 export async function adoptPetRpc(input: AdoptPetInput): Promise<AdoptPetResult> {
+  const args: Record<string, unknown> = {
+    p_space_id: input.spaceId,
+    p_pet_id: input.petId,
+    p_world_id: input.worldId,
+    p_species: input.species,
+    p_variant: input.variant,
+    p_name: input.name,
+    p_x: input.x,
+    p_y: input.y,
+  };
+  if (input.expectedCost !== undefined) {
+    args.p_expected_cost = input.expectedCost;
+  }
   const result = await call<unknown>('rpc', {
     name: 'adopt_pet',
-    args: {
-      p_space_id: input.spaceId,
-      p_pet_id: input.petId,
-      p_world_id: input.worldId,
-      p_species: input.species,
-      p_variant: input.variant,
-      p_name: input.name,
-      p_x: input.x,
-      p_y: input.y,
-    },
+    args,
   });
   if (!result || typeof result !== 'object' || Array.isArray(result)) {
     throw new RequestError(502, 'Malformed adoption response.', 'INVALID_ADOPTION_RESPONSE');
@@ -1229,6 +1301,17 @@ export async function adoptPetRpc(input: AdoptPetInput): Promise<AdoptPetResult>
   ) {
     throw new RequestError(502, 'Malformed adoption response.', 'INVALID_ADOPTION_RESPONSE');
   }
+  const cost =
+    typeof record.cost === 'number' && Number.isSafeInteger(record.cost) && record.cost > 0
+      ? record.cost
+      : undefined;
+  const adoptionPrice =
+    typeof record.adoption_price === 'number' &&
+    Number.isSafeInteger(record.adoption_price) &&
+    record.adoption_price >= PET_ADOPTION_COST
+      ? record.adoption_price
+      : undefined;
+
   if (record.pet === null) {
     if (record.charged) {
       throw new RequestError(502, 'Malformed adoption response.', 'INVALID_ADOPTION_RESPONSE');
@@ -1237,6 +1320,8 @@ export async function adoptPetRpc(input: AdoptPetInput): Promise<AdoptPetResult>
       charged: false,
       pet: null,
       balance: record.balance,
+      ...(cost !== undefined ? { cost } : {}),
+      ...(adoptionPrice !== undefined ? { adoptionPrice } : {}),
     };
   }
   if (typeof record.pet !== 'object' || Array.isArray(record.pet)) {
@@ -1261,6 +1346,8 @@ export async function adoptPetRpc(input: AdoptPetInput): Promise<AdoptPetResult>
     charged: record.charged,
     pet: normalizePetRow(rawPet),
     balance: record.balance,
+    ...(cost !== undefined ? { cost } : {}),
+    ...(adoptionPrice !== undefined ? { adoptionPrice } : {}),
   };
 }
 

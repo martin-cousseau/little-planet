@@ -4,14 +4,24 @@ import type { Pet } from '@/lib/supabase/client';
 export const PET_NEGLECT_LIFETIME_HOURS = 36;
 export const PET_NEGLECT_LIFETIME_MS = PET_NEGLECT_LIFETIME_HOURS * 60 * 60 * 1000;
 
-export type PetLifeTimestamps = Pick<Pet, 'last_petted_at' | 'created_at'>;
+export type PetLifeTimestamps = Pick<Pet, 'last_petted_at' | 'created_at'> & {
+  neglect_clock_floor?: string | null;
+};
 
-/** Returns the reference timestamp (ms) used for silent neglect decay. */
+/**
+ * Returns the reference timestamp (ms) used for silent neglect decay,
+ * honoring any server-assigned grandfather floor (`neglect_clock_floor`).
+ */
 export function petReferenceTimestampMs(pet: PetLifeTimestamps): number | null {
   const raw = pet.last_petted_at ?? pet.created_at;
-  if (!raw) return null;
-  const parsed = Date.parse(raw);
-  return Number.isFinite(parsed) ? parsed : null;
+  const baseMs = raw ? Date.parse(raw) : NaN;
+  const floorMs = pet.neglect_clock_floor ? Date.parse(pet.neglect_clock_floor) : NaN;
+  const hasBase = Number.isFinite(baseMs);
+  const hasFloor = Number.isFinite(floorMs);
+  if (hasBase && hasFloor) return Math.max(baseMs, floorMs);
+  if (hasBase) return baseMs;
+  if (hasFloor) return floorMs;
+  return null;
 }
 
 /**

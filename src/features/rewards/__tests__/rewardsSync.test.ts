@@ -218,6 +218,13 @@ describe('rewardsSync payload parsers & two-client convergence', () => {
     ).toBeNull();
     expect(
       parseSpaceSyncVersion(
+        { new: { space_id: 'space-a', stream: 'pet_deaths', revision: '7' } } as never,
+        'space-a',
+        'pet_deaths',
+      ),
+    ).toBe(7);
+    expect(
+      parseSpaceSyncVersion(
         { new: { space_id: 'space-a', stream: 'pet_removals', revision: 4 } } as never,
         'space-a',
         'coins',

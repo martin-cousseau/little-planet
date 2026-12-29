@@ -474,6 +474,100 @@ describe('store', () => {
     expect(petStore.getState().pendingAdoption).toBeNull();
     expect(petStore.getState().adoptionError?.code).toBe('INSUFFICIENT_COINS');
   });
+
+  it('clears pendingAdoption on PRICE_CHANGED, refreshes quote, and uses the new price on the next tap', async () => {
+    const serverPrice = 30;
+    let serverBalance = 100;
+    const sentExpectedCosts: Array<unknown> = [];
+    const storage = makeMemoryStorage();
+
+    mockProxy((call) => {
+      if (call.action === 'rpc' && call.name === 'get_space_coin_balance') return serverBalance;
+      if (call.action === 'rpc' && call.name === 'get_pet_adoption_quote') {
+        return {
+          price: serverPrice,
+          base_cost: 20,
+          surcharge: 10,
+          neglect_deaths: (serverPrice - 20) / 10,
+          settled_count: 0,
+          server_now: '2026-12-28T12:00:00.000Z',
+        };
+      }
+      if (call.action === 'rpc' && call.name === 'adopt_pet') {
+        sentExpectedCosts.push(call.args?.p_expected_cost);
+        if (call.args?.p_expected_cost !== serverPrice) {
+          throw { status: 400, code: 'PRICE_CHANGED', message: 'PRICE_CHANGED' };
+        }
+        serverBalance -= serverPrice;
+        return {
+          charged: true,
+          cost: serverPrice,
+          adoption_price: serverPrice,
+          balance: serverBalance,
+          pet: {
+            id: call.args?.p_pet_id,
+            space_id: SCOPE.spaceId,
+            world_id: SCOPE.worldId,
+            species: call.args?.p_species,
+            species_id: call.args?.p_species,
+            variant: call.args?.p_variant,
+            name: call.args?.p_name,
+            x: call.args?.p_x,
+            y: call.args?.p_y,
+            created_at: '2026-12-28T12:00:00.000Z',
+            updated_at: '2026-12-28T12:00:00.000Z',
+          },
+        };
+      }
+      return [];
+    });
+
+    const ids = ['00000000-0000-4000-8000-000000000401', '00000000-0000-4000-8000-000000000402'];
+    let idx = 0;
+    const petStore = createPetStore({
+      newPetId: () => ids[idx++]!,
+      pendingStorage: storage,
+    });
+    await usePlanetRewardsStore.getState().hydrate(SCOPE);
+    await petStore.getState().hydrate(SCOPE);
+
+    // Simulate client holding a stale 20-coin quote while server price moved to 30.
+    petStore.setState({ adoptionPrice: 20 });
+    const failed = await petStore.getState().adoptPet({ species: 'cat', name: 'Miso' });
+    expect(failed).toBeNull();
+    expect(sentExpectedCosts).toEqual([20]);
+    expect(serverBalance).toBe(100);
+    // Pending frozen request MUST be cleared (no retry loop on old 20-coin quote).
+    expect(petStore.getState().pendingAdoption).toBeNull();
+    expect(petStore.getState().adoptionError).toEqual({
+      code: 'PRICE_CHANGED',
+      message: 'The adoption price changed. Review the new price and try again.',
+      canRetrySameKey: false,
+    });
+    // Quote was refreshed automatically to 30.
+    expect(petStore.getState().adoptionPrice).toBe(30);
+
+    // Next tap sends the refreshed 30-coin quote with a fresh petId and succeeds!
+    const adopted = await petStore.getState().adoptPet({ species: 'cat', name: 'Miso' });
+    expect(adopted?.id).toBe(ids[1]);
+    expect(sentExpectedCosts).toEqual([20, 30]);
+    expect(serverBalance).toBe(70);
+  });
+
+  it('falls back to base cost 20 when get_pet_adoption_quote RPC is missing (PGRST202 / 42883)', async () => {
+    for (const code of ['PGRST202', '42883']) {
+      mockProxy((call) => {
+        if (call.action === 'rpc' && call.name === 'get_pet_adoption_quote') {
+          throw { status: 404, code, message: 'not found' };
+        }
+        return [];
+      });
+      const petStore = createPetStore({ pendingStorage: makeMemoryStorage() });
+      await petStore.getState().hydrate(SCOPE);
+      expect(petStore.getState().adoptionPrice).toBe(PET_ADOPTION_COST);
+      expect(petStore.getState().notice).toBeNull();
+    }
+  });
 });
 
 describe('roaming', () => {

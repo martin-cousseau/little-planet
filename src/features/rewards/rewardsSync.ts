@@ -39,13 +39,13 @@ export function parseBalanceChangedHint(value: unknown): BalanceChangedHint | nu
 
 /**
  * Validates an incoming `public.space_sync_versions` row payload for a given
- * space and stream (`'coins'` or `'pet_removals'`). Handles both JS numbers
- * and decimal string bigints returned by Realtime.
+ * space and stream (`'coins'`, `'pet_removals'`, or `'pet_deaths'`). Handles
+ * both JS numbers and decimal string bigints returned by Realtime.
  */
 export function parseSpaceSyncVersion(
   payload: RealtimePostgresChangesPayload<Record<string, unknown>>,
   expectedSpaceId: string,
-  expectedStream: 'coins' | 'pet_removals',
+  expectedStream: 'coins' | 'pet_removals' | 'pet_deaths',
 ): number | null {
   const row = payload.new;
   if (typeof row !== 'object' || row === null || Array.isArray(row)) return null;

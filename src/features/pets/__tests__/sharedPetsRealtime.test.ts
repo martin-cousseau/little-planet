@@ -5,7 +5,7 @@ import { createAtriumWorld } from '@/engine/atriumWorld';
 import { PetSimulationController } from '@/engine/petSimController';
 import type { PetDeathStage } from '@/engine/types';
 import { ReaperAudioController, type ReaperSoundPlayer } from '@/lib/audio/reaper';
-import { PET_ADOPTION_COST } from '@/lib/petAdoptionCost';
+import { PET_ADOPTION_COST, PET_ADOPTION_DEATH_SURCHARGE } from '@/lib/petAdoptionCost';
 import {
   normalizePetRow,
   RequestError,
@@ -13,6 +13,7 @@ import {
   type BeginPetDeathResult,
   type FinalizePetDeathResult,
   type Pet,
+  type PetAdoptionQuote,
   type PetDeathReason,
   type SweepStalePetDeathsResult,
 } from '@/lib/supabase/client';
@@ -103,7 +104,7 @@ class FakePetRealtimeBus {
 
   emitSyncVersion(
     eventType: 'INSERT' | 'UPDATE',
-    row: { space_id: string; stream: 'coins' | 'pet_removals'; revision: number },
+    row: { space_id: string; stream: 'coins' | 'pet_removals' | 'pet_deaths'; revision: number },
   ): void {
     const filter = `space_id=eq.${row.space_id}`;
     for (const ch of this.channels) {
@@ -192,8 +193,9 @@ class FakePetChannel {
  */
 class FakePetsServer {
   readonly rows = new Map<string, Record<string, unknown>>();
-  readonly receipts = new Map<string, { spaceId: string; userId: string; fingerprint: string }>();
+  readonly receipts = new Map<string, { spaceId: string; userId: string; fingerprint: string; cost: number }>();
   readonly balances = new Map<string, number>([[SPACE_ID, 200]]);
+  readonly neglectDeaths = new Map<string, Set<string>>();
   readonly revisions = new Map<string, number>();
   serverNowMs = Date.parse('2026-12-28T16:00:00.000Z');
   deathSeq = 0;
@@ -211,7 +213,57 @@ class FakePetsServer {
     return this.balances.get(spaceId) ?? 0;
   }
 
-  bumpVersion(spaceId: string, stream: 'coins' | 'pet_removals', emit = this.bus.autoEmitWal): number {
+  getNeglectDeathCount(spaceId: string): number {
+    return this.neglectDeaths.get(spaceId)?.size ?? 0;
+  }
+
+  getAdoptionPrice(spaceId: string): number {
+    return PET_ADOPTION_COST + PET_ADOPTION_DEATH_SURCHARGE * this.getNeglectDeathCount(spaceId);
+  }
+
+  recordNeglectDeath(spaceId: string, petId: string): boolean {
+    let set = this.neglectDeaths.get(spaceId);
+    if (!set) {
+      set = new Set();
+      this.neglectDeaths.set(spaceId, set);
+    }
+    if (set.has(petId)) return false;
+    set.add(petId);
+    this.bumpVersion(spaceId, 'pet_deaths', this.bus.autoEmitWal);
+    return true;
+  }
+
+  settleNeglected(spaceId: string): number {
+    let settled = 0;
+    const rows = [...this.rows.values()]
+      .filter((r) => r.space_id === spaceId && r.dying_at === null)
+      .sort((a, b) => String(a.id).localeCompare(String(b.id)));
+    const serverNow = this.nowIso();
+    for (const row of rows) {
+      const refBase = Date.parse(String(row.last_petted_at ?? row.created_at));
+      const floorMs = row.neglect_clock_floor ? Date.parse(String(row.neglect_clock_floor)) : -Infinity;
+      const refMs = Math.max(refBase, floorMs);
+      if (refMs <= this.serverNowMs - PET_NEGLECT_LIFETIME_MS) {
+        const prev = structuredClone(row);
+        row.dying_at = serverNow;
+        row.death_reason = 'neglect';
+        row.killed_by = null;
+        row.death_x = String(row.x);
+        row.death_y = String(row.y);
+        row.death_seq = String(++this.deathSeq);
+        settled += 1;
+        this.recordNeglectDeath(spaceId, String(row.id));
+        if (this.bus.autoEmitWal) this.bus.emitPetChange('UPDATE', row, prev);
+      }
+    }
+    return settled;
+  }
+
+  bumpVersion(
+    spaceId: string,
+    stream: 'coins' | 'pet_removals' | 'pet_deaths',
+    emit = this.bus.autoEmitWal,
+  ): number {
     const key = `${spaceId}:${stream}`;
     const prev = this.revisions.get(key) ?? 0;
     const next = prev + 1;
@@ -257,17 +309,25 @@ class FakePetsServer {
             charged: false,
             pet: currentRow && currentRow.space_id === spaceId ? normalizePetRow(structuredClone(currentRow)) : null,
             balance: this.getBalance(spaceId),
+            cost: existingReceipt.cost,
+            adoptionPrice: this.getAdoptionPrice(spaceId),
           };
         }
 
+        this.settleNeglected(spaceId);
+        const price = this.getAdoptionPrice(spaceId);
+        if (req.expectedCost !== undefined && req.expectedCost !== null && req.expectedCost !== price) {
+          throw new RequestError(400, 'PRICE_CHANGED', 'PRICE_CHANGED');
+        }
+
         const currentBal = this.getBalance(spaceId);
-        if (currentBal < PET_ADOPTION_COST) {
+        if (currentBal < price) {
           throw new RequestError(400, 'INSUFFICIENT_COINS', 'INSUFFICIENT_COINS');
         }
 
-        const nextBal = currentBal - PET_ADOPTION_COST;
+        const nextBal = currentBal - price;
         this.balances.set(spaceId, nextBal);
-        this.receipts.set(`${spaceId}:${req.id}`, { spaceId, userId, fingerprint });
+        this.receipts.set(`${spaceId}:${req.id}`, { spaceId, userId, fingerprint, cost: price });
 
         const nowIso = this.nowIso();
         const stored: Record<string, unknown> = {
@@ -284,6 +344,7 @@ class FakePetsServer {
           affection: 50,
           last_cared_at: null,
           last_petted_at: null,
+          neglect_clock_floor: null,
           mood: 'happy',
           energy: 80,
           created_by: userId,
@@ -307,6 +368,22 @@ class FakePetsServer {
           charged: true,
           pet: normalizePetRow(structuredClone(stored)),
           balance: nextBal,
+          cost: price,
+          adoptionPrice: price,
+        };
+      },
+      getAdoptionQuote: async (scope: FeatureScope): Promise<PetAdoptionQuote | null> => {
+        if (!scope.spaceId) return null;
+        this.rpcLog.push({ name: 'get_pet_adoption_quote', args: { p_space_id: scope.spaceId } });
+        const settledCount = this.settleNeglected(scope.spaceId);
+        const neglectDeaths = this.getNeglectDeathCount(scope.spaceId);
+        return {
+          price: this.getAdoptionPrice(scope.spaceId),
+          base_cost: PET_ADOPTION_COST,
+          surcharge: PET_ADOPTION_DEATH_SURCHARGE,
+          neglect_deaths: neglectDeaths,
+          settled_count: settledCount,
+          server_now: this.nowIso(),
         };
       },
       update: async (_scope: FeatureScope, id: string, patch: Partial<Pet>): Promise<Pet | null> => {
@@ -359,39 +436,44 @@ class FakePetsServer {
           };
         }
 
-        if (reason === 'neglect') {
-          const refIso = String(row.last_petted_at ?? row.created_at);
-          if (Date.parse(refIso) > this.serverNowMs - PET_NEGLECT_LIFETIME_MS) {
-            return {
-              status: 'not_neglected',
-              pet_id: String(row.id),
-              space_id: String(row.space_id),
-              world_id: row.world_id ? String(row.world_id) : null,
-              species: row.species as Pet['species'],
-              name: String(row.name),
-              dying_at: null,
-              death_reason: null,
-              killed_by: null,
-              death_x: null,
-              death_y: null,
-              death_seq: null,
-              last_petted_at: row.last_petted_at ? String(row.last_petted_at) : null,
-              server_now: serverNow,
-            };
-          }
+        const refIso = String(row.last_petted_at ?? row.created_at);
+        const floorMs = row.neglect_clock_floor ? Date.parse(String(row.neglect_clock_floor)) : -Infinity;
+        const isNeglected = Math.max(Date.parse(refIso), floorMs) <= this.serverNowMs - PET_NEGLECT_LIFETIME_MS;
+
+        if (reason === 'neglect' && !isNeglected) {
+          return {
+            status: 'not_neglected',
+            pet_id: String(row.id),
+            space_id: String(row.space_id),
+            world_id: row.world_id ? String(row.world_id) : null,
+            species: row.species as Pet['species'],
+            name: String(row.name),
+            dying_at: null,
+            death_reason: null,
+            killed_by: null,
+            death_x: null,
+            death_y: null,
+            death_seq: null,
+            last_petted_at: row.last_petted_at ? String(row.last_petted_at) : null,
+            server_now: serverNow,
+          };
         }
 
+        const effectiveReason: PetDeathReason = isNeglected ? 'neglect' : reason;
         const prev = structuredClone(row);
         const deathX = Math.round(Math.min(64, Math.max(0, at?.x ?? Number(row.x))) * 100) / 100;
         const deathY = Math.round(Math.min(64, Math.max(0, at?.y ?? Number(row.y))) * 100) / 100;
         const seq = ++this.deathSeq;
         row.dying_at = serverNow;
-        row.death_reason = reason;
-        row.killed_by = reason === 'killed' ? scope.userId : null;
+        row.death_reason = effectiveReason;
+        row.killed_by = effectiveReason === 'killed' ? scope.userId : null;
         row.death_x = String(deathX);
         row.death_y = String(deathY);
         row.death_seq = String(seq);
 
+        if (effectiveReason === 'neglect') {
+          this.recordNeglectDeath(String(row.space_id), String(row.id));
+        }
         if (this.bus.autoEmitWal) this.bus.emitPetChange('UPDATE', row, prev);
 
         return {
@@ -402,8 +484,8 @@ class FakePetsServer {
           species: row.species as Pet['species'],
           name: String(row.name),
           dying_at: serverNow,
-          death_reason: reason,
-          killed_by: reason === 'killed' ? scope.userId : null,
+          death_reason: effectiveReason,
+          killed_by: effectiveReason === 'killed' ? scope.userId : null,
           death_x: deathX,
           death_y: deathY,
           death_seq: seq,
@@ -541,6 +623,7 @@ function createTestClient(
     onInsert: (pet) => store.getState().applyRemoteInsert(pet),
     onUpdate: (pet) => store.getState().applyRemoteUpdate(pet),
     onRemovalRevision: (rev) => store.getState().applyRemovalRevision(rev),
+    onDeathRevision: (rev) => store.getState().applyDeathRevision(rev),
     onPetDying: (payload) => store.getState().applyBroadcastDeathHint(payload),
     onPetCalled: (payload) => store.getState().applyRemoteCall(payload),
     onPetCareHint: (petId) => store.getState().applyRemoteCareHint(petId),
@@ -1224,6 +1307,52 @@ describe('multi-client shared pets realtime sync', () => {
       reason: 'neglect',
       confirmed: true,
     });
+    // Both clients received the pet_deaths revision and updated adoptionPrice to 30!
+    expect(clientA.store.getState().adoptionPrice).toBe(30);
+    expect(clientB.store.getState().adoptionPrice).toBe(30);
+  });
+
+  it('syncs dynamic adoption price across two store instances via pet_deaths revisions and ignores manual kills', async () => {
+    expect(clientA.store.getState().adoptionPrice).toBe(20);
+    expect(clientB.store.getState().adoptionPrice).toBe(20);
+
+    // 1. Adopt Pet 1 and manually kill it while healthy -> price stays 20 on both clients.
+    const healthyPet = (await clientA.store.getState().adoptPet({ species: 'cat', name: 'Mochi' }))!;
+    await flushPromises();
+    await clientA.store.getState().killPet(healthyPet.id, { x: 20, y: 20 });
+    await flushPromises();
+    expect(clientA.store.getState().adoptionPrice).toBe(20);
+    expect(clientB.store.getState().adoptionPrice).toBe(20);
+
+    // 2. Adopt Pet 2, age it past 36h, and let Client A trigger quote settlement ->
+    //    pet_deaths revision updates BOTH Client A and Client B to 30 Sunlit Coins!
+    const pet2 = (await clientA.store.getState().adoptPet({ species: 'dog', name: 'Biscuit' }))!;
+    await flushPromises();
+    server.serverNowMs += PET_NEGLECT_LIFETIME_MS + 3_600_000;
+    await clientA.store.getState().refreshAdoptionQuote();
+    await flushPromises();
+
+    expect(clientA.store.getState().adoptionPrice).toBe(30);
+    expect(clientB.store.getState().adoptionPrice).toBe(30);
+    expect(clientB.store.getState().activeDeaths[pet2.id]).toMatchObject({
+      petId: pet2.id,
+      reason: 'neglect',
+      confirmed: true,
+    });
+
+    // 3. Adopt Pet 3 at the new 30-coin price -> balance drops by 30 (from 160 to 130).
+    const balBefore = server.getBalance(SPACE_ID);
+    const pet3 = (await clientB.store.getState().adoptPet({ species: 'fox', name: 'Maple' }))!;
+    await flushPromises();
+    expect(pet3.id).toBeTruthy();
+    expect(server.getBalance(SPACE_ID)).toBe(balBefore - 30);
+
+    // 4. Second neglect death -> both clients jump to 40 Sunlit Coins.
+    server.serverNowMs += PET_NEGLECT_LIFETIME_MS + 3_600_000;
+    await clientB.store.getState().claimNeglectDeath(pet3.id, { x: 20, y: 20 });
+    await flushPromises();
+    expect(clientA.store.getState().adoptionPrice).toBe(40);
+    expect(clientB.store.getState().adoptionPrice).toBe(40);
   });
 
   it('suppresses 404 error notice when an in-flight pat races a remote Kill', async () => {

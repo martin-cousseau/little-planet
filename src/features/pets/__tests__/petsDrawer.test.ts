@@ -399,4 +399,91 @@ describe('PetsDrawer NB3 previews and species coat picker', () => {
     expect(updateBodies).toEqual([{ variant: 'tuxedo-ink' }]);
     expect(usePetStore.getState().pets[0]!.name).toBe('Matcha');
   });
+
+  it('displays the dynamic adoption price on the button and insufficient-funds message, and refreshes on PRICE_CHANGED without tip text', async () => {
+    let serverBalance = 25;
+    let serverPrice = 30;
+    const sentExpectedCosts: unknown[] = [];
+
+    mockProxy((call) => {
+      if (call.action === 'rpc' && call.name === 'get_space_coin_balance') return serverBalance;
+      if (call.action === 'rpc' && call.name === 'get_pet_adoption_quote') {
+        return {
+          price: serverPrice,
+          base_cost: 20,
+          surcharge: 10,
+          neglect_deaths: (serverPrice - 20) / 10,
+          settled_count: 0,
+          server_now: '2026-12-28T12:00:00.000Z',
+        };
+      }
+      if (call.action === 'rpc' && call.name === 'adopt_pet') {
+        sentExpectedCosts.push(call.args?.p_expected_cost);
+        if (call.args?.p_expected_cost !== serverPrice) {
+          throw { status: 400, code: 'PRICE_CHANGED', message: 'PRICE_CHANGED' };
+        }
+        serverBalance -= serverPrice;
+        return {
+          charged: true,
+          cost: serverPrice,
+          adoption_price: serverPrice,
+          balance: serverBalance,
+          pet: {
+            id: call.args?.p_pet_id,
+            space_id: SCOPE.spaceId,
+            world_id: SCOPE.worldId,
+            species: call.args?.p_species,
+            species_id: call.args?.p_species,
+            variant: call.args?.p_variant,
+            name: call.args?.p_name,
+            x: call.args?.p_x,
+            y: call.args?.p_y,
+            created_at: '2026-12-28T12:00:00.000Z',
+            updated_at: '2026-12-28T12:00:00.000Z',
+          },
+        };
+      }
+      return [];
+    });
+
+    useWorldStore.setState({ spaceId: SCOPE.spaceId, userId: SCOPE.userId, worldId: SCOPE.worldId });
+    await usePlanetRewardsStore.getState().hydrate(SCOPE);
+    await usePetStore.getState().hydrate(SCOPE);
+
+    view = await mount(createElement(PetsDrawer, { onClose: () => {} }));
+    const submitBtn = () =>
+      document.querySelector<HTMLButtonElement>('form button[type="submit"]')!;
+
+    // Balance 25 < dynamic price 30 -> disabled with dynamic button & status copy, no tip/explanatory cards.
+    expect(submitBtn().textContent).toBe('Adopt Miso · 30 Sunlit Coins');
+    expect(submitBtn().disabled).toBe(true);
+    expect(document.querySelector('[role="status"]')?.textContent).toContain(
+      'You need 30 Sunlit Coins. Your planet has 25.',
+    );
+    expect(document.querySelector('form')?.textContent).not.toContain('neglect');
+    expect(document.querySelector('form')?.textContent).not.toContain('Tip');
+
+    // Fund balance to 50 and simulate server price jumping to 40 before the user clicks Adopt at 30.
+    serverBalance = 50;
+    await usePlanetRewardsStore.getState().refresh();
+    expect(submitBtn().disabled).toBe(false);
+
+    serverPrice = 40;
+    await click(submitBtn());
+
+    // PRICE_CHANGED clears pending request, shows message, and updates button to 40 Sunlit Coins.
+    expect(sentExpectedCosts).toEqual([30]);
+    expect(usePetStore.getState().pendingAdoption).toBeNull();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+      'The adoption price changed. Review the new price and try again.',
+    );
+    expect(submitBtn().textContent).toBe('Adopt Miso · 40 Sunlit Coins');
+    expect(submitBtn().disabled).toBe(false);
+
+    // Tapping again adopts at 40 Sunlit Coins cleanly.
+    await click(submitBtn());
+    expect(sentExpectedCosts).toEqual([30, 40]);
+    expect(usePetStore.getState().pets).toHaveLength(1);
+    expect(serverBalance).toBe(10);
+  });
 });

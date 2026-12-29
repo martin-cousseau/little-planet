@@ -259,6 +259,7 @@ function AdoptForm({ onAdopted }: { onAdopted: () => void }) {
   const adopting = usePetStore((state) => state.adopting);
   const pendingAdoption = usePetStore((state) => state.pendingAdoption);
   const adoptionError = usePetStore((state) => state.adoptionError);
+  const adoptionPrice = usePetStore((state) => state.adoptionPrice) ?? PET_ADOPTION_COST;
 
   const balance = usePlanetRewardsStore((state) => state.balance);
   const localGymBalance = usePlanetRewardsStore((state) => state.localGymBalance);
@@ -278,6 +279,7 @@ function AdoptForm({ onAdopted }: { onAdopted: () => void }) {
     } else {
       rewards.syncLocalGymBalance();
     }
+    void usePetStore.getState().refreshAdoptionQuote();
   }, []);
 
   const hasUncertainPending = pendingAdoption?.status === 'uncertain';
@@ -302,7 +304,7 @@ function AdoptForm({ onAdopted }: { onAdopted: () => void }) {
   const isBalanceUnavailable = rewardsMode === 'remote' && !hasBalance && balanceError;
   const isBalanceStale = rewardsMode === 'remote' && hasBalance && (balanceStale || balanceError);
   const isBalanceReady = !isScopeMismatch && !isBalanceLoading && !isBalanceUnavailable && !isBalanceStale;
-  const hasEnoughCoins = isBalanceReady && displayedBalance >= PET_ADOPTION_COST;
+  const hasEnoughCoins = isBalanceReady && displayedBalance >= adoptionPrice;
 
   const isBusy = busy || adopting;
   const fieldsLocked = isBusy || Boolean(pendingAdoption);
@@ -317,7 +319,7 @@ function AdoptForm({ onAdopted }: { onAdopted: () => void }) {
   } else if (isBalanceUnavailable || isBalanceStale) {
     statusReason = 'Couldn’t verify your planet’s Sunlit Coin balance. Retry before adopting.';
   } else if (!hasEnoughCoins) {
-    statusReason = `You need ${PET_ADOPTION_COST} Sunlit Coins. Your planet has ${displayedBalance.toLocaleString('en-US')}.`;
+    statusReason = `You need ${adoptionPrice} Sunlit Coins. Your planet has ${displayedBalance.toLocaleString('en-US')}.`;
   }
 
   async function submitAdoption() {
@@ -448,7 +450,7 @@ function AdoptForm({ onAdopted }: { onAdopted: () => void }) {
             ? 'Adopting…'
             : hasUncertainPending
               ? 'Retry this adoption'
-              : `Adopt ${displayName} · ${PET_ADOPTION_COST} Sunlit Coins`}
+              : `Adopt ${displayName} · ${adoptionPrice} Sunlit Coins`}
         </button>
 
         {hasUncertainPending && (

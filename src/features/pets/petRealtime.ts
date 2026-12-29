@@ -6,9 +6,10 @@
  *    - `postgres_changes` (`INSERT`, `UPDATE`) on `public.pets` filtered by
  *      `space_id=eq.${spaceId}` for authoritative pet state.
  *    - `postgres_changes` (`INSERT`, `UPDATE`) on `public.space_sync_versions`
- *      filtered by `space_id=eq.${spaceId}` (`stream === 'pet_removals'`) to
- *      schedule a scoped list refresh that reconciles deleted pets without
- *      relying on unfiltered or primary-key-only DELETE payloads.
+ *      filtered by `space_id=eq.${spaceId}` (`stream === 'pet_removals'` or
+ *      `stream === 'pet_deaths'`) to schedule a scoped list/quote refresh that
+ *      reconciles deleted pets and dynamic adoption pricing without relying on
+ *      unfiltered or primary-key-only DELETE payloads.
  * 2. Ephemeral broadcast channel (`space:${spaceId}:pets`):
  *    - Keeps existing public broadcast channel behaviour for low-latency
  *      ephemeral hints (`pet_dying`, `pet_called`).
@@ -133,6 +134,7 @@ export interface PetRealtimeOptions {
   onInsert?: (pet: Pet) => void;
   onUpdate?: (pet: Pet) => void;
   onRemovalRevision?: (revision: number) => void;
+  onDeathRevision?: (revision: number) => void;
   onPetDying?: (payload: PetDyingBroadcastPayload) => void;
   onPetCalled?: (payload: PetCalledBroadcastPayload) => void;
   /** Legacy care broadcast hint: triggers verification refresh only, never writes state directly. */
@@ -291,13 +293,19 @@ export class PetRealtimeChannel implements PetRealtimeSender {
       handlePetChange,
     );
 
-    const handleRemovalVersion = (
+    const handleSyncVersion = (
       payload: RealtimePostgresChangesPayload<Record<string, unknown>>,
     ) => {
       if (!this.connected || this.dbChannel !== dbChannel) return;
-      const revision = parseSpaceSyncVersion(payload, this.spaceId, 'pet_removals');
-      if (revision === null) return;
-      this.options.onRemovalRevision?.(revision);
+      const removalRevision = parseSpaceSyncVersion(payload, this.spaceId, 'pet_removals');
+      if (removalRevision !== null) {
+        this.options.onRemovalRevision?.(removalRevision);
+        return;
+      }
+      const deathRevision = parseSpaceSyncVersion(payload, this.spaceId, 'pet_deaths');
+      if (deathRevision !== null) {
+        this.options.onDeathRevision?.(deathRevision);
+      }
     };
 
     dbChannel.on(
@@ -308,7 +316,7 @@ export class PetRealtimeChannel implements PetRealtimeSender {
         table: 'space_sync_versions',
         filter,
       },
-      handleRemovalVersion,
+      handleSyncVersion,
     );
 
     dbChannel.on(
@@ -319,7 +327,7 @@ export class PetRealtimeChannel implements PetRealtimeSender {
         table: 'space_sync_versions',
         filter,
       },
-      handleRemovalVersion,
+      handleSyncVersion,
     );
 
     this.dbChannel = dbChannel;

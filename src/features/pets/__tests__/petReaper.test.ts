@@ -118,6 +118,37 @@ describe('silent pet neglect decay', () => {
     expect(isPetNeglectedToDeath(pet, baseMs + PET_NEGLECT_LIFETIME_MS)).toBe(true);
   });
 
+  it('honors neglect_clock_floor so grandfathered pets get a fresh 36h clock from migration time', () => {
+    const oldPatIso = new Date(baseMs - 5 * 24 * HOUR_MS).toISOString();
+    const oldCreatedIso = new Date(baseMs - 10 * 24 * HOUR_MS).toISOString();
+    const grandfathered = {
+      last_petted_at: oldPatIso,
+      created_at: oldCreatedIso,
+      neglect_clock_floor: baseIso,
+    };
+
+    // Right at migration time: 100% life despite ancient last_petted_at.
+    expect(computePetLifePct(grandfathered, baseMs)).toBe(100);
+    expect(isPetNeglectedToDeath(grandfathered, baseMs)).toBe(false);
+    expect(computePetLifePct(grandfathered, baseMs + 18 * HOUR_MS)).toBe(50);
+    expect(computePetLifePct(grandfathered, baseMs + PET_NEGLECT_LIFETIME_MS - 1000)).toBe(1);
+    expect(isPetNeglectedToDeath(grandfathered, baseMs + PET_NEGLECT_LIFETIME_MS - 1000)).toBe(false);
+    // Dies 36h after the floor.
+    expect(computePetLifePct(grandfathered, baseMs + PET_NEGLECT_LIFETIME_MS)).toBe(0);
+    expect(isPetNeglectedToDeath(grandfathered, baseMs + PET_NEGLECT_LIFETIME_MS)).toBe(true);
+
+    // Patting after the floor advances the reference clock past the floor.
+    const pattedAfterFloor = {
+      ...grandfathered,
+      last_petted_at: new Date(baseMs + 10 * HOUR_MS).toISOString(),
+    };
+    expect(computePetLifePct(pattedAfterFloor, baseMs + PET_NEGLECT_LIFETIME_MS)).toBe(
+      Math.round((1 - 26 / 36) * 100),
+    );
+    expect(isPetNeglectedToDeath(pattedAfterFloor, baseMs + PET_NEGLECT_LIFETIME_MS)).toBe(false);
+    expect(isPetNeglectedToDeath(pattedAfterFloor, baseMs + 46 * HOUR_MS)).toBe(true);
+  });
+
   it('restores life to 100% upon petting and persists last_petted_at to Supabase', async () => {
     const serverPets: Record<string, unknown>[] = [];
     const calls = mockProxy((call) => {

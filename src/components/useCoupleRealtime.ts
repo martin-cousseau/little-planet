@@ -260,6 +260,11 @@ export function useCoupleRealtime(
                   usePetStore.getState().applyRemovalRevision(revision);
                 }
               },
+              onDeathRevision: (revision) => {
+                if (isCurrentScope() && petChannel === nextPetChannel) {
+                  usePetStore.getState().applyDeathRevision(revision);
+                }
+              },
               onPetDying: (payload) => {
                 if (isCurrentScope() && petChannel === nextPetChannel) {
                   usePetStore.getState().applyBroadcastDeathHint(payload);

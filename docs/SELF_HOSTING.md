@@ -2,9 +2,9 @@
 
 This guide supplements [`README.md`](../README.md) with the migration list, authentication settings, profile management, and troubleshooting.
 
-## 1. Migration Inventory (`001–018`)
+## 1. Migration Inventory (`001–019`)
 
-Apply all 18 files under [`supabase/migrations/`](../supabase/migrations/) **in strict numerical order** on a fresh Supabase database.
+Apply all 19 files under [`supabase/migrations/`](../supabase/migrations/) **in strict numerical order** on a fresh Supabase database.
 
 | # | Migration | What it creates | Privacy / Realtime notes |
 | --- | --- | --- | --- |
@@ -26,6 +26,7 @@ Apply all 18 files under [`supabase/migrations/`](../supabase/migrations/) **in 
 | `016` | `016_travel_trips.sql` | `travel_trips`, `travel_sync_versions`, `archive_completed_travel_trips` | Tier 3 owner-private `/travel` backend. Publishes **only** `public.travel_sync_versions` to `supabase_realtime`. |
 | `017` | `017_atomic_daily_checkin_rewards.sql` | `daily_checkins_award_coins` trigger, `is_eligible_daily_checkin_date`, updated `award_daily_checkin` | Atomically awards `+25` coins at most once per user per local day. Existing RLS policies are unchanged. |
 | `018` | `018_pet_adoption_shared_coins.sql` | `pet_adoption_cost()` (`20`), atomic `adopt_pet` RPC, `award_gym_workout` RPC, `space_sync_versions` table & triggers | Revokes direct pet INSERT/DELETE and all direct `space_currency_ledger` client writes; adds `public.space_sync_versions` (`REPLICA IDENTITY FULL`) to `supabase_realtime` (never publishes `space_currency_ledger`). |
+| `019` | `019_pet_neglect_death_pricing.sql` | `pet_adoption_death_surcharge()` (`10`), `space_pet_neglect_deaths`, `pet_neglect_policy`, `pets.neglect_clock_floor`, `settle_neglected_pets`, `get_pet_adoption_quote`, updated `begin_pet_death` & `adopt_pet`, future `last_petted_at` clamp | Extends `space_sync_versions` stream with `'pet_deaths'`; no new client write paths; grandfathers existing pets with a fresh 36h clock. |
 
 ### Running Migrations with `psql`
 

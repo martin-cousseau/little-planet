@@ -150,6 +150,13 @@ const adoptPetArgs = z
     p_name: petName,
     p_x: z.number().finite().min(0).max(64),
     p_y: z.number().finite().min(0).max(64),
+    p_expected_cost: z
+      .number()
+      .int()
+      .min(PET_ADOPTION_COST)
+      .max(1_000_000)
+      .nullable()
+      .optional(),
   })
   .refine(
     (args) => {
@@ -238,6 +245,11 @@ const rpc = z.discriminatedUnion('name', [
   z.strictObject({
     action: z.literal('rpc'),
     name: z.literal('get_space_coin_balance'),
+    args: z.strictObject({ p_space_id: z.uuid() }),
+  }),
+  z.strictObject({
+    action: z.literal('rpc'),
+    name: z.literal('get_pet_adoption_quote'),
     args: z.strictObject({ p_space_id: z.uuid() }),
   }),
   z.strictObject({
@@ -635,7 +647,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           if (!token) throw new ApiError(401);
           const body =
             input.name === 'adopt_pet'
-              ? { ...input.args, p_expected_cost: PET_ADOPTION_COST }
+              ? { ...input.args, p_expected_cost: input.args.p_expected_cost ?? null }
               : input.args;
           return reply(await supabase(rpcPath(input), { token, body }));
         },

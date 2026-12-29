@@ -479,7 +479,7 @@ describe('daily_checkin_reward_status', () => {
     expect(network).not.toHaveBeenCalled();
   });
 
-  it('forwards adopt_pet with server-injected PET_ADOPTION_COST and rejects forged prices, invalid coats, or REST insert/delete', async () => {
+  it('forwards adopt_pet optional p_expected_cost (null when omitted), allows get_pet_adoption_quote, and rejects invalid inputs', async () => {
     const petId = '00000000-0000-4000-8000-000000000099';
     const worldId = '00000000-0000-4000-8000-000000000020';
     const access = jwt(3600);
@@ -494,6 +494,7 @@ describe('daily_checkin_reward_status', () => {
       p_y: 19.25,
     };
 
+    // 1. Omitted p_expected_cost (e.g. older cached client) forwards p_expected_cost: null (never hardcoded 20).
     answer({
       body: {
         charged: true,
@@ -510,32 +511,70 @@ describe('daily_checkin_reward_status', () => {
           created_at: '2026-12-28T12:00:00Z',
         },
         balance: 5,
+        cost: 30,
+        adoption_price: 30,
       },
     });
 
-    const ok = await post(
+    const okLegacy = await post(
       { action: 'rpc', name: 'adopt_pet', args: validArgs },
       { 'lp-access': access },
     );
-    expect(ok.status).toBe(200);
+    expect(okLegacy.status).toBe(200);
     expect(sent(0)).toMatchObject({
       url: `${upstream}/rest/v1/rpc/adopt_pet`,
       method: 'POST',
       body: {
         ...validArgs,
         p_name: 'Miso',
-        p_expected_cost: 20,
+        p_expected_cost: null,
       },
     });
     expect(sent(0).headers.Authorization).toBe(`Bearer ${access}`);
 
-    // Rejects client-supplied price, extra fields, cross-species coat, out-of-range coords, and REST pet insert/delete.
+    // 2. Explicit valid dynamic p_expected_cost (e.g. 30) is forwarded verbatim.
+    answer({ body: { charged: true, pet: null, balance: 15, cost: 30, adoption_price: 30 } });
+    const okDynamic = await post(
+      { action: 'rpc', name: 'adopt_pet', args: { ...validArgs, p_expected_cost: 30 } },
+      { 'lp-access': access },
+    );
+    expect(okDynamic.status).toBe(200);
+    expect(sent(1).body).toMatchObject({ p_expected_cost: 30 });
+
+    // 3. get_pet_adoption_quote RPC is allowlisted with strict p_space_id UUID.
+    answer({
+      body: {
+        price: 30,
+        base_cost: 20,
+        surcharge: 10,
+        neglect_deaths: 1,
+        settled_count: 0,
+        server_now: '2026-12-28T12:00:00Z',
+      },
+    });
+    const okQuote = await post(
+      { action: 'rpc', name: 'get_pet_adoption_quote', args: { p_space_id: spaceId } },
+      { 'lp-access': access },
+    );
+    expect(okQuote.status).toBe(200);
+    expect(sent(2)).toMatchObject({
+      url: `${upstream}/rest/v1/rpc/get_pet_adoption_quote`,
+      method: 'POST',
+      body: { p_space_id: spaceId },
+    });
+
+    // Rejects out-of-range expected costs, extra fields, cross-species coats, bad quote args, and REST pet insert/delete.
     for (const bad of [
       { action: 'rpc', name: 'adopt_pet', args: { ...validArgs, p_expected_cost: 0 } },
+      { action: 'rpc', name: 'adopt_pet', args: { ...validArgs, p_expected_cost: 19 } },
+      { action: 'rpc', name: 'adopt_pet', args: { ...validArgs, p_expected_cost: 20.5 } },
+      { action: 'rpc', name: 'adopt_pet', args: { ...validArgs, p_expected_cost: 1_000_001 } },
       { action: 'rpc', name: 'adopt_pet', args: { ...validArgs, p_user_id: userId } },
       { action: 'rpc', name: 'adopt_pet', args: { ...validArgs, p_species: 'fox', p_variant: 'tuxedo-ink' } },
       { action: 'rpc', name: 'adopt_pet', args: { ...validArgs, p_x: 65 } },
       { action: 'rpc', name: 'adopt_pet', args: { ...validArgs, p_name: '   ' } },
+      { action: 'rpc', name: 'get_pet_adoption_quote', args: { p_space_id: 'not-a-uuid' } },
+      { action: 'rpc', name: 'get_pet_adoption_quote', args: { p_space_id: spaceId, extra: 1 } },
       { action: 'rest', method: 'insert', table: 'pets', values: { id: petId, name: 'Free' } },
       { action: 'rest', method: 'delete', table: 'pets', filters: [{ column: 'id', op: 'eq', value: petId }] },
     ]) {
@@ -544,10 +583,10 @@ describe('daily_checkin_reward_status', () => {
       expect(network.mock.calls.length).toBe(beforeCalls);
     }
 
-    // Safe P0001 INSUFFICIENT_COINS propagation.
+    // Safe P0001 INSUFFICIENT_COINS and PRICE_CHANGED propagation.
     answer({ status: 400, body: { code: 'P0001', message: 'INSUFFICIENT_COINS' } });
     const rejected = await post(
-      { action: 'rpc', name: 'adopt_pet', args: validArgs },
+      { action: 'rpc', name: 'adopt_pet', args: { ...validArgs, p_expected_cost: 30 } },
       { 'lp-access': access },
     );
     expect(rejected.status).toBe(400);
@@ -555,7 +594,17 @@ describe('daily_checkin_reward_status', () => {
       error: { message: 'INSUFFICIENT_COINS', code: 'INSUFFICIENT_COINS' },
     });
 
-    // Preserves identical p_pet_id across 401 refresh retry.
+    answer({ status: 400, body: { code: 'P0001', message: 'PRICE_CHANGED' } });
+    const priceChanged = await post(
+      { action: 'rpc', name: 'adopt_pet', args: { ...validArgs, p_expected_cost: 20 } },
+      { 'lp-access': access },
+    );
+    expect(priceChanged.status).toBe(400);
+    expect(await priceChanged.json()).toEqual({
+      error: { message: 'PRICE_CHANGED', code: 'PRICE_CHANGED' },
+    });
+
+    // Preserves identical p_pet_id and p_expected_cost across 401 refresh retry.
     const callOffset = network.mock.calls.length;
     answer(
       { status: 401, body: {} },
@@ -563,12 +612,12 @@ describe('daily_checkin_reward_status', () => {
       { body: { charged: true, pet: null, balance: 5 } },
     );
     const retried = await post(
-      { action: 'rpc', name: 'adopt_pet', args: validArgs },
+      { action: 'rpc', name: 'adopt_pet', args: { ...validArgs, p_expected_cost: 30 } },
       { 'lp-access': access, 'lp-refresh': 'refresh-adopt' },
     );
     expect(retried.status).toBe(200);
-    expect(sent(callOffset).body).toMatchObject({ p_pet_id: petId, p_expected_cost: 20 });
-    expect(sent(callOffset + 2).body).toMatchObject({ p_pet_id: petId, p_expected_cost: 20 });
+    expect(sent(callOffset).body).toMatchObject({ p_pet_id: petId, p_expected_cost: 30 });
+    expect(sent(callOffset + 2).body).toMatchObject({ p_pet_id: petId, p_expected_cost: 30 });
   });
 });
 

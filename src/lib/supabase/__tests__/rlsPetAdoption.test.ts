@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { PET_ADOPTION_COST } from '@/lib/petAdoptionCost';
+import { PET_ADOPTION_COST, PET_ADOPTION_DEATH_SURCHARGE } from '@/lib/petAdoptionCost';
 
 const read = (file: string) => readFileSync(path.resolve(process.cwd(), file), 'utf8');
 const raw = read('supabase/migrations/018_pet_adoption_shared_coins.sql');
@@ -10,10 +10,15 @@ const sql = raw
   .replace(/--.*$/gm, '')
   .replace(/\s+/g, ' ')
   .toLowerCase();
+const raw019 = read('supabase/migrations/019_pet_neglect_death_pricing.sql');
+const sql019 = raw019
+  .replace(/--.*$/gm, '')
+  .replace(/\s+/g, ' ')
+  .toLowerCase();
 const route = read('app/api/supabase/route.ts');
 const gymRoute = read('app/api/gym/route.ts');
 
-const all = (pattern: RegExp) => [...sql.matchAll(pattern)];
+const all = (pattern: RegExp, text = sql) => [...text.matchAll(pattern)];
 
 const functions = all(
   /create or replace function public\.(\w+)\s*\(([\s\S]*?)\)\s*returns\s+([^\s]+)([\s\S]*?)\$\$([\s\S]*?)\$\$;/g,
@@ -25,8 +30,19 @@ const functions = all(
   body: match[5]!,
 }));
 
+const functions019 = all(
+  /create or replace function public\.(\w+)\s*\(([\s\S]*?)\)\s*returns\s+(table\s*\([\s\S]*?\)|[^\s]+)([\s\S]*?)\$\$([\s\S]*?)\$\$;/g,
+  sql019,
+).map((match) => ({
+  name: match[1]!,
+  args: match[2]!,
+  returns: match[3]!,
+  attrs: match[4]!,
+  body: match[5]!,
+}));
+
 describe('018_pet_adoption_shared_coins price parity & migration hygiene', () => {
-  it('keeps PET_ADOPTION_COST generated in exact sync with public.pet_adoption_cost()', () => {
+  it('keeps PET_ADOPTION_COST and PET_ADOPTION_DEATH_SURCHARGE generated in exact sync with SQL', () => {
     const checkOutput = execFileSync(
       process.execPath,
       [path.resolve(process.cwd(), 'scripts/generate-pet-price.mjs'), '--check'],
@@ -34,7 +50,10 @@ describe('018_pet_adoption_shared_coins price parity & migration hygiene', () =>
     );
     expect(checkOutput).toContain('PET_ADOPTION_COST=20');
     expect(checkOutput).toContain('018_pet_adoption_shared_coins.sql');
+    expect(checkOutput).toContain('PET_ADOPTION_DEATH_SURCHARGE=10');
+    expect(checkOutput).toContain('019_pet_neglect_death_pricing.sql');
     expect(PET_ADOPTION_COST).toBe(20);
+    expect(PET_ADOPTION_DEATH_SURCHARGE).toBe(10);
   });
 
   it('uses transactional, idempotent DDL without personal data or realtime.messages policies', () => {
@@ -193,9 +212,83 @@ describe('018_pet_adoption_shared_coins RLS, column grants, triggers & publicati
   it('wires proxy allowlists safely without direct pet insert/delete or ledger writes', () => {
     expect(route).toContain("pets: ['select', 'update']");
     expect(route).toContain("name: z.literal('adopt_pet')");
-    expect(route).toContain('p_expected_cost: PET_ADOPTION_COST');
+    expect(route).toContain("name: z.literal('get_pet_adoption_quote')");
+    expect(route).not.toContain('p_expected_cost: PET_ADOPTION_COST');
+    expect(route).toContain('p_expected_cost: input.args.p_expected_cost ?? null');
     expect(route).not.toContain('space_currency_ledger:');
     expect(gymRoute).toContain('/rest/v1/rpc/award_gym_workout');
     expect(gymRoute).toContain('/rest/v1/rpc/get_space_coin_balance');
+  });
+});
+
+describe('019_pet_neglect_death_pricing migration hygiene & security', () => {
+  it('is transactional, idempotent, free of personal data, and wraps auth calls in subqueries', () => {
+    expect(sql019.trim().startsWith('begin;')).toBe(true);
+    expect(sql019.trim().endsWith('commit;')).toBe(true);
+    expect(all(/create table (?!if not exists)/g, sql019)).toEqual([]);
+    expect(all(/create function/g, sql019)).toEqual([]);
+    expect(sql019).not.toMatch(/drop (table|column)/);
+    expect(sql019).not.toContain('realtime.messages');
+    expect(raw019).not.toMatch(
+      /[\w.+-]+@[\w-]+\.\w+|\.supabase\.co|eyJ[A-Za-z0-9_-]{10}|sb_secret|sb_publishable/,
+    );
+    expect(sql019.replaceAll('(select auth.uid())', '')).not.toContain('auth.uid()');
+    expect(sql019.replaceAll('(select auth.jwt())', '')).not.toContain('auth.jwt()');
+  });
+
+  it('locks down every function with empty search_path and strict revokes/grants', () => {
+    expect(functions019.map((fn) => fn.name).sort()).toEqual([
+      'adopt_pet',
+      'begin_pet_death',
+      'bump_space_sync_version',
+      'clamp_pet_last_petted_at',
+      'get_pet_adoption_quote',
+      'pet_adoption_death_surcharge',
+      'pet_neglect_lifetime',
+      'pet_neglect_reference_time',
+      'record_pet_neglect_death',
+      'settle_neglected_pets',
+      'space_pet_adoption_price',
+    ]);
+
+    for (const fn of functions019) {
+      expect(fn.attrs).toContain("set search_path = ''");
+    }
+
+    const surchargeFn = functions019.find((fn) => fn.name === 'pet_adoption_death_surcharge')!;
+    expect(surchargeFn.attrs).toContain('immutable');
+    expect(surchargeFn.body.trim()).toBe('select 10;');
+
+    const lifetimeFn = functions019.find((fn) => fn.name === 'pet_neglect_lifetime')!;
+    expect(lifetimeFn.attrs).toContain('immutable');
+    expect(lifetimeFn.body.trim()).toBe("select interval '36 hours';");
+
+    const quoteFn = functions019.find((fn) => fn.name === 'get_pet_adoption_quote')!;
+    expect(quoteFn.attrs).toContain('security definer');
+    expect(quoteFn.body).toContain('public.is_space_member(p_space_id)');
+    expect(quoteFn.body).toContain('public.settle_neglected_pets(p_space_id)');
+
+    const adoptFn = functions019.find((fn) => fn.name === 'adopt_pet')!;
+    expect(adoptFn.body).toContain('public.settle_neglected_pets(p_space_id)');
+    expect(adoptFn.body).toContain('public.space_pet_adoption_price(p_space_id)');
+    expect(adoptFn.body.indexOf('and l.source_ref = v_ref')).toBeLessThan(
+      adoptFn.body.indexOf("'price_changed'"),
+    );
+
+    expect(sql019).toContain(
+      'revoke all on public.space_pet_neglect_deaths from public, anon, authenticated;',
+    );
+    expect(sql019).toContain(
+      'revoke all on public.pet_neglect_policy from public, anon, authenticated;',
+    );
+    expect(sql019).toContain(
+      'revoke all on function public.settle_neglected_pets(uuid) from public, anon, authenticated;',
+    );
+    expect(sql019).toContain(
+      'grant execute on function public.get_pet_adoption_quote(uuid) to authenticated;',
+    );
+    expect(sql019).not.toMatch(/grant execute[^;]*\banon\b/);
+    expect(sql019).not.toMatch(/grant\s+(insert|update|delete)[^;]*to\s+authenticated/);
+    expect(sql019).toContain("check (stream in ('coins', 'pet_removals', 'pet_deaths'))");
   });
 });

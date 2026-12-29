@@ -15,6 +15,7 @@ import {
   finalizePetDeath,
   getMemberJournalOverview,
   getPartnerCycleSummary,
+  getPetAdoptionQuote,
   insertRows,
   isNotConfigured,
   normalizeDailyTaskRow,
@@ -35,6 +36,7 @@ import {
   type JournalEntry,
   type JournalOverviewRow,
   type Pet,
+  type PetAdoptionQuote,
   type PetDeathReason,
   type PetSpecies,
   type ProjectGoal,
@@ -188,6 +190,7 @@ export interface AdoptPetRequest {
   name: string;
   x: number;
   y: number;
+  expectedCost?: number | null;
 }
 
 export { normalizePetRow };
@@ -260,7 +263,14 @@ export const petsApi = {
       name: request.name,
       x: request.x,
       y: request.y,
+      ...(request.expectedCost !== undefined ? { expectedCost: request.expectedCost } : {}),
     });
+  },
+  /** Settles any overdue neglected pets and returns the current adoption price quote. Offline returns null. */
+  getAdoptionQuote: (scope: FeatureScope): Promise<PetAdoptionQuote | null> => {
+    const live = liveScope(scope);
+    if (!live) return Promise.resolve(null);
+    return getPetAdoptionQuote(live.spaceId);
   },
   /** Updates living pet fields within the space and returns the server-updated row (including `updated_at`). */
   update: updatePetRow,
