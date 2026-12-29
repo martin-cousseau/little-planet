@@ -29,6 +29,7 @@ try:
         SHEET_H,
         SHEET_W,
         TARGET_CHAR_H,
+        connected_components,
         dilate_4,
         flood_fill_mask,
         to_rgba_array,
@@ -45,6 +46,7 @@ except ImportError:  # pragma: no cover - direct CLI invocation
         SHEET_H,
         SHEET_W,
         TARGET_CHAR_H,
+        connected_components,
         dilate_4,
         flood_fill_mask,
         to_rgba_array,
@@ -59,6 +61,119 @@ class SliceResult:
     scale_mode_used: str
     raw_size: Tuple[int, int]
     cell_bboxes: List[Tuple[int, int, int, int]]
+
+
+# Background magenta used as the reference for the interior-hole blend test.
+KEY_MAGENTA_RGB = np.array([255.0, 0.0, 252.0], dtype=np.float32)
+# Minimum distance (in RGB) between an enclosed hole's core colour and the
+# segment joining background magenta to the colours surrounding the hole.
+# Measured on NB3 wardrobe sheets: plum console buttons enclosed by the cream
+# shell score 107-139, while real background gaps (curl gaps, leg gaps, racket
+# strings) score at most 85. 96 sits in the middle of that gap.
+INTERIOR_DETAIL_BLEND_MIN = 96.0
+# Maximum distance (in sprite pixels) from the outer magenta background for an
+# enclosed component to count as an aperture behind a thin rim (such as an
+# overhanging glasses lens whose tinted magenta can deviate > 96 from the
+# magenta-to-frame blend line). Measured on NB3 sheets: overhanging glasses
+# lens gaps sit <= 1.3 sprite px (2-6 raw px) from the outer background, while
+# interior painted details like console buttons sit >= 3.3 sprite px (16-30 raw px).
+THIN_RIM_OUTER_BG_SPRITE_PX = 1.8
+
+
+def _erode_unpadded_4(mask: np.ndarray) -> np.ndarray:
+    """4-connected erosion that leaves pixels on the image border untouched."""
+    out = mask.copy()
+    out[1:, :] &= mask[:-1, :]
+    out[:-1, :] &= mask[1:, :]
+    out[:, 1:] &= mask[:, :-1]
+    out[:, :-1] &= mask[:, 1:]
+    return out
+
+
+def _blend_deviation(
+    rgb: np.ndarray, component: np.ndarray
+) -> float:
+    """Distance of a component's core colour from the background/surround blend line.
+
+    A real background gap is background magenta, possibly blended with the
+    colours around it by JPEG chroma subsampling or anti-aliasing, so its core
+    lies close to the segment from ``KEY_MAGENTA_RGB`` to the median colour of
+    the ring surrounding the component. Painted detail (for example a plum
+    button) has its own hue and sits well off that segment.
+    """
+    ys, xs = np.nonzero(component)
+    if len(ys) == 0:
+        return 0.0
+    h, w = component.shape
+    pad = 3
+    y0, y1 = max(0, int(ys.min()) - pad), min(h, int(ys.max()) + pad + 1)
+    x0, x1 = max(0, int(xs.min()) - pad), min(w, int(xs.max()) + pad + 1)
+    comp = component[y0:y1, x0:x1]
+    patch_rgb = rgb[y0:y1, x0:x1]
+
+    core = _erode_unpadded_4(_erode_unpadded_4(comp))
+    if not core.any():
+        core = _erode_unpadded_4(comp)
+    if not core.any():
+        core = comp
+    d2 = dilate_4(comp, iterations=2)
+    ring = dilate_4(d2, iterations=1) & ~d2
+    if not ring.any():
+        return 0.0
+    core_colour = np.median(patch_rgb[core], axis=0)
+    ring_colour = np.median(patch_rgb[ring], axis=0)
+    direction = ring_colour - KEY_MAGENTA_RGB
+    length_sq = float(np.dot(direction, direction))
+    if length_sq == 0.0:
+        return float(np.linalg.norm(core_colour - KEY_MAGENTA_RGB))
+    t = float(np.clip(np.dot(core_colour - KEY_MAGENTA_RGB, direction) / length_sq, 0.0, 1.0))
+    return float(np.linalg.norm(core_colour - (KEY_MAGENTA_RGB + t * direction)))
+
+
+def _near_outer_background(
+    component: np.ndarray,
+    outer_background: np.ndarray,
+    max_steps: int,
+) -> bool:
+    """True when `component` is within `max_steps` 4-connected pixels of `outer_background`."""
+    ys, xs = np.nonzero(component)
+    if len(ys) == 0 or max_steps <= 0:
+        return False
+    h, w = component.shape
+    y0, y1 = max(0, int(ys.min()) - max_steps), min(h, int(ys.max()) + max_steps + 1)
+    x0, x1 = max(0, int(xs.min()) - max_steps), min(w, int(xs.max()) + max_steps + 1)
+    outer_crop = outer_background[y0:y1, x0:x1]
+    if not outer_crop.any():
+        return False
+    comp_crop = component[y0:y1, x0:x1]
+    return bool((dilate_4(comp_crop, iterations=max_steps) & outer_crop).any())
+
+
+def protected_interior_detail_mask(
+    rgb: np.ndarray,
+    enclosed_candidates: np.ndarray,
+    interior_seeds: np.ndarray,
+    outer_background: np.ndarray | None = None,
+) -> np.ndarray:
+    """Return enclosed seeded components whose core colour is painted detail, not background."""
+    protected = np.zeros(enclosed_candidates.shape, dtype=bool)
+    seeded = interior_seeds & enclosed_candidates
+    if not seeded.any():
+        return protected
+    h, w = enclosed_candidates.shape
+    rim_steps = max(2, int(round(THIN_RIM_OUTER_BG_SPRITE_PX * min(h / CELL_H, w / CELL_W))))
+    labels, _ = connected_components(enclosed_candidates, connectivity=4)
+    for label in np.unique(labels[seeded]):
+        if label == 0:
+            continue
+        component = labels == label
+        if outer_background is not None and _near_outer_background(
+            component, outer_background, rim_steps
+        ):
+            continue
+        if _blend_deviation(rgb, component) >= INTERIOR_DETAIL_BLEND_MIN:
+            protected |= component
+    return protected
 
 
 def chroma_key_magenta(rgba: np.ndarray) -> np.ndarray:
@@ -97,13 +212,28 @@ def chroma_key_magenta(rgba: np.ndarray) -> np.ndarray:
         & (g < 115.0)
     )
 
-    seeds = interior_magenta.copy()
-    seeds[0, :] = True
-    seeds[-1, :] = True
-    seeds[:, 0] = True
-    seeds[:, -1] = True
+    # Enclosed candidate regions are keyed only through interior seeds. Some
+    # painted details (plum console buttons inside a cream shell) satisfy the
+    # seed test, so drop seeds that belong to a component whose core colour is
+    # clearly off the background-to-surround blend line.
+    border_seeds = np.zeros_like(interior_magenta)
+    border_seeds[0, :] = True
+    border_seeds[-1, :] = True
+    border_seeds[:, 0] = True
+    border_seeds[:, -1] = True
+    outer_background = flood_fill_mask(is_bg_candidate, border_seeds, connectivity=4)
+    enclosed_candidates = is_bg_candidate & ~outer_background
+    protected_detail = protected_interior_detail_mask(
+        out[..., :3], enclosed_candidates, interior_magenta, outer_background
+    )
 
-    bg_mask = flood_fill_mask(is_bg_candidate, seeds, connectivity=4)
+    enclosed_seeds = interior_magenta & enclosed_candidates & ~protected_detail
+    if np.any(enclosed_seeds):
+        bg_mask = outer_background | flood_fill_mask(
+            enclosed_candidates, enclosed_seeds, connectivity=4
+        )
+    else:
+        bg_mask = outer_background
     alpha[bg_mask] = 0.0
 
     # Inspect 1px fringe around keyed background and drop heavily contaminated fringe
