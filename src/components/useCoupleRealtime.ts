@@ -7,6 +7,7 @@ import { PetRealtimeChannel } from '@/features/pets/petRealtime';
 import { usePetStore } from '@/features/pets/petStore';
 import { MapPinsRealtimeChannel } from '@/features/pins/pinRealtime';
 import { usePinStore } from '@/features/pins/pinStore';
+import { usePlanetRewardsStore } from '@/features/rewards/checkinRewards';
 import {
   attachRewardsRealtime,
   requestScopedBalanceRefresh,
@@ -212,11 +213,23 @@ export function useCoupleRealtime(
     });
     manager.current = next;
 
+    function isCurrentScope(): boolean {
+      if (!active) return false;
+      const current = store();
+      return current.spaceId === spaceId && current.userId === userId;
+    }
+
     async function authorize() {
       clearTimeout(timer);
       try {
         const token = await fetchRealtimeToken();
         if (!active) return;
+        if (token.userId !== userId) {
+          usePetStore.getState().reset();
+          usePlanetRewardsStore.getState().reset();
+          onSessionExpired?.();
+          return;
+        }
         if (connected) next.setAccessToken(token.accessToken);
         else {
           connected = true;
@@ -228,36 +241,68 @@ export function useCoupleRealtime(
           const client = next.getClient();
           if (client && spaceId && userId) {
             petChannel?.disconnect();
-            petChannel = new PetRealtimeChannel({
+            const nextPetChannel = new PetRealtimeChannel({
               client,
               spaceId,
               userId,
-              onInsert: (pet) => usePetStore.getState().applyRemoteInsert(pet),
-              onUpdate: (pet) => usePetStore.getState().applyRemoteUpdate(pet),
-              onDelete: (petId) => usePetStore.getState().applyRemoteDelete(petId),
-              onPetDying: (payload) => usePetStore.getState().applyBroadcastDeathHint(payload),
-              onPetCalled: (payload) => usePetStore.getState().applyRemoteCall(payload),
-              onPetPatted: (payload) => usePetStore.getState().applyRemotePat(payload),
+              onInsert: (pet) => {
+                if (isCurrentScope() && petChannel === nextPetChannel) {
+                  usePetStore.getState().applyRemoteInsert(pet);
+                }
+              },
+              onUpdate: (pet) => {
+                if (isCurrentScope() && petChannel === nextPetChannel) {
+                  usePetStore.getState().applyRemoteUpdate(pet);
+                }
+              },
+              onRemovalRevision: (revision) => {
+                if (isCurrentScope() && petChannel === nextPetChannel) {
+                  usePetStore.getState().applyRemovalRevision(revision);
+                }
+              },
+              onPetDying: (payload) => {
+                if (isCurrentScope() && petChannel === nextPetChannel) {
+                  usePetStore.getState().applyBroadcastDeathHint(payload);
+                }
+              },
+              onPetCalled: (payload) => {
+                if (isCurrentScope() && petChannel === nextPetChannel) {
+                  usePetStore.getState().applyRemoteCall(payload);
+                }
+              },
+              onPetCareHint: (petId) => {
+                if (isCurrentScope() && petChannel === nextPetChannel) {
+                  usePetStore.getState().applyRemoteCareHint(petId);
+                }
+              },
               onSubscribed: () => {
-                if (active) void usePetStore.getState().sweepStaleAndRefresh();
+                if (isCurrentScope() && petChannel === nextPetChannel) {
+                  void usePetStore.getState().sweepStaleAndRefresh();
+                }
               },
             });
-            petChannel.connect();
-            usePetStore.getState().attachRealtime(petChannel);
+            petChannel = nextPetChannel;
+            nextPetChannel.connect();
+            usePetStore.getState().attachRealtime(nextPetChannel);
 
             rewardsChannel?.disconnect();
-            rewardsChannel = new RewardsRealtimeChannel({
+            const nextRewardsChannel = new RewardsRealtimeChannel({
               client,
               spaceId,
               onBalanceChanged: (targetSpaceId) => {
-                if (active) requestScopedBalanceRefresh(targetSpaceId);
+                if (isCurrentScope() && rewardsChannel === nextRewardsChannel) {
+                  requestScopedBalanceRefresh(targetSpaceId);
+                }
               },
               onSubscribed: () => {
-                if (active) requestScopedBalanceRefresh(spaceId);
+                if (isCurrentScope() && rewardsChannel === nextRewardsChannel) {
+                  requestScopedBalanceRefresh(spaceId);
+                }
               },
             });
-            rewardsChannel.connect();
-            attachRewardsRealtime(rewardsChannel);
+            rewardsChannel = nextRewardsChannel;
+            nextRewardsChannel.connect();
+            attachRewardsRealtime(nextRewardsChannel);
 
             moodChannel?.disconnect();
             moodChannel = new EphemeralMoodRealtimeChannel({
@@ -307,7 +352,12 @@ export function useCoupleRealtime(
         timer = setTimeout(() => void authorize(), Math.max(RETRY_MS, wait));
       } catch (error) {
         if (!active) return;
-        if (error instanceof RequestError && error.status === 401) {
+        if (
+          error instanceof RequestError &&
+          (error.status === 401 || error.status === 403 || error.code === 'FORBIDDEN')
+        ) {
+          usePetStore.getState().reset();
+          usePlanetRewardsStore.getState().reset();
           onSessionExpired?.();
           return;
         }

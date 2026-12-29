@@ -66,14 +66,23 @@ function useFeatureData(grid: WalkGrid) {
       usePinStore.getState().pruneExpired();
       void usePinStore.getState().refresh();
     }
+    function onFocus() {
+      if (document.visibilityState !== 'visible') return;
+      if (spaceId && userId) {
+        requestScopedBalanceRefresh(spaceId);
+        void usePetStore.getState().sweepStaleAndRefresh();
+      }
+    }
     function onOnline() {
       if (spaceId && userId) {
         requestScopedBalanceRefresh(spaceId);
+        void usePetStore.getState().sweepStaleAndRefresh();
         void useMoodStore.getState().refresh();
         void usePinStore.getState().refresh();
       }
     }
     document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onFocus);
     window.addEventListener('online', onOnline);
     const fallbackTimer =
       spaceId && userId
@@ -81,6 +90,7 @@ function useFeatureData(grid: WalkGrid) {
             if (document.visibilityState !== 'visible') return;
             if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
             requestScopedBalanceRefresh(spaceId);
+            void usePetStore.getState().sweepStaleAndRefresh();
             // Recover pins from every space member if a Realtime packet was missed.
             void usePinStore.getState().refresh();
           }, REWARDS_FOREGROUND_REFRESH_MS)
@@ -88,6 +98,7 @@ function useFeatureData(grid: WalkGrid) {
     return () => {
       usePetStore.getState().registerPetInteractionHook(null);
       document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onFocus);
       window.removeEventListener('online', onOnline);
       if (fallbackTimer !== undefined) window.clearInterval(fallbackTimer);
     };

@@ -1,12 +1,19 @@
 /**
- * Space-scoped Supabase Realtime bridge for shared planet pets (`space:${spaceId}:pets`).
+ * Space-scoped Supabase Realtime bridge for shared planet pets.
  *
- * Reuses the single authenticated `SupabaseClient` owned by `CoupleRealtimeManager`:
- * - `postgres_changes` (`event: '*'`, `public.pets`, `filter: 'space_id=eq.${spaceId}'`)
- *   delivers authoritative INSERT / UPDATE / DELETE changes.
- * - Broadcast events (`pet_dying`, `pet_called`, `pet_patted` / `pet_care`) deliver
- *   low-latency hints & ephemeral actions (`pet_dying` is treated strictly as an
- *   unverified hint until confirmed by Postgres).
+ * Uses two channels on the shared authenticated `SupabaseClient`:
+ * 1. Dedicated database channel (`space:${spaceId}:pets:db`):
+ *    - `postgres_changes` (`INSERT`, `UPDATE`) on `public.pets` filtered by
+ *      `space_id=eq.${spaceId}` for authoritative pet state.
+ *    - `postgres_changes` (`INSERT`, `UPDATE`) on `public.space_sync_versions`
+ *      filtered by `space_id=eq.${spaceId}` (`stream === 'pet_removals'`) to
+ *      schedule a scoped list refresh that reconciles deleted pets without
+ *      relying on unfiltered or primary-key-only DELETE payloads.
+ * 2. Ephemeral broadcast channel (`space:${spaceId}:pets`):
+ *    - Keeps existing public broadcast channel behaviour for low-latency
+ *      ephemeral hints (`pet_dying`, `pet_called`).
+ *    - Legacy `pet_patted` / `pet_care` broadcasts never write authoritative
+ *      state directly; they act solely as a hint to verify against Postgres.
  */
 
 import type {
@@ -14,6 +21,7 @@ import type {
   RealtimePostgresChangesPayload,
   SupabaseClient,
 } from '@supabase/supabase-js';
+import { parseSpaceSyncVersion } from '@/features/rewards/rewardsSync';
 import {
   normalizePetRow,
   type Pet,
@@ -25,6 +33,10 @@ const VALID_SPECIES: readonly PetSpecies[] = ['cat', 'dog', 'bunny', 'fox', 'shi
 
 export function buildPetsChannelName(spaceId: string): string {
   return `space:${spaceId}:pets`;
+}
+
+export function buildPetsDbChannelName(spaceId: string): string {
+  return `space:${spaceId}:pets:db`;
 }
 
 /**
@@ -110,7 +122,6 @@ export interface PetPattedBroadcastPayload {
 export interface PetRealtimeSender {
   sendPetDying(payload: PetDyingBroadcastPayload): void;
   sendPetCalled(payload: PetCalledBroadcastPayload): void;
-  sendPetPatted(payload: PetPattedBroadcastPayload): void;
 }
 
 export type PetRealtimeClient = Pick<SupabaseClient, 'channel' | 'removeChannel'>;
@@ -121,10 +132,11 @@ export interface PetRealtimeOptions {
   userId: string;
   onInsert?: (pet: Pet) => void;
   onUpdate?: (pet: Pet) => void;
-  onDelete?: (petId: string) => void;
+  onRemovalRevision?: (revision: number) => void;
   onPetDying?: (payload: PetDyingBroadcastPayload) => void;
   onPetCalled?: (payload: PetCalledBroadcastPayload) => void;
-  onPetPatted?: (payload: PetPattedBroadcastPayload) => void;
+  /** Legacy care broadcast hint: triggers verification refresh only, never writes state directly. */
+  onPetCareHint?: (petId: string) => void;
   onSubscribed?: () => void;
   onStatusChange?: (status: string) => void;
 }
@@ -212,8 +224,11 @@ export class PetRealtimeChannel implements PetRealtimeSender {
   private readonly spaceId: string;
   private readonly userId: string;
   private readonly options: PetRealtimeOptions;
-  private channel: RealtimeChannel | null = null;
-  private subscribed = false;
+  private dbChannel: RealtimeChannel | null = null;
+  private broadcastChannel: RealtimeChannel | null = null;
+  private dbSubscribed = false;
+  private broadcastSubscribed = false;
+  private connected = false;
 
   constructor(options: PetRealtimeOptions) {
     this.client = options.client;
@@ -226,92 +241,158 @@ export class PetRealtimeChannel implements PetRealtimeSender {
     return buildPetsChannelName(this.spaceId);
   }
 
+  getDbChannelName(): string {
+    return buildPetsDbChannelName(this.spaceId);
+  }
+
   isSubscribed(): boolean {
-    return this.subscribed;
+    return this.dbSubscribed;
   }
 
   connect(): void {
     this.disconnect();
+    this.connected = true;
 
-    const channel = this.client.channel(this.getChannelName(), {
+    const filter = `space_id=eq.${this.spaceId}`;
+
+    // 1. Dedicated database channel for authoritative pet INSERT/UPDATE and removal revisions.
+    const dbChannel = this.client.channel(this.getDbChannelName(), {
       config: {
-        broadcast: { self: false },
+        postgres_changes_options: { wait: true },
       },
     });
 
-    channel.on(
-      'postgres_changes',
-      {
-        event: '*',
-        schema: 'public',
-        table: 'pets',
-        filter: `space_id=eq.${this.spaceId}`,
-      },
-      (payload: RealtimePostgresChangesPayload<Record<string, unknown>>) => {
-        this.handlePostgresChange(payload);
-      },
-    );
-
-    channel.on('broadcast', { event: 'pet_dying' }, ({ payload }) => {
-      const parsed = parsePetDyingPayload(payload);
-      if (!parsed || parsed.spaceId !== this.spaceId) return;
-      this.options.onPetDying?.(parsed);
-    });
-
-    channel.on('broadcast', { event: 'pet_called' }, ({ payload }) => {
-      const parsed = parsePetCalledPayload(payload);
-      if (!parsed || parsed.callerId === this.userId) return;
-      this.options.onPetCalled?.(parsed);
-    });
-
-    const handlePatBroadcast = ({ payload }: { payload: unknown }) => {
-      const parsed = parsePetPattedPayload(payload);
-      if (!parsed || parsed.byUserId === this.userId) return;
-      this.options.onPetPatted?.(parsed);
+    const handlePetChange = (
+      payload: RealtimePostgresChangesPayload<Record<string, unknown>>,
+    ) => {
+      if (!this.connected || this.dbChannel !== dbChannel) return;
+      this.handlePetPostgresChange(payload);
     };
 
-    channel.on('broadcast', { event: 'pet_patted' }, handlePatBroadcast);
-    channel.on('broadcast', { event: 'pet_care' }, handlePatBroadcast);
+    dbChannel.on(
+      'postgres_changes',
+      {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'pets',
+        filter,
+      },
+      handlePetChange,
+    );
 
-    this.channel = channel;
+    dbChannel.on(
+      'postgres_changes',
+      {
+        event: 'UPDATE',
+        schema: 'public',
+        table: 'pets',
+        filter,
+      },
+      handlePetChange,
+    );
 
-    channel.subscribe((status) => {
+    const handleRemovalVersion = (
+      payload: RealtimePostgresChangesPayload<Record<string, unknown>>,
+    ) => {
+      if (!this.connected || this.dbChannel !== dbChannel) return;
+      const revision = parseSpaceSyncVersion(payload, this.spaceId, 'pet_removals');
+      if (revision === null) return;
+      this.options.onRemovalRevision?.(revision);
+    };
+
+    dbChannel.on(
+      'postgres_changes',
+      {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'space_sync_versions',
+        filter,
+      },
+      handleRemovalVersion,
+    );
+
+    dbChannel.on(
+      'postgres_changes',
+      {
+        event: 'UPDATE',
+        schema: 'public',
+        table: 'space_sync_versions',
+        filter,
+      },
+      handleRemovalVersion,
+    );
+
+    this.dbChannel = dbChannel;
+
+    dbChannel.subscribe((status) => {
+      if (!this.connected || this.dbChannel !== dbChannel) return;
       const isNowSubscribed = status === 'SUBSCRIBED';
-      this.subscribed = isNowSubscribed;
+      this.dbSubscribed = isNowSubscribed;
       this.options.onStatusChange?.(status);
       if (isNowSubscribed) {
         this.options.onSubscribed?.();
       }
     });
+
+    // 2. Existing broadcast channel for ephemeral hints (calls and death hints).
+    const broadcastChannel = this.client.channel(this.getChannelName(), {
+      config: {
+        broadcast: { self: false },
+      },
+    });
+
+    broadcastChannel.on('broadcast', { event: 'pet_dying' }, ({ payload }) => {
+      if (!this.connected || this.broadcastChannel !== broadcastChannel) return;
+      const parsed = parsePetDyingPayload(payload);
+      if (!parsed || parsed.spaceId !== this.spaceId) return;
+      this.options.onPetDying?.(parsed);
+    });
+
+    broadcastChannel.on('broadcast', { event: 'pet_called' }, ({ payload }) => {
+      if (!this.connected || this.broadcastChannel !== broadcastChannel) return;
+      const parsed = parsePetCalledPayload(payload);
+      if (!parsed || parsed.callerId === this.userId) return;
+      this.options.onPetCalled?.(parsed);
+    });
+
+    const handleLegacyCareHint = ({ payload }: { payload: unknown }) => {
+      if (!this.connected || this.broadcastChannel !== broadcastChannel) return;
+      const parsed = parsePetPattedPayload(payload);
+      if (!parsed || parsed.byUserId === this.userId) return;
+      this.options.onPetCareHint?.(parsed.petId);
+    };
+
+    broadcastChannel.on('broadcast', { event: 'pet_patted' }, handleLegacyCareHint);
+    broadcastChannel.on('broadcast', { event: 'pet_care' }, handleLegacyCareHint);
+
+    this.broadcastChannel = broadcastChannel;
+
+    broadcastChannel.subscribe((status) => {
+      if (!this.connected || this.broadcastChannel !== broadcastChannel) return;
+      this.broadcastSubscribed = status === 'SUBSCRIBED';
+    });
   }
 
-  private handlePostgresChange(
+  private handlePetPostgresChange(
     payload: RealtimePostgresChangesPayload<Record<string, unknown>>,
   ): void {
+    if (payload.eventType !== 'INSERT' && payload.eventType !== 'UPDATE') return;
+    if (!isObject(payload.new)) return;
+    if (typeof payload.new.id !== 'string' || payload.new.id.length === 0) return;
+    // Require exact matching space_id; never accept missing or mismatched space_id.
+    if (payload.new.space_id !== this.spaceId) return;
+
+    const normalized = normalizePetRow(payload.new);
     if (payload.eventType === 'INSERT') {
-      if (!isObject(payload.new) || typeof payload.new.id !== 'string') return;
-      if (typeof payload.new.space_id === 'string' && payload.new.space_id !== this.spaceId) return;
-      this.options.onInsert?.(normalizePetRow(payload.new));
-      return;
-    }
-
-    if (payload.eventType === 'UPDATE') {
-      if (!isObject(payload.new) || typeof payload.new.id !== 'string') return;
-      if (typeof payload.new.space_id === 'string' && payload.new.space_id !== this.spaceId) return;
-      this.options.onUpdate?.(normalizePetRow(payload.new));
-      return;
-    }
-
-    if (payload.eventType === 'DELETE') {
-      if (!isObject(payload.old) || typeof payload.old.id !== 'string') return;
-      if (typeof payload.old.space_id === 'string' && payload.old.space_id !== this.spaceId) return;
-      this.options.onDelete?.(payload.old.id);
+      this.options.onInsert?.(normalized);
+    } else {
+      this.options.onUpdate?.(normalized);
     }
   }
 
   sendPetDying(payload: PetDyingBroadcastPayload): void {
-    if (!this.channel || !this.subscribed) return;
-    void this.channel.send({
+    if (!this.connected || !this.broadcastChannel || !this.broadcastSubscribed) return;
+    void this.broadcastChannel.send({
       type: 'broadcast',
       event: 'pet_dying',
       payload,
@@ -319,28 +400,27 @@ export class PetRealtimeChannel implements PetRealtimeSender {
   }
 
   sendPetCalled(payload: PetCalledBroadcastPayload): void {
-    if (!this.channel || !this.subscribed) return;
-    void this.channel.send({
+    if (!this.connected || !this.broadcastChannel || !this.broadcastSubscribed) return;
+    void this.broadcastChannel.send({
       type: 'broadcast',
       event: 'pet_called',
       payload,
     });
   }
 
-  sendPetPatted(payload: PetPattedBroadcastPayload): void {
-    if (!this.channel || !this.subscribed) return;
-    void this.channel.send({
-      type: 'broadcast',
-      event: 'pet_patted',
-      payload,
-    });
-  }
-
   disconnect(): void {
-    this.subscribed = false;
-    if (this.channel) {
-      void this.client.removeChannel(this.channel);
-      this.channel = null;
+    this.connected = false;
+    this.dbSubscribed = false;
+    this.broadcastSubscribed = false;
+    if (this.dbChannel) {
+      const ch = this.dbChannel;
+      this.dbChannel = null;
+      void this.client.removeChannel(ch);
+    }
+    if (this.broadcastChannel) {
+      const ch = this.broadcastChannel;
+      this.broadcastChannel = null;
+      void this.client.removeChannel(ch);
     }
   }
 }

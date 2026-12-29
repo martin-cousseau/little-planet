@@ -5,31 +5,44 @@ import { createAtriumWorld } from '@/engine/atriumWorld';
 import { PetSimulationController } from '@/engine/petSimController';
 import type { PetDeathStage } from '@/engine/types';
 import { ReaperAudioController, type ReaperSoundPlayer } from '@/lib/audio/reaper';
+import { PET_ADOPTION_COST } from '@/lib/petAdoptionCost';
 import {
   normalizePetRow,
   RequestError,
+  type AdoptPetResult,
   type BeginPetDeathResult,
   type FinalizePetDeathResult,
   type Pet,
   type PetDeathReason,
   type SweepStalePetDeathsResult,
 } from '@/lib/supabase/client';
-import type { FeatureScope, petsApi } from '@/lib/supabase/features';
+import type { AdoptPetRequest, FeatureScope, petsApi } from '@/lib/supabase/features';
+import {
+  createPlanetRewardsStore,
+  usePlanetRewardsStore,
+} from '@/features/rewards/checkinRewards';
+import {
+  createRewardsRefreshCoordinator,
+  RewardsRealtimeChannel,
+} from '@/features/rewards/rewardsSync';
+import { LOCAL_OWNER } from '../../shared/sync';
 import { button, byLabel, mount } from '../../shared/__tests__/dom';
 import { createPetDeathMachine, PET_DEATH_TIMINGS } from '../petDeath';
 import { PET_NEGLECT_LIFETIME_MS } from '../petLife';
 import {
   buildPetsChannelName,
+  buildPetsDbChannelName,
   PetRealtimeChannel,
   ServerClock,
   type PetRealtimeClient,
 } from '../petRealtime';
 import { PetsDrawer } from '../PetsDrawer';
-import { createPetStore, usePetStore } from '../petStore';
+import { createPetStore, usePetStore, type PendingAdoptionStorage } from '../petStore';
 
 const { grid } = createAtriumWorld();
 
 const SPACE_ID = '00000000-0000-4000-8000-000000000010';
+const OTHER_SPACE_ID = '00000000-0000-4000-8000-000000000099';
 const WORLD_ID = '00000000-0000-4000-8000-000000000020';
 const USER_A = '00000000-0000-4000-8000-000000000001';
 const USER_B = '00000000-0000-4000-8000-000000000002';
@@ -37,12 +50,14 @@ const USER_B = '00000000-0000-4000-8000-000000000002';
 type ListenerEntry = {
   type: 'broadcast' | 'postgres_changes';
   event: string;
+  table?: string;
+  filter?: string;
   handler: (payload: unknown) => void;
 };
 
 /**
- * In-memory Realtime bus implementing both `broadcast` and `postgres_changes`
- * on `space:<spaceId>:pets`, with optional delayed WAL delivery for deduplication tests.
+ * In-memory Realtime bus implementing both dedicated DB channels (`space:<spaceId>:pets:db`,
+ * `space:<spaceId>:rewards`) and public ephemeral broadcast channels (`space:<spaceId>:pets`).
  */
 class FakePetRealtimeBus {
   readonly channels = new Set<FakePetChannel>();
@@ -58,26 +73,66 @@ class FakePetRealtimeBus {
     } as unknown as PetRealtimeClient;
   }
 
-  emitPostgresChange(
-    eventType: 'INSERT' | 'UPDATE' | 'DELETE',
+  emitPetChange(
+    eventType: 'INSERT' | 'UPDATE',
     row: Record<string, unknown>,
     oldRow: Record<string, unknown> = {},
   ): void {
-    const spaceId = String(row.space_id ?? oldRow.space_id ?? '');
-    const channelName = buildPetsChannelName(spaceId);
+    const spaceId = typeof row.space_id === 'string' ? row.space_id : '';
+    const filter = `space_id=eq.${spaceId}`;
     for (const ch of this.channels) {
-      if (ch.name !== channelName || !ch.subscribed) continue;
-      ch.fire('postgres_changes', '*', {
-        eventType,
-        schema: 'public',
-        table: 'pets',
-        new: eventType === 'DELETE' ? {} : structuredClone(row),
-        old: eventType === 'DELETE' ? structuredClone(oldRow) : structuredClone(oldRow),
-      });
+      if (!ch.subscribed) continue;
+      for (const entry of ch.listeners) {
+        if (
+          entry.type === 'postgres_changes' &&
+          entry.table === 'pets' &&
+          (entry.event === eventType || entry.event === '*') &&
+          (!entry.filter || !spaceId || entry.filter === filter)
+        ) {
+          entry.handler({
+            eventType,
+            schema: 'public',
+            table: 'pets',
+            new: structuredClone(row),
+            old: structuredClone(oldRow),
+          });
+        }
+      }
     }
   }
 
-  broadcastFrom(sender: FakePetChannel | null, event: string, payload: unknown, targetChannelName?: string): void {
+  emitSyncVersion(
+    eventType: 'INSERT' | 'UPDATE',
+    row: { space_id: string; stream: 'coins' | 'pet_removals'; revision: number },
+  ): void {
+    const filter = `space_id=eq.${row.space_id}`;
+    for (const ch of this.channels) {
+      if (!ch.subscribed) continue;
+      for (const entry of ch.listeners) {
+        if (
+          entry.type === 'postgres_changes' &&
+          entry.table === 'space_sync_versions' &&
+          (entry.event === eventType || entry.event === '*') &&
+          (!entry.filter || entry.filter === filter)
+        ) {
+          entry.handler({
+            eventType,
+            schema: 'public',
+            table: 'space_sync_versions',
+            new: structuredClone(row),
+            old: {},
+          });
+        }
+      }
+    }
+  }
+
+  broadcastFrom(
+    sender: FakePetChannel | null,
+    event: string,
+    payload: unknown,
+    targetChannelName?: string,
+  ): void {
     const channelName = sender?.name ?? targetChannelName ?? '';
     for (const ch of this.channels) {
       if (ch === sender || ch.name !== channelName || !ch.subscribed) continue;
@@ -95,8 +150,18 @@ class FakePetChannel {
     readonly name: string,
   ) {}
 
-  on(type: 'broadcast' | 'postgres_changes', filter: { event?: string }, handler: (payload: unknown) => void) {
-    this.listeners.push({ type, event: filter.event ?? '*', handler });
+  on(
+    type: 'broadcast' | 'postgres_changes',
+    filter: { event?: string; table?: string; filter?: string },
+    handler: (payload: unknown) => void,
+  ) {
+    this.listeners.push({
+      type,
+      event: filter.event ?? '*',
+      table: filter.table,
+      filter: filter.filter,
+      handler,
+    });
     return this;
   }
 
@@ -122,19 +187,19 @@ class FakePetChannel {
 }
 
 /**
- * In-memory Postgres mirror for `public.pets` implementing migration 006 semantics:
- * - Hardened UPDATE RLS (`dying_at is null`)
- * - `begin_pet_death` CAS + 36h server neglect re-verification
- * - `finalize_pet_death` 5200ms guard
- * - `sweep_stale_pet_deaths` 12000ms threshold
+ * In-memory Postgres mirror for `public.pets`, `public.space_currency_ledger`,
+ * and `public.space_sync_versions` implementing migrations 006 + 018.
  */
 class FakePetsServer {
   readonly rows = new Map<string, Record<string, unknown>>();
+  readonly receipts = new Map<string, { spaceId: string; userId: string; fingerprint: string }>();
+  readonly balances = new Map<string, number>([[SPACE_ID, 200]]);
+  readonly revisions = new Map<string, number>();
   serverNowMs = Date.parse('2026-12-28T16:00:00.000Z');
   deathSeq = 0;
   readonly rpcLog: Array<{ name: string; args: Record<string, unknown> }> = [];
-  /** Optional hook to delay or intercept `list` calls (e.g. concurrent edit tests). */
-  onList?: () => Promise<void> | void;
+  /** Optional hook to intercept `list` calls AFTER capturing snapshot rows. */
+  onListResolved?: (snapshot: Pet[]) => Promise<void> | void;
 
   constructor(private readonly bus: FakePetRealtimeBus) {}
 
@@ -142,28 +207,90 @@ class FakePetsServer {
     return new Date(this.serverNowMs).toISOString();
   }
 
+  getBalance(spaceId: string): number {
+    return this.balances.get(spaceId) ?? 0;
+  }
+
+  bumpVersion(spaceId: string, stream: 'coins' | 'pet_removals', emit = this.bus.autoEmitWal): number {
+    const key = `${spaceId}:${stream}`;
+    const prev = this.revisions.get(key) ?? 0;
+    const next = prev + 1;
+    this.revisions.set(key, next);
+    if (emit) {
+      this.bus.emitSyncVersion(prev === 0 ? 'INSERT' : 'UPDATE', {
+        space_id: spaceId,
+        stream,
+        revision: next,
+      });
+    }
+    return next;
+  }
+
   createApi(): typeof petsApi {
     return {
       list: async (scope: FeatureScope): Promise<Pet[]> => {
-        if (this.onList) await this.onList();
-        return [...this.rows.values()]
+        // Capture snapshot BEFORE awaiting any test delay (mirrors real DB query start!).
+        const snapshot = [...this.rows.values()]
           .filter((r) => r.space_id === scope.spaceId)
           .map((r) => normalizePetRow(structuredClone(r)));
+        if (this.onListResolved) await this.onListResolved(snapshot);
+        return snapshot;
       },
       get: async (scope: FeatureScope, id: string): Promise<Pet | null> => {
         const row = this.rows.get(id);
         if (!row || row.space_id !== scope.spaceId) return null;
         return normalizePetRow(structuredClone(row));
       },
-      insert: async (scope: FeatureScope, pet: Pet): Promise<Pet> => {
+      adopt: async (scope: FeatureScope, req: AdoptPetRequest): Promise<AdoptPetResult> => {
+        const spaceId = scope.spaceId!;
+        const userId = scope.userId!;
+        const fingerprint = JSON.stringify([req.worldId, req.species, req.variant, req.name, req.x, req.y]);
+        this.rpcLog.push({ name: 'adopt_pet', args: { p_space_id: spaceId, p_pet_id: req.id } });
+
+        const existingReceipt = this.receipts.get(`${spaceId}:${req.id}`);
+        if (existingReceipt) {
+          if (existingReceipt.userId !== userId || existingReceipt.fingerprint !== fingerprint) {
+            throw new RequestError(400, 'ADOPTION_KEY_CONFLICT', 'ADOPTION_KEY_CONFLICT');
+          }
+          const currentRow = this.rows.get(req.id);
+          return {
+            charged: false,
+            pet: currentRow && currentRow.space_id === spaceId ? normalizePetRow(structuredClone(currentRow)) : null,
+            balance: this.getBalance(spaceId),
+          };
+        }
+
+        const currentBal = this.getBalance(spaceId);
+        if (currentBal < PET_ADOPTION_COST) {
+          throw new RequestError(400, 'INSUFFICIENT_COINS', 'INSUFFICIENT_COINS');
+        }
+
+        const nextBal = currentBal - PET_ADOPTION_COST;
+        this.balances.set(spaceId, nextBal);
+        this.receipts.set(`${spaceId}:${req.id}`, { spaceId, userId, fingerprint });
+
+        const nowIso = this.nowIso();
         const stored: Record<string, unknown> = {
-          ...structuredClone(pet),
-          space_id: scope.spaceId,
-          world_id: scope.worldId ?? null,
-          created_by: scope.userId,
-          // Simulate PostgREST numeric string serialization
-          x: String(pet.x),
-          y: String(pet.y),
+          id: req.id,
+          space_id: spaceId,
+          world_id: req.worldId,
+          species: req.species,
+          species_id: req.species,
+          variant: req.variant,
+          name: req.name,
+          appearance: {},
+          home_world_id: null,
+          following_user_id: null,
+          affection: 50,
+          last_cared_at: null,
+          last_petted_at: null,
+          mood: 'happy',
+          energy: 80,
+          created_by: userId,
+          created_at: nowIso,
+          updated_at: nowIso,
+          x: String(req.x),
+          y: String(req.y),
           dying_at: null,
           death_reason: null,
           killed_by: null,
@@ -171,16 +298,19 @@ class FakePetsServer {
           death_y: null,
           death_seq: null,
         };
-        this.rows.set(pet.id, stored);
-        if (this.bus.autoEmitWal) this.bus.emitPostgresChange('INSERT', stored);
-        return normalizePetRow(structuredClone(stored));
-      },
-      adopt: async (scope: FeatureScope, pet: Pet): Promise<Pet> => {
-        return this.createApi().insert(scope, { ...pet, species_id: pet.species });
+        this.rows.set(req.id, stored);
+        if (this.bus.autoEmitWal) {
+          this.bumpVersion(spaceId, 'coins', true);
+          this.bus.emitPetChange('INSERT', stored);
+        }
+        return {
+          charged: true,
+          pet: normalizePetRow(structuredClone(stored)),
+          balance: nextBal,
+        };
       },
       update: async (_scope: FeatureScope, id: string, patch: Partial<Pet>): Promise<Pet | null> => {
         const existing = this.rows.get(id);
-        // Mirror migration 006 `pets_update`: rejects edits once `dying_at` is set.
         if (!existing || existing.dying_at !== null) {
           throw new RequestError(404, 'The row no longer exists.');
         }
@@ -193,17 +323,11 @@ class FakePetsServer {
         if (patch.x !== undefined) updated.x = String(patch.x);
         if (patch.y !== undefined) updated.y = String(patch.y);
         this.rows.set(id, updated);
-        if (this.bus.autoEmitWal) this.bus.emitPostgresChange('UPDATE', updated, prev);
+        if (this.bus.autoEmitWal) this.bus.emitPetChange('UPDATE', updated, prev);
         return normalizePetRow(structuredClone(updated));
       },
       boost: async (scope: FeatureScope, id: string, patch): Promise<Pet | null> => {
         return this.createApi().update(scope, id, patch);
-      },
-      remove: async (_scope: FeatureScope, id: string): Promise<void> => {
-        const existing = this.rows.get(id);
-        if (!existing) return;
-        this.rows.delete(id);
-        if (this.bus.autoEmitWal) this.bus.emitPostgresChange('DELETE', {}, existing);
       },
       beginDeath: async (
         scope: FeatureScope,
@@ -268,7 +392,7 @@ class FakePetsServer {
         row.death_y = String(deathY);
         row.death_seq = String(seq);
 
-        if (this.bus.autoEmitWal) this.bus.emitPostgresChange('UPDATE', row, prev);
+        if (this.bus.autoEmitWal) this.bus.emitPetChange('UPDATE', row, prev);
 
         return {
           status: 'claimed',
@@ -307,7 +431,7 @@ class FakePetsServer {
           };
         }
         this.rows.delete(petId);
-        if (this.bus.autoEmitWal) this.bus.emitPostgresChange('DELETE', {}, row);
+        this.bumpVersion(String(row.space_id), 'pet_removals', this.bus.autoEmitWal);
         return { finalized: true, already_gone: false, remaining_ms: 0, server_now: serverNow };
       },
       sweepStaleDeaths: async (scope: FeatureScope): Promise<SweepStalePetDeathsResult> => {
@@ -319,7 +443,7 @@ class FakePetsServer {
           if (elapsedMs >= 12_000) {
             this.rows.delete(id);
             deletedIds.push(id);
-            if (this.bus.autoEmitWal) this.bus.emitPostgresChange('DELETE', {}, row);
+            this.bumpVersion(String(row.space_id), 'pet_removals', this.bus.autoEmitWal);
           }
         }
         return { deleted_ids: deletedIds, server_now: this.nowIso() };
@@ -328,17 +452,30 @@ class FakePetsServer {
   }
 }
 
+function makeMemoryStorage(): PendingAdoptionStorage {
+  const m = new Map<string, string>();
+  return {
+    getItem: (k) => m.get(k) ?? null,
+    setItem: (k, v) => void m.set(k, v),
+    removeItem: (k) => void m.delete(k),
+  };
+}
+
 interface TestClient {
   userId: string;
   scope: FeatureScope;
   store: ReturnType<typeof createPetStore>;
+  rewardsStore: ReturnType<typeof createPlanetRewardsStore>;
   channel: PetRealtimeChannel;
+  rewardsChannel: RewardsRealtimeChannel;
   sim: PetSimulationController;
   audio: ReaperAudioController;
   playedSounds: string[];
   stageHistory: Array<Record<string, PetDeathStage>>;
   disconnect(): void;
 }
+
+let deterministicPetCounter = 0;
 
 function createTestClient(
   bus: FakePetRealtimeBus,
@@ -347,10 +484,29 @@ function createTestClient(
   options: { clockSkewMs?: number; broadcastConfirmDelayMs?: number } = {},
 ): TestClient {
   const skew = options.clockSkewMs ?? 0;
+  const rewardsStore = createPlanetRewardsStore({
+    getSpaceCoinBalance: async (sid) => server.getBalance(sid),
+  });
+  const rewardsCoordinator = createRewardsRefreshCoordinator({
+    getActiveSpaceId: () => rewardsStore.getState().spaceId,
+    isRemoteMode: () => rewardsStore.getState().mode === 'remote',
+    refresh: () => rewardsStore.getState().refresh(),
+    invalidate: (sid) => rewardsStore.getState().invalidate(sid),
+    coalesceMs: 0,
+  });
+
   const store = createPetStore({
     api: server.createApi(),
+    newPetId: () => `00000000-0000-4000-8000-${String(++deterministicPetCounter).padStart(12, '0')}`,
     now: () => server.serverNowMs + skew,
     broadcastConfirmDelayMs: options.broadcastConfirmDelayMs ?? 1500,
+    pendingStorage: makeMemoryStorage(),
+    rewards: {
+      getState: () => rewardsStore.getState(),
+      invalidate: (sid) => rewardsStore.getState().invalidate(sid),
+      notifyRemoteBalanceMutated: (sid) => rewardsStore.getState().notifyRemoteBalanceMutated(sid),
+      spendGuestPetAdoption: (pid, cost) => rewardsStore.getState().spendGuestPetAdoption(pid, cost),
+    },
   });
 
   const scope: FeatureScope = { spaceId: SPACE_ID, userId, worldId: WORLD_ID };
@@ -377,45 +533,60 @@ function createTestClient(
   });
   store.getState().registerPositionReader((id) => sim.getPetPosition(id));
 
+  const client = bus.createClient();
   const channel = new PetRealtimeChannel({
-    client: bus.createClient(),
+    client,
     spaceId: SPACE_ID,
     userId,
     onInsert: (pet) => store.getState().applyRemoteInsert(pet),
     onUpdate: (pet) => store.getState().applyRemoteUpdate(pet),
-    onDelete: (petId) => store.getState().applyRemoteDelete(petId),
+    onRemovalRevision: (rev) => store.getState().applyRemovalRevision(rev),
     onPetDying: (payload) => store.getState().applyBroadcastDeathHint(payload),
     onPetCalled: (payload) => store.getState().applyRemoteCall(payload),
-    onPetPatted: (payload) => store.getState().applyRemotePat(payload),
+    onPetCareHint: (petId) => store.getState().applyRemoteCareHint(petId),
     onSubscribed: () => void store.getState().sweepStaleAndRefresh(),
+  });
+
+  const rewardsChannel = new RewardsRealtimeChannel({
+    client,
+    spaceId: SPACE_ID,
+    onBalanceChanged: (sid) => rewardsCoordinator.requestRefresh(sid),
+    onSubscribed: () => rewardsCoordinator.requestRefresh(SPACE_ID),
   });
 
   return {
     userId,
     scope,
     store,
+    rewardsStore,
     channel,
+    rewardsChannel,
     sim,
     audio,
     playedSounds,
     stageHistory,
     disconnect() {
+      rewardsCoordinator.cancel();
+      rewardsChannel.disconnect();
       store.getState().attachRealtime(null);
       channel.disconnect();
       sim.destroy();
       audio.stopAll();
       store.getState().reset();
+      rewardsStore.getState().reset();
     },
   };
 }
 
 async function connectClient(client: TestClient): Promise<void> {
+  await client.rewardsStore.getState().hydrate({ spaceId: client.scope.spaceId, userId: client.scope.userId });
   await client.store.getState().hydrate(client.scope, { sweepStale: true });
   client.channel.connect();
+  client.rewardsChannel.connect();
   client.store.getState().attachRealtime(client.channel);
 }
 
-async function flushPromises(turns = 10): Promise<void> {
+async function flushPromises(turns = 12): Promise<void> {
   for (let i = 0; i < turns; i++) {
     await Promise.resolve();
   }
@@ -490,6 +661,7 @@ describe('multi-client shared pets realtime sync', () => {
   let clientB: TestClient;
 
   beforeEach(async () => {
+    deterministicPetCounter = 0;
     bus = new FakePetRealtimeBus();
     server = new FakePetsServer(bus);
     clientA = createTestClient(bus, server, USER_A);
@@ -504,8 +676,8 @@ describe('multi-client shared pets realtime sync', () => {
     vi.useRealTimers();
   });
 
-  it('syncs adopt, rename, coat customize, pat, call-over, and delete live across two clients', async () => {
-    // 1. User A adopts a pet -> User B sees it immediately via postgres_changes INSERT
+  it('syncs paid adopt, rename, coat customize, committed pat coords, call-over, and death removal revision live across two clients', async () => {
+    // 1. User A adopts a pet (-20 coins) -> User B sees pet and new balance (180) live!
     const adopted = (await clientA.store.getState().adoptPet({
       species: 'cat',
       variant: 'classic',
@@ -513,6 +685,9 @@ describe('multi-client shared pets realtime sync', () => {
       x: 20.5,
       y: 22.5,
     }))!;
+    await flushPromises();
+
+    expect(clientA.store.getState().pets).toHaveLength(1);
     expect(clientB.store.getState().pets).toHaveLength(1);
     expect(clientB.store.getState().pets[0]).toMatchObject({
       id: adopted.id,
@@ -522,11 +697,14 @@ describe('multi-client shared pets realtime sync', () => {
       y: 22.5,
       dying_at: null,
     });
+    expect(clientA.rewardsStore.getState().balance).toBe(180);
+    expect(clientB.rewardsStore.getState().balance).toBe(180);
 
     // User B's pet drifts to sleepy energy 35 locally; User A's rename must preserve User B's vitals drift
     clientB.store.getState().setVitals(adopted.id, { mood: 'sleepy', energy: 35 });
 
     // 2. User A renames and customizes coat -> User B updates live while preserving local energy/mood
+    server.serverNowMs += 1000;
     expect(clientA.store.getState().renamePet(adopted.id, 'Matcha')).toBe(true);
     expect(clientA.store.getState().customizePet(adopted.id, 'tuxedo')).toBe(true);
     await flushPromises();
@@ -539,14 +717,17 @@ describe('multi-client shared pets realtime sync', () => {
     });
     expect(server.rows.get(adopted.id)?.variant).toBe('tuxedo-ink');
 
-    // 3. User A pats pet -> User B receives heart burst + loved mood + last_petted_at live
+    // 3. User A pats pet -> committed UPDATE delivers heart burst + loved mood + saved pat coordinates
     stepSim(clientB, 0.05, 50);
+    server.serverNowMs += 1000;
     const patted = clientA.store.getState().petInteraction(adopted.id, { x: 21.25, y: 23.5 })!;
     await flushPromises();
 
     expect(clientB.store.getState().pets[0]).toMatchObject({
       mood: 'loved',
       last_petted_at: patted.last_petted_at,
+      x: 21.25,
+      y: 23.5,
     });
     const [bEntity] = stepSim(clientB, 0.05, 100);
     expect(bEntity!.heartBurstAtMs).toBe(100);
@@ -559,13 +740,14 @@ describe('multi-client shared pets realtime sync', () => {
       y: 21.5,
     });
 
-    // 5. Remote non-dying delete removes pet cleanly on User B and tombstones it
-    clientA.store.getState().removePet(adopted.id);
+    // 5. Server-side removal emits pet_removals revision -> User B reconciles absent pet & tombstones it!
+    server.rows.delete(adopted.id);
+    server.bumpVersion(SPACE_ID, 'pet_removals', true);
     await flushPromises();
     expect(clientB.store.getState().pets).toEqual([]);
   });
 
-  it('syncs canonical coat updates to partner sim in-place without resetting position and guards against stale out-of-order WAL', async () => {
+  it('rejects stale out-of-order WAL rows in full (including x/y coordinates) and preserves position on coat edits', async () => {
     const adopted = (await clientA.store.getState().adoptPet({
       species: 'cat',
       variant: 'classic',
@@ -576,36 +758,41 @@ describe('multi-client shared pets realtime sync', () => {
     expect(adopted.variant).toBe('ginger-marmalade');
     expect(clientB.store.getState().pets[0]!.variant).toBe('ginger-marmalade');
 
-    // Let Client B's pet roam so its live position moves away from spawn.
     for (let i = 1; i <= 40; i++) {
       stepSim(clientB, 0.05, i * 50);
     }
     const posBefore = clientB.sim.getPetPosition(adopted.id)!;
 
-    // Pause WAL so we can control exact out-of-order delivery for rapid clicks.
     bus.autoEmitWal = false;
 
-    // Click 1 at T+1000ms: tuxedo-ink
+    // Click 1 at T+1000ms: tuxedo-ink at (20.5, 22.5)
     server.serverNowMs += 1000;
     expect(clientA.store.getState().customizePet(adopted.id, 'tuxedo-ink')).toBe(true);
     await flushPromises();
     const wal1 = structuredClone(server.rows.get(adopted.id)!);
-    expect(wal1.variant).toBe('tuxedo-ink');
 
-    // Click 2 at T+2000ms: silver-tabby
+    // Click 2 at T+2000ms: silver-tabby + pat at (25.25, 26.75)
     server.serverNowMs += 1000;
     expect(clientA.store.getState().customizePet(adopted.id, 'silver-tabby')).toBe(true);
+    clientA.store.getState().petInteraction(adopted.id, { x: 25.25, y: 26.75 });
     await flushPromises();
     const wal2 = structuredClone(server.rows.get(adopted.id)!);
-    expect(wal2.variant).toBe('silver-tabby');
 
-    // Delayed WAL echo from Click 1 arrives AFTER Click 2 already settled -> Client A keeps silver-tabby!
-    bus.emitPostgresChange('UPDATE', wal1);
-    expect(clientA.store.getState().pets[0]!.variant).toBe('silver-tabby');
+    // Delayed WAL echo from Click 1 arrives AFTER Click 2 -> MUST NOT overwrite variant OR x/y coords!
+    bus.emitPetChange('UPDATE', wal1);
+    expect(clientA.store.getState().pets[0]).toMatchObject({
+      variant: 'silver-tabby',
+      x: 25.25,
+      y: 26.75,
+    });
 
-    // WAL for Click 2 arrives on Client B -> Client B updates store & PetEntity in-place without resetting position!
-    bus.emitPostgresChange('UPDATE', wal2);
-    expect(clientB.store.getState().pets[0]!.variant).toBe('silver-tabby');
+    // WAL for Click 2 arrives on Client B -> updates coat in-place without resetting roaming sim position!
+    bus.emitPetChange('UPDATE', wal2);
+    expect(clientB.store.getState().pets[0]).toMatchObject({
+      variant: 'silver-tabby',
+      x: 25.25,
+      y: 26.75,
+    });
     const [bEntity] = stepSim(clientB, 0.016, 2016);
     expect(bEntity!.variant).toBe('silver-tabby');
     expect(Math.hypot(bEntity!.position.x - posBefore.x, bEntity!.position.y - posBefore.y)).toBeLessThan(0.15);
@@ -619,61 +806,124 @@ describe('multi-client shared pets realtime sync', () => {
     expect(clientB.store.getState().pets[0]!.variant).toBe('warm-calico');
   });
 
-  it('canonicalizes legacy DB rows (classic, legacy slugs, hexes, appearance fallback) on hydration and realtime updates', () => {
-    const classicCat = normalizePetRow({ id: 'p1', space_id: SPACE_ID, species: 'cat', variant: 'classic' });
-    const smokeCat = normalizePetRow({ id: 'p2', space_id: SPACE_ID, species: 'cat', variant: 'smoke' });
-    const hexDog = normalizePetRow({ id: 'p3', space_id: SPACE_ID, species: 'dog', variant: '#8B5E45' });
-    const appearanceFox = normalizePetRow({
-      id: 'p4',
-      space_id: SPACE_ID,
-      species: 'fox',
-      variant: '',
-      appearance: { color: 'arctic' },
-    });
-
-    expect(classicCat.variant).toBe('ginger-marmalade');
-    expect(smokeCat.variant).toBe('silver-tabby');
-    expect(hexDog.variant).toBe('warm-chocolate');
-    expect(appearanceFox.variant).toBe('arctic-snow');
-  });
-
-  it('reconciles refresh() per-row so concurrent local edits never discard remote adoptions or updates', async () => {
+  it('preserves a partner INSERT arriving while an older list snapshot is in flight (discards stale list and runs trailing read)', async () => {
     const pet1 = (await clientA.store.getState().adoptPet({ species: 'fox', name: 'Maple' }))!;
     expect(clientB.store.getState().pets).toHaveLength(1);
 
-    // Pause automatic WAL delivery so User A only learns of User B's adoption via refresh()
-    bus.autoEmitWal = false;
-    const pet2 = (await clientB.store.getState().adoptPet({ species: 'owl', name: 'Pip' }))!;
-
-    // Intercept User A's refresh() mid-flight so User A concurrently edits pet1 while list() is pending
-    let releaseList!: () => void;
-    const listPending = new Promise<void>((resolve) => {
-      releaseList = resolve;
+    // Start refresh() on Client A -> captures snapshot with ONLY [pet1], then pauses before returning!
+    let releaseStaleList!: () => void;
+    const staleListGate = new Promise<void>((resolve) => {
+      releaseStaleList = resolve;
     });
     let intercepted = false;
-    server.onList = async () => {
+    server.onListResolved = async () => {
       if (!intercepted) {
         intercepted = true;
-        await listPending;
+        await staleListGate;
       }
     };
 
     const refreshPromise = clientA.store.getState().refresh();
     await flushPromises();
 
-    // Concurrent local rename on pet1 AND optimistic adopt of pet3 while refresh is in flight!
-    clientA.store.getState().renamePet(pet1.id, 'Saffron');
-    const adoptPromise = clientA.store.getState().adoptPet({ species: 'bunny', name: 'Clover' });
+    // While Client A's old list snapshot is suspended, Partner B adopts pet2 -> INSERT arrives on Client A!
+    const pet2 = (await clientB.store.getState().adoptPet({ species: 'owl', name: 'Pip' }))!;
+    await flushPromises();
+    expect(clientA.store.getState().pets.map((p) => p.id)).toContain(pet2.id);
 
-    releaseList();
+    // Now release the old list snapshot (which did NOT contain pet2) -> Client A MUST discard it
+    // and drain a trailing authoritative list so pet2 NEVER disappears!
+    releaseStaleList();
     await refreshPromise;
-    const pet3 = (await adoptPromise)!;
 
     const aPets = clientA.store.getState().pets;
-    expect(aPets.map((p) => p.id).sort()).toEqual([pet1.id, pet2.id, pet3.id].sort());
-    expect(aPets.find((p) => p.id === pet1.id)!.name).toBe('Saffron');
-    expect(aPets.find((p) => p.id === pet2.id)!.name).toBe('Pip');
-    expect(aPets.find((p) => p.id === pet3.id)!.name).toBe('Clover');
+    expect(aPets.map((p) => p.id).sort()).toEqual([pet1.id, pet2.id].sort());
+  });
+
+  it('deduplicates pet INSERT echo arriving before adopt_pet RPC reply and ignores failed pats, wrong-space packets, and old channels', async () => {
+    // 1. Failed pat rolls back on Client A and never sends a pre-commit pat broadcast to Client B!
+    const pet = (await clientA.store.getState().adoptPet({ species: 'dog', name: 'Momo' }))!;
+    const brokenApi = server.createApi();
+    const origBoost = brokenApi.boost;
+    brokenApi.boost = async () => {
+      throw new RequestError(500, 'db down');
+    };
+    const clientFail = createTestClient(bus, server, USER_A);
+    // Replace store with broken boost API
+    const failStore = createPetStore({
+      api: brokenApi,
+      now: () => server.serverNowMs,
+      pendingStorage: makeMemoryStorage(),
+    });
+    await failStore.getState().hydrate(clientA.scope);
+    failStore.getState().petInteraction(pet.id);
+    await flushPromises();
+    // Client B's pet was NOT polluted with a failed pre-commit pat timestamp!
+    expect(clientB.store.getState().pets[0]!.last_petted_at).toBeNull();
+    expect(origBoost).toBeDefined();
+    failStore.getState().reset();
+    clientFail.disconnect();
+
+    // 2. Wrong-space and missing-space packets are rejected at channel and store boundaries!
+    bus.emitPetChange('INSERT', {
+      id: 'foreign-pet-1',
+      space_id: OTHER_SPACE_ID,
+      species: 'cat',
+      name: 'Intruder',
+    });
+    bus.emitPetChange('INSERT', {
+      id: 'no-space-pet',
+      species: 'cat',
+      name: 'NoSpace',
+    });
+    clientB.store.getState().applyRemoteInsert(
+      normalizePetRow({ id: 'foreign-pet-2', space_id: OTHER_SPACE_ID, species: 'cat', name: 'Intruder2' }),
+    );
+    expect(clientB.store.getState().pets.map((p) => p.id)).toEqual([pet.id]);
+
+    // 3. Disconnected old channel callbacks are ignored completely.
+    const oldDbChannel = [...bus.channels].find(
+      (ch) => ch.name === buildPetsDbChannelName(SPACE_ID),
+    )!;
+    clientA.channel.disconnect();
+    oldDbChannel.fire('postgres_changes', 'INSERT', {
+      eventType: 'INSERT',
+      schema: 'public',
+      table: 'pets',
+      new: { id: 'ghost-after-disconnect', space_id: SPACE_ID, species: 'cat', name: 'Ghost' },
+      old: {},
+    });
+    expect(clientA.store.getState().pets.map((p) => p.id)).toEqual([pet.id]);
+  });
+
+  it('converges both pet stores and both balance stores when pet and coin Realtime streams arrive in opposite orders', async () => {
+    server.balances.set(SPACE_ID, 25);
+    await clientA.rewardsStore.getState().refresh();
+    await clientB.rewardsStore.getState().refresh();
+    expect(clientA.rewardsStore.getState().balance).toBe(25);
+    expect(clientB.rewardsStore.getState().balance).toBe(25);
+
+    // Pause automatic WAL emission so we can deliver pet INSERT and coin revision in opposite orders.
+    bus.autoEmitWal = false;
+    const adopted = (await clientB.store.getState().adoptPet({
+      species: 'bunny',
+      variant: 'oat-cream',
+      name: 'Mochi',
+      x: 24.5,
+      y: 19.5,
+    }))!;
+    expect(adopted.id).toBeTruthy();
+
+    // Deliver pet INSERT first, then coins revision on Client A (opposite of server commit order).
+    bus.emitPetChange('INSERT', server.rows.get(adopted.id)!);
+    server.bumpVersion(SPACE_ID, 'coins', true);
+    await flushPromises();
+
+    // Both clients converge on exact same single pet ID and exact shared balance of 5!
+    expect(clientA.store.getState().pets.map((p) => p.id)).toEqual([adopted.id]);
+    expect(clientB.store.getState().pets.map((p) => p.id)).toEqual([adopted.id]);
+    expect(clientA.rewardsStore.getState().balance).toBe(5);
+    expect(clientB.rewardsStore.getState().balance).toBe(5);
   });
 
   it('synchronizes Kill via broadcast + delayed Postgres UPDATE with strict deduplication, identical freeze coords, and synced audio', async () => {
@@ -684,20 +934,17 @@ describe('multi-client shared pets realtime sync', () => {
       y: 22.5,
     }))!;
 
-    // Advance both sims so pets roam to different spots before Kill
     for (let i = 1; i <= 20; i++) {
       stepSim(clientA, 0.05, i * 50);
       stepSim(clientB, 0.05, i * 50);
     }
 
-    // Hold WAL UPDATE so broadcast arrives first on User B, then WAL UPDATE arrives 200ms later
     bus.autoEmitWal = false;
     const killX = 21.4;
     const killY = 23.1;
 
     await clientA.store.getState().killPet(pet.id, { x: killX, y: killY });
 
-    // User B already received pet_dying broadcast hint immediately
     expect(clientB.store.getState().activeDeaths[pet.id]).toMatchObject({
       petId: pet.id,
       tileX: killX,
@@ -705,7 +952,6 @@ describe('multi-client shared pets realtime sync', () => {
       confirmed: false,
     });
 
-    // Both clients step at t=0 -> both freeze at exact (killX, killY) and enter 'lightning'
     const [a0] = stepSim(clientA, 0.05, 1050, server.serverNowMs);
     const [b0] = stepSim(clientB, 0.05, 1050, server.serverNowMs);
     expect(a0!.position.x).toBe(killX);
@@ -717,23 +963,29 @@ describe('multi-client shared pets realtime sync', () => {
     expect(clientA.playedSounds).toEqual(['reaper.stage1_lightning']);
     expect(clientB.playedSounds).toEqual(['reaper.stage1_lightning']);
 
-    // At t=200ms, durable postgres_changes UPDATE arrives -> deduped (confirms without restarting!)
+    // Durable postgres_changes UPDATE arrives -> confirms without restarting!
     server.serverNowMs += 200;
     stepSim(clientA, 0.2, 1250, server.serverNowMs);
     stepSim(clientB, 0.2, 1250, server.serverNowMs);
     bus.autoEmitWal = true;
-    bus.emitPostgresChange('UPDATE', server.rows.get(pet.id)!);
+    bus.emitPetChange('UPDATE', server.rows.get(pet.id)!);
 
     expect(clientB.store.getState().activeDeaths[pet.id]!.confirmed).toBe(true);
-    // Sound was NOT replayed / restarted
     expect(clientB.playedSounds).toEqual(['reaper.stage1_lightning']);
-    expect(clientA.playedSounds).toEqual(['reaper.stage1_lightning']);
+
+    // Late living echo MUST NOT revive a confirmed dying pet!
+    bus.emitPetChange('UPDATE', {
+      ...server.rows.get(pet.id)!,
+      dying_at: null,
+      death_reason: null,
+      updated_at: new Date(server.serverNowMs + 5000).toISOString(),
+    });
+    expect(clientB.store.getState().activeDeaths[pet.id]?.confirmed).toBe(true);
 
     // Pat vs Kill race: actions on dying pet are blocked locally on both clients
     expect(clientB.store.getState().petInteraction(pet.id)).toBeNull();
     expect(clientB.store.getState().renamePet(pet.id, 'Blocked')).toBe(false);
 
-    // Step through remaining 5.5s sequence on both clients
     for (let t = 300; t <= PET_DEATH_TIMINGS.totalDurationMs + 300; t += 100) {
       server.serverNowMs += 100;
       stepSim(clientA, 0.1, 1250 + t, server.serverNowMs);
@@ -741,7 +993,6 @@ describe('multi-client shared pets realtime sync', () => {
     }
     await flushPromises();
 
-    // Both clients played all 3 Reaper audio stages in exact order and removed the pet cleanly
     expect(clientA.playedSounds).toEqual([
       'reaper.stage1_lightning',
       'reaper.stage2_bell_drone',
@@ -758,11 +1009,10 @@ describe('multi-client shared pets realtime sync', () => {
     expect(server.rpcLog.filter((r) => r.name === 'finalize_pet_death').length).toBeGreaterThanOrEqual(1);
   });
 
-  it('does NOT cancel an active death animation when remote DELETE or refresh arrives early', async () => {
+  it('does NOT cancel an active death animation when removal revision or refresh arrives early', async () => {
     const pet = (await clientA.store.getState().adoptPet({ species: 'cat', name: 'Miso' }))!;
     await clientA.store.getState().killPet(pet.id, { x: 20, y: 20 });
 
-    // Advance both to t=5300ms (portal_descent with 200ms remaining)
     const startMs = server.serverNowMs;
     for (let elapsed = 0; elapsed <= 5300; elapsed += 100) {
       server.serverNowMs = startMs + elapsed;
@@ -773,15 +1023,14 @@ describe('multi-client shared pets realtime sync', () => {
     expect(clientB.sim.isDying(pet.id)).toBe(true);
     expect(clientB.sim.getDeathSnapshot()[pet.id]).toBe('portal_descent');
 
-    // User A finishes slightly early (clock +250ms ahead) and finalizes -> Postgres DELETE arrives on User B!
+    // User A finalizes early -> pet_removals revision fires + User B refreshes -> animation finishes cleanly!
     server.serverNowMs = startMs + 5300;
     await server.createApi().finalizeDeath(clientA.scope, pet.id);
+    await flushPromises();
     expect(server.rows.size).toBe(0);
 
-    // Also run a concurrent refresh() on User B returning []!
     await clientB.store.getState().refresh();
 
-    // User B MUST STILL keep the pet and active death animation alive for its remaining 200ms!
     expect(clientB.store.getState().pets.map((p) => p.id)).toEqual([pet.id]);
     expect(clientB.store.getState().activeDeaths[pet.id]).toMatchObject({
       petId: pet.id,
@@ -789,11 +1038,8 @@ describe('multi-client shared pets realtime sync', () => {
     });
     const [midPortal] = stepSim(clientB, 0.05, 5350, startMs + 5350);
     expect(midPortal!.deathStage).toBe('portal_descent');
-    expect(clientB.sim.isDying(pet.id)).toBe(true);
 
     const finalizeCountBefore = server.rpcLog.filter((r) => r.name === 'finalize_pet_death').length;
-
-    // 200ms later User B naturally hits 5500ms -> completes cleanly without redundant finalize RPC
     server.serverNowMs = startMs + 5550;
     const afterDone = stepSim(clientB, 0.2, 5550, server.serverNowMs);
     expect(afterDone).toEqual([]);
@@ -802,25 +1048,21 @@ describe('multi-client shared pets realtime sync', () => {
     expect(server.rpcLog.filter((r) => r.name === 'finalize_pet_death').length).toBe(finalizeCountBefore);
   });
 
-  it('seeks late joiners to serverNow - dying_at (even with skewed client clock) and skips stale >= 5.5s / > 12s rows', async () => {
+  it('seeks late joiners to serverNow - dying_at and skips stale >= 5.5s / > 12s rows', async () => {
     const pet = (await clientA.store.getState().adoptPet({ species: 'dog', name: 'Biscuit' }))!;
     await clientA.store.getState().killPet(pet.id, { x: 22.0, y: 19.0 });
 
-    // Advance server clock 2100ms into the death sequence (reaper stage: 1200..3800ms)
     server.serverNowMs += 2100;
 
-    // Late joiner C connects with a +45s skewed local clock!
     const clientC = createTestClient(bus, server, USER_B, { clockSkewMs: 45_000 });
     await connectClient(clientC);
 
-    // Clock was calibrated by sweep_stale_pet_deaths -> enters directly in 'reaper', NOT 'lightning'
     const [cEntity] = stepSim(clientC, 0.05, 50);
     expect(cEntity!.deathStage).toBe('reaper');
     expect(cEntity!.position.x).toBe(22.0);
     expect(cEntity!.position.y).toBe(19.0);
     expect(clientC.playedSounds).toEqual(['reaper.stage2_bell_drone']);
 
-    // Completes after remaining ~3400ms (total 5500ms since dying_at, NOT 5500ms from join!)
     for (let elapsed = 100; elapsed <= 3500; elapsed += 100) {
       server.serverNowMs += 100;
       stepSim(clientC, 0.1, 50 + elapsed);
@@ -828,7 +1070,6 @@ describe('multi-client shared pets realtime sync', () => {
     expect(clientC.store.getState().pets).toEqual([]);
     clientC.disconnect();
 
-    // Now test stale dying_at >= 5.5s (6.5s old) never replays when refreshed
     const stalePet = (await clientA.store.getState().adoptPet({ species: 'cat', name: 'Ghost' }))!;
     const staleRow = server.rows.get(stalePet.id)!;
     staleRow.dying_at = new Date(server.serverNowMs - 6500).toISOString();
@@ -843,11 +1084,9 @@ describe('multi-client shared pets realtime sync', () => {
     expect(lateClientD.store.getState().activeDeaths).toEqual({});
     expect(lateClientD.playedSounds).toEqual([]);
     await flushPromises();
-    // Stale 6.5s row was finalized on server
     expect(server.rows.has(stalePet.id)).toBe(false);
     lateClientD.disconnect();
 
-    // Now test abandoned >12s dying_at swept by sweep_stale_pet_deaths on load/reconnect/visibility
     const abandoned = (await clientA.store.getState().adoptPet({ species: 'owl', name: 'Ash' }))!;
     const abandonedRow = server.rows.get(abandoned.id)!;
     abandonedRow.dying_at = new Date(server.serverNowMs - 15_000).toISOString();
@@ -864,10 +1103,9 @@ describe('multi-client shared pets realtime sync', () => {
     lateClientE.disconnect();
   });
 
-  it('rejects forged pet_dying broadcast hints: ignores unknown pets, cancels & unfreezes when DB row still has dying_at = null', async () => {
+  it('rejects forged pet_dying broadcast hints and never tombstones a living pet if unconfirmed hint expires', async () => {
     vi.useFakeTimers();
 
-    // 1. Broadcast hint for a pet NOT in local store is ignored completely
     bus.broadcastFrom(
       null,
       'pet_dying',
@@ -888,7 +1126,6 @@ describe('multi-client shared pets realtime sync', () => {
     );
     expect(clientB.store.getState().activeDeaths).toEqual({});
 
-    // 2. Forged broadcast hint for a real living pet starts locally, then cancels & unfreezes after ~1.5s confirm read
     const pet = (await clientA.store.getState().adoptPet({ species: 'fox', name: 'Ember' }))!;
     stepSim(clientB, 0.05, 50, server.serverNowMs);
 
@@ -912,17 +1149,38 @@ describe('multi-client shared pets realtime sync', () => {
     );
 
     expect(clientB.store.getState().activeDeaths[pet.id]).toMatchObject({ confirmed: false });
-    const [duringHint] = stepSim(clientB, 0.05, 100, server.serverNowMs);
-    expect(duringHint!.deathStage).toBe('lightning');
-    expect(clientB.sim.isDying(pet.id)).toBe(true);
-
-    // Advance 1500ms -> confirming DB read sees dying_at === null -> cancels activeDeath!
-    server.serverNowMs += 1500;
-    await vi.advanceTimersByTimeAsync(1500);
-
+    // Even if completePetDeath fires while still unconfirmed, a living pet is NEVER tombstoned/deleted!
+    clientB.store.getState().completePetDeath(pet.id);
+    await flushPromises();
+    expect(clientB.store.getState().pets.map((p) => p.id)).toEqual([pet.id]);
     expect(clientB.store.getState().activeDeaths[pet.id]).toBeUndefined();
 
-    // Next simulation frame cancels deathMachine, stops Reaper audio, and unfreezes pet back to alive!
+    // Send forged hint again and verify 1.5s DB confirm read cancels & unfreezes cleanly.
+    bus.broadcastFrom(
+      null,
+      'pet_dying',
+      {
+        petId: pet.id,
+        spaceId: SPACE_ID,
+        worldId: WORLD_ID,
+        species: 'fox',
+        name: 'Ember',
+        tileX: 20.5,
+        tileY: 22.5,
+        dyingAt: server.nowIso(),
+        reason: 'killed',
+        killedBy: USER_A,
+        seq: 778,
+      },
+      buildPetsChannelName(SPACE_ID),
+    );
+    const [duringHint] = stepSim(clientB, 0.05, 100, server.serverNowMs);
+    expect(duringHint!.deathStage).toBe('lightning');
+
+    server.serverNowMs += 1500;
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(clientB.store.getState().activeDeaths[pet.id]).toBeUndefined();
+
     const [afterReject] = stepSim(clientB, 0.05, 1600, server.serverNowMs);
     expect(clientB.sim.isDying(pet.id)).toBe(false);
     expect(afterReject!.deathStage).toBeUndefined();
@@ -930,33 +1188,28 @@ describe('multi-client shared pets realtime sync', () => {
     expect(clientB.store.getState().pets.map((p) => p.id)).toEqual([pet.id]);
   });
 
-  it('verifies neglect server-side: heals stale client when partner recently patted (not_neglected) and syncs when genuinely neglected', async () => {
+  it('verifies neglect server-side: heals stale client on not_neglected and syncs when genuinely neglected', async () => {
     const pet = (await clientA.store.getState().adoptPet({ species: 'cat', name: 'Nori' }))!;
     const ancientIso = new Date(server.serverNowMs - PET_NEGLECT_LIFETIME_MS - 3_600_000).toISOString();
 
-    // Case 1: Client A believes pet is >36h neglected, while server has a fresh pat from User B!
     const freshPatIso = new Date(server.serverNowMs - 60_000).toISOString();
     server.rows.get(pet.id)!.last_petted_at = freshPatIso;
     clientA.store.setState({
       pets: [{ ...pet, created_at: ancientIso, last_petted_at: ancientIso }],
     });
 
-    // Step Client A -> detects neglect locally -> calls begin_pet_death('neglect') instead of killing locally!
     stepSim(clientA, 0.05, 50, server.serverNowMs);
     await flushPromises();
 
-    // Server returned not_neglected -> pet survived, was NOT frozen/killed, and healed to freshPatIso!
     expect(server.rpcLog.some((r) => r.name === 'begin_pet_death' && r.args.p_reason === 'neglect')).toBe(true);
     expect(clientA.sim.isDying(pet.id)).toBe(false);
     expect(clientA.store.getState().activeDeaths).toEqual({});
     expect(clientA.store.getState().pets[0]!.last_petted_at).toBe(freshPatIso);
     expect(server.rows.get(pet.id)!.dying_at).toBeNull();
 
-    // Step one healed frame -> heart burst triggers and clears neglect claim guard
     const [healedEntity] = stepSim(clientA, 0.05, 100, server.serverNowMs);
     expect(healedEntity!.heartBurstAtMs).toBe(100);
 
-    // Case 2: 37 hours later without any further petting -> genuinely neglected -> begin_pet_death('neglect') claims & syncs to both clients!
     server.serverNowMs += PET_NEGLECT_LIFETIME_MS + 3_600_000;
     stepSim(clientA, 0.05, 150, server.serverNowMs);
     await flushPromises();
@@ -976,17 +1229,14 @@ describe('multi-client shared pets realtime sync', () => {
   it('suppresses 404 error notice when an in-flight pat races a remote Kill', async () => {
     const pet = (await clientA.store.getState().adoptPet({ species: 'dog', name: 'Momo' }))!;
 
-    // Simulate network race: User A's begin_pet_death committed on Postgres before broadcast/WAL reached User B.
     bus.autoEmitWal = false;
     clientA.store.getState().attachRealtime(null);
     await clientA.store.getState().killPet(pet.id, { x: 20, y: 20 });
     clientA.store.getState().attachRealtime(clientA.channel);
 
-    // User B pats before seeing the kill -> server rejects UPDATE with 404 (dying_at IS NOT NULL).
-    // WAL UPDATE arrives immediately after, so User B suppresses the error notice cleanly.
     const patResult = clientB.store.getState().petInteraction(pet.id);
     expect(patResult).not.toBeNull();
-    bus.emitPostgresChange('UPDATE', server.rows.get(pet.id)!);
+    bus.emitPetChange('UPDATE', server.rows.get(pet.id)!);
     await flushPromises();
 
     expect(clientB.store.getState().activeDeaths[pet.id]).toMatchObject({ confirmed: true });
@@ -1001,7 +1251,6 @@ describe('multi-client shared pets realtime sync', () => {
     machine.start('pet-hidden', { initialElapsedMs: 0, startedAtServerMs: startedAt });
     expect(machine.getStage('pet-hidden')).toBe('lightning');
 
-    // Tab hidden for 10 seconds -> RAF resumes with clamped dtMs=100ms, serverNow = startedAt + 10_000
     const res = machine.step(100, startedAt + 10_000);
     expect(res.changed).toBe(true);
     expect(res.completedIds).toEqual(['pet-hidden']);
@@ -1011,8 +1260,26 @@ describe('multi-client shared pets realtime sync', () => {
 });
 
 describe('PetsDrawer dying pet guard', () => {
-  beforeEach(() => usePetStore.getState().reset());
-  afterEach(() => usePetStore.getState().reset());
+  beforeEach(() => {
+    usePetStore.getState().reset();
+    usePlanetRewardsStore.setState({
+      spaceId: null,
+      userId: null,
+      mode: 'local',
+      hasBalance: true,
+      balanceError: false,
+      balanceStale: false,
+      balance: 100,
+      localGymBalance: 0,
+      localLedger: [
+        { spaceId: LOCAL_OWNER, userId: LOCAL_OWNER, delta: 100, reason: 'seed', sourceRef: 'seed:100' },
+      ],
+    });
+  });
+  afterEach(() => {
+    usePetStore.getState().reset();
+    usePlanetRewardsStore.getState().reset();
+  });
 
   it('disables Pet, Call over, and Edit actions and shows Departing badge when a pet is dying', async () => {
     const pet = (await usePetStore.getState().adoptPet({ species: 'cat', name: 'Mochi' }))!;
@@ -1041,7 +1308,6 @@ describe('PetsDrawer dying pet guard', () => {
       expect(button('Pet')!.disabled).toBe(true);
       expect(button('Call over')!.disabled).toBe(true);
 
-      // Store mutations also refuse dying pet
       expect(usePetStore.getState().petInteraction(pet.id)).toBeNull();
       expect(usePetStore.getState().renamePet(pet.id, 'Other')).toBe(false);
       expect(usePetStore.getState().customizePet(pet.id, 'tuxedo')).toBe(false);

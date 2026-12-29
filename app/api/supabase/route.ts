@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { resolvePetCoatStrict } from '@/engine/petPalettes';
+import { PET_ADOPTION_COST } from '@/lib/petAdoptionCost';
 import {
   ApiError,
   configured,
@@ -30,7 +32,7 @@ const TABLES = {
   wardrobe_state: ['select', 'insert', 'update'],
   worlds: ['select', 'insert', 'update', 'delete'],
   world_placements: ['select', 'insert', 'update', 'delete'],
-  pets: ['select', 'insert', 'update', 'delete'],
+  pets: ['select', 'update'],
   coin_ledger: ['select'],
   daily_checkins: ['select', 'insert', 'update', 'delete'],
   gym_sessions: ['select'],
@@ -127,6 +129,36 @@ function isValidCalendarDate(value: string): boolean {
 
 const calendarDate = z.string().refine(isValidCalendarDate, 'Invalid calendar date');
 
+const petSpecies = z.enum(['cat', 'dog', 'bunny', 'fox', 'shiba', 'owl']);
+const petVariant = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+  .max(40);
+const petName = z
+  .string()
+  .transform((value) => value.trim().replace(/\s+/g, ' '))
+  .refine((value) => value.length >= 1 && value.length <= 24, 'Invalid pet name');
+const adoptPetArgs = z
+  .strictObject({
+    p_space_id: z.uuid(),
+    p_pet_id: z.uuid(),
+    p_world_id: z.uuid().nullable(),
+    p_species: petSpecies,
+    p_variant: petVariant,
+    p_name: petName,
+    p_x: z.number().finite().min(0).max(64),
+    p_y: z.number().finite().min(0).max(64),
+  })
+  .refine(
+    (args) => {
+      const resolved = resolvePetCoatStrict(args.p_species, args.p_variant);
+      return resolved !== null && resolved.id === args.p_variant;
+    },
+    { message: 'Invalid coat for species', path: ['p_variant'] },
+  );
+
 const rpc = z.discriminatedUnion('name', [
   z.strictObject({
     action: z.literal('rpc'),
@@ -207,6 +239,11 @@ const rpc = z.discriminatedUnion('name', [
     action: z.literal('rpc'),
     name: z.literal('get_space_coin_balance'),
     args: z.strictObject({ p_space_id: z.uuid() }),
+  }),
+  z.strictObject({
+    action: z.literal('rpc'),
+    name: z.literal('adopt_pet'),
+    args: adoptPetArgs,
   }),
   z.strictObject({
     action: z.literal('rpc'),
@@ -596,7 +633,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         request,
         async (token) => {
           if (!token) throw new ApiError(401);
-          return reply(await supabase(rpcPath(input), { token, body: input.args }));
+          const body =
+            input.name === 'adopt_pet'
+              ? { ...input.args, p_expected_cost: PET_ADOPTION_COST }
+              : input.args;
+          return reply(await supabase(rpcPath(input), { token, body }));
         },
         onError,
       );

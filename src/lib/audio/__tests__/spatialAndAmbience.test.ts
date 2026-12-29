@@ -12,6 +12,9 @@ import { useBuildStore } from '@/features/build/buildStore';
 import { CATALOG_CATEGORIES, type CatalogCategory } from '@/features/build/catalog';
 import type { Placed } from '@/features/build/placement';
 import { PetsDrawer } from '@/features/pets/PetsDrawer';
+import { usePlanetRewardsStore } from '@/features/rewards/checkinRewards';
+import { LOCAL_OWNER } from '@/features/shared/sync';
+import { PET_ADOPTION_COST } from '@/lib/petAdoptionCost';
 import { usePetStore } from '@/features/pets/petStore';
 import { button, click, mount } from '@/features/shared/__tests__/dom';
 import { SettingsSheet } from '@/hud/SettingsSheet';
@@ -467,9 +470,38 @@ describe('Phase 2: 6-species pet micro-sounds and cooldown throttling', () => {
 
     const adopted = [];
     for (const species of PET_SOUND_SPECIES) {
-      const pet = (await usePetStore.getState().adoptPet({ species, x: 21.5, y: 22.5 }))!;
+      const id = `pet-audio-${species}`;
+      const nowIso = new Date().toISOString();
+      const pet = {
+        id,
+        space_id: 'local',
+        species_id: species,
+        species,
+        variant: 'classic',
+        name: species,
+        appearance: {},
+        home_world_id: null,
+        world_id: null,
+        following_user_id: null,
+        affection: 50,
+        last_cared_at: null,
+        created_at: nowIso,
+        x: 21.5,
+        y: 22.5,
+        mood: 'happy' as const,
+        energy: 80,
+        last_petted_at: null,
+        created_by: null,
+        dying_at: null,
+        death_reason: null,
+        killed_by: null,
+        death_x: null,
+        death_y: null,
+        death_seq: null,
+      };
       adopted.push(pet);
     }
+    usePetStore.setState({ pets: adopted });
 
     const baseWall = Date.now();
     // Initial frame registers runtimes without emitting spurious pat sounds.
@@ -534,15 +566,29 @@ describe('Phase 2: 6-species pet micro-sounds and cooldown throttling', () => {
   });
 
   it('plays pet.adopt with the adopted species from PetsDrawer', async () => {
+    usePlanetRewardsStore.setState({
+      spaceId: null,
+      userId: null,
+      mode: 'local',
+      hasBalance: true,
+      balanceError: false,
+      balanceStale: false,
+      balance: 100,
+      localGymBalance: 0,
+      localLedger: [
+        { spaceId: LOCAL_OWNER, userId: LOCAL_OWNER, delta: 100, reason: 'seed', sourceRef: 'seed:100' },
+      ],
+    });
     const playSpy = vi.spyOn(audioEngine, 'play');
     const view = await mount(createElement(PetsDrawer, { onClose: () => {} }));
     try {
       await click(button('Fox'));
-      await click(button('Adopt Maple'));
+      await click(button(`Adopt Maple · ${PET_ADOPTION_COST} Sunlit Coins`));
       await flushMicrotasks();
       expect(playSpy).toHaveBeenCalledWith('pet.adopt', { species: 'fox' });
     } finally {
       await view.unmount();
+      usePlanetRewardsStore.getState().reset();
     }
   });
 

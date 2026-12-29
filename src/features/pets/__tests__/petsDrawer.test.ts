@@ -1,14 +1,51 @@
 // @vitest-environment happy-dom
-import { createElement } from 'react';
+import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearNb3PetPreviewCache, getNb3PetPreviewDataUrl } from '@/engine/nb3PetRecolor';
 import { defaultPetCoat, PET_PALETTES } from '@/engine/petPalettes';
 import { PET_NB3_CELL_HEIGHT, PET_NB3_CELL_WIDTH, PET_NB3_SHEET_COLS, PET_NB3_SHEET_ROWS } from '@/engine/petSprites';
-import { byLabel, click, mount } from '@/features/shared/__tests__/dom';
+import { usePlanetRewardsStore } from '@/features/rewards/checkinRewards';
+import { LOCAL_OWNER } from '@/features/shared/sync';
 import { normalizePetRow } from '@/lib/supabase/client';
+import { PET_ADOPTION_COST } from '@/lib/petAdoptionCost';
+import { audioEngine } from '@/lib/audio';
+import { useWorldStore } from '@/store/worldStore';
+import { button, byLabel, click, mount } from '@/features/shared/__tests__/dom';
+import { mockProxy, SCOPE } from '@/features/shared/__tests__/server';
 import { PetsDrawer } from '../PetsDrawer';
 import { usePetStore } from '../petStore';
 import { PET_SPECIES } from '../species';
+
+async function setInput(input: HTMLInputElement, value: string) {
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    setter?.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
+function fundGuest(amount: number) {
+  usePlanetRewardsStore.setState({
+    spaceId: null,
+    userId: null,
+    mode: 'local',
+    hasBalance: true,
+    balanceError: false,
+    balanceStale: false,
+    balance: amount,
+    localGymBalance: 0,
+    localLedger: [
+      {
+        spaceId: LOCAL_OWNER,
+        userId: LOCAL_OWNER,
+        delta: amount,
+        reason: 'test_seed',
+        sourceRef: `seed:${amount}`,
+      },
+    ],
+  });
+}
 
 describe('PetsDrawer NB3 previews and species coat picker', () => {
   let view: Awaited<ReturnType<typeof mount>> | null = null;
@@ -16,6 +53,8 @@ describe('PetsDrawer NB3 previews and species coat picker', () => {
   beforeEach(() => {
     clearNb3PetPreviewCache();
     usePetStore.getState().reset();
+    usePlanetRewardsStore.getState().reset();
+    useWorldStore.setState({ spaceId: null, userId: null, worldId: null });
   });
 
   afterEach(async () => {
@@ -23,6 +62,9 @@ describe('PetsDrawer NB3 previews and species coat picker', () => {
     view = null;
     clearNb3PetPreviewCache();
     usePetStore.getState().reset();
+    usePlanetRewardsStore.getState().reset();
+    useWorldStore.setState({ spaceId: null, userId: null, worldId: null });
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -44,6 +86,7 @@ describe('PetsDrawer NB3 previews and species coat picker', () => {
   });
 
   it('renders crisp NB3 idle and sleepy rest frames in the adopted pets list', async () => {
+    fundGuest(100);
     const store = usePetStore.getState();
     const awake = (await store.adoptPet({ species: 'shiba', name: 'Yuzu' }))!;
     const sleepy = (await store.adoptPet({ species: 'cat', name: 'Miso' }))!;
@@ -172,6 +215,7 @@ describe('PetsDrawer NB3 previews and species coat picker', () => {
     );
     expect(prewarmed).toMatch(/^data:image\/png;base64,/);
 
+    fundGuest(100);
     const store = usePetStore.getState();
     const pet = (await store.adoptPet({ species: 'cat', variant: 'tuxedo-ink', name: 'Inky' }))!;
     expect(pet.variant).toBe('tuxedo-ink');
@@ -184,5 +228,171 @@ describe('PetsDrawer NB3 previews and species coat picker', () => {
     expect(catPreview?.style.backgroundPosition).toBe('0% 0%');
 
     vi.restoreAllMocks();
+  });
+
+  it('shows adoption cost, disables when loading/error/below 20, enables at 20, and plays sound once on confirmed adoption', async () => {
+    const playSpy = vi.spyOn(audioEngine, 'play').mockImplementation(() => null as never);
+
+    // 1. Below cost (19 coins): disabled with clear accessible explanation.
+    fundGuest(19);
+    view = await mount(createElement(PetsDrawer, { onClose: () => {} }));
+    const submitBtn = () =>
+      document.querySelector<HTMLButtonElement>('form button[type="submit"]')!;
+    expect(submitBtn().textContent).toContain(`Adopt Miso · ${PET_ADOPTION_COST} Sunlit Coins`);
+    expect(submitBtn().disabled).toBe(true);
+    expect(document.querySelector('[role="status"]')?.textContent).toContain(
+      `You need ${PET_ADOPTION_COST} Sunlit Coins. Your planet has 19.`,
+    );
+    await view.unmount();
+
+    // 2. Loading & unavailable remote states disable submit and offer retry on error.
+    useWorldStore.setState({ spaceId: SCOPE.spaceId, userId: SCOPE.userId, worldId: SCOPE.worldId });
+    usePlanetRewardsStore.getState().setScope({ spaceId: SCOPE.spaceId, userId: SCOPE.userId });
+    mockProxy((call) => {
+      if (call.action === 'rpc' && call.name === 'get_space_coin_balance') throw 503;
+      return [];
+    });
+    view = await mount(createElement(PetsDrawer, { onClose: () => {} }));
+    await vi.waitFor(() => {
+      expect(button('Retry balance')).not.toBeNull();
+    });
+    expect(submitBtn().disabled).toBe(true);
+    await view.unmount();
+
+    // 3. Enabled at exactly 20 coins in guest preview -> adopts, charges 20, switches tab, plays sound once.
+    useWorldStore.setState({ spaceId: null, userId: null, worldId: null });
+    usePlanetRewardsStore.getState().reset();
+    fundGuest(20);
+    view = await mount(createElement(PetsDrawer, { onClose: () => {} }));
+    expect(submitBtn().disabled).toBe(false);
+    await click(submitBtn());
+    expect(usePetStore.getState().pets).toHaveLength(1);
+    expect(usePlanetRewardsStore.getState().balance).toBe(0);
+    expect(playSpy).toHaveBeenCalledTimes(1);
+    expect(playSpy).toHaveBeenCalledWith('pet.adopt', { species: 'cat' });
+    expect(document.body.textContent).toContain('At home (1)');
+  });
+
+  it('shows server INSUFFICIENT_COINS rejection after partner spend, keeps form intact, and supports same-key retry below 20', async () => {
+    const playSpy = vi.spyOn(audioEngine, 'play').mockImplementation(() => null as never);
+    let serverBalance = 25;
+    let adoptAttempt = 0;
+    const seenPetIds: string[] = [];
+
+    mockProxy((call) => {
+      if (call.action === 'rpc' && call.name === 'get_space_coin_balance') return serverBalance;
+      if (call.action === 'rpc' && call.name === 'adopt_pet') {
+        adoptAttempt += 1;
+        seenPetIds.push(String(call.args?.p_pet_id));
+        if (adoptAttempt === 1) {
+          // Partner spent coins right before submit!
+          serverBalance = 5;
+          throw { status: 400, code: 'INSUFFICIENT_COINS', message: 'INSUFFICIENT_COINS' };
+        }
+        if (adoptAttempt === 2) {
+          // Network hiccup after commit!
+          serverBalance = 5;
+          throw 503;
+        }
+        return {
+          charged: false,
+          balance: 5,
+          pet: {
+            id: call.args?.p_pet_id,
+            space_id: SCOPE.spaceId,
+            world_id: SCOPE.worldId,
+            species: call.args?.p_species,
+            species_id: call.args?.p_species,
+            variant: call.args?.p_variant,
+            name: call.args?.p_name,
+            x: call.args?.p_x,
+            y: call.args?.p_y,
+            created_at: '2026-12-28T12:00:00Z',
+            updated_at: '2026-12-28T12:00:00Z',
+          },
+        };
+      }
+      return [];
+    });
+
+    useWorldStore.setState({ spaceId: SCOPE.spaceId, userId: SCOPE.userId, worldId: SCOPE.worldId });
+    await usePlanetRewardsStore.getState().hydrate(SCOPE);
+    await usePetStore.getState().hydrate(SCOPE);
+
+    view = await mount(createElement(PetsDrawer, { onClose: () => {} }));
+    const nameInput = document.querySelector<HTMLInputElement>('form input')!;
+    await setInput(nameInput, 'Kuma');
+
+    const submitBtn = () =>
+      document.querySelector<HTMLButtonElement>('form button[type="submit"]')!;
+    await click(submitBtn());
+
+    // Form preserved, actionable alert shown, balance refetched to 5, zero sound played.
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain('Not enough Sunlit Coins');
+    expect(nameInput.value).toBe('Kuma');
+    expect(usePlanetRewardsStore.getState().balance).toBe(5);
+    expect(playSpy).not.toHaveBeenCalled();
+
+    // Now simulate funded balance (25) -> attempt 2 drops reply (503) -> balance falls to 5 ->
+    // "Retry this adoption" button stays enabled even at 5 coins and replays the SAME petId!
+    serverBalance = 25;
+    await usePlanetRewardsStore.getState().refresh();
+    await click(submitBtn());
+
+    expect(usePetStore.getState().pendingAdoption?.status).toBe('uncertain');
+    expect(submitBtn().textContent).toContain('Retry this adoption');
+    expect(submitBtn().disabled).toBe(false);
+    expect(playSpy).not.toHaveBeenCalled();
+
+    await click(submitBtn());
+    expect(seenPetIds[1]).toBe(seenPetIds[2]);
+    expect(usePetStore.getState().pets).toHaveLength(1);
+    expect(playSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not resend an obsolete name when saving a coat-only edit after partner renamed the pet', async () => {
+    let serverPet = normalizePetRow({
+      id: 'pet-edit-1',
+      space_id: SCOPE.spaceId,
+      species: 'cat',
+      name: 'Miso',
+      variant: 'ginger-marmalade',
+      updated_at: '2026-12-28T12:00:00Z',
+    });
+    const calls = mockProxy((call) => {
+      if (call.table === 'pets' && call.method === 'select') return [serverPet];
+      if (call.table === 'pets' && call.method === 'update') {
+        serverPet = {
+          ...serverPet,
+          ...(call.values as Partial<typeof serverPet>),
+          updated_at: '2026-12-28T12:02:00Z',
+        };
+        return [serverPet];
+      }
+      return [];
+    });
+
+    await usePetStore.getState().hydrate(SCOPE);
+    view = await mount(createElement(PetsDrawer, { onClose: () => {} }));
+    await click(byLabel('Edit Miso') as HTMLElement);
+
+    // Partner renames Miso -> Matcha while user is only picking a new coat.
+    serverPet = {
+      ...serverPet,
+      name: 'Matcha',
+      updated_at: '2026-12-28T12:01:00Z',
+    };
+    await act(async () => {
+      usePetStore.getState().applyRemoteUpdate(serverPet);
+    });
+
+    await click(document.querySelector<HTMLButtonElement>('[data-coat-id="tuxedo-ink"]')!);
+    await click(button('Save')!);
+
+    const updateBodies = calls
+      .filter((c) => c.table === 'pets' && c.method === 'update')
+      .map((c) => c.values);
+    expect(updateBodies).toEqual([{ variant: 'tuxedo-ink' }]);
+    expect(usePetStore.getState().pets[0]!.name).toBe('Matcha');
   });
 });

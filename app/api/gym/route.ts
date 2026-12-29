@@ -107,6 +107,7 @@ const requestSchema = z.discriminatedUnion('action', [
     action: z.literal('completeWorkout'),
     workout,
     personalRecords: z.array(text(100)).max(100),
+    spaceId: id.optional(),
   }),
   z.strictObject({
     action: z.literal('updateWorkoutNotes'),
@@ -229,7 +230,6 @@ const tallyRows = z.array(
     finished_at: z.string(),
   }),
 );
-const ledgerRows = z.array(z.object({ delta: z.number() }));
 const giftRows = z.array(
   z.object({
     user_id: z.string(),
@@ -299,6 +299,40 @@ async function findSpace(
   return preferred.find((space) => space && mine.includes(space)) ?? mine[0] ?? null;
 }
 
+async function isMemberOfSpace(
+  token: string,
+  userId: string,
+  spaceId: string,
+): Promise<boolean> {
+  const memberships = await supabase(
+    rest(`space_members?user_id=eq.${userId}&space_id=eq.${spaceId}&select=space_id&limit=1`),
+    { token },
+  );
+  return spaceRows.parse(memberships).some((row) => row.space_id === spaceId);
+}
+
+async function readSpaceCoinBalance(token: string, spaceId: string): Promise<number> {
+  const raw = await supabase('/rest/v1/rpc/get_space_coin_balance', {
+    token,
+    body: { p_space_id: spaceId },
+  });
+  let value: unknown = raw;
+  if (Array.isArray(raw)) {
+    if (raw.length !== 1) throw new ApiError(502);
+    const row = raw[0];
+    value =
+      typeof row === 'object' && row !== null && 'balance' in row
+        ? (row as Record<string, unknown>).balance
+        : row;
+  } else if (typeof raw === 'object' && raw !== null && 'balance' in raw) {
+    value = (raw as Record<string, unknown>).balance;
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isSafeInteger(value)) {
+    throw new ApiError(502);
+  }
+  return value;
+}
+
 async function bootstrap(
   token: string,
   userId: string,
@@ -307,7 +341,7 @@ async function bootstrap(
   const spaceId = await findSpace(token, userId, requested);
   const mine = `user_id=eq.${userId}`;
   const shared = (path: string) => (spaceId ? selectAll(token, path) : []);
-  const [programs, sessions, exercises, workouts, tally, ledger, gifts] = await Promise.all([
+  const [programs, sessions, exercises, workouts, tally, spaceBalance, gifts] = await Promise.all([
     selectAll(token, `gym_programs?${mine}&order=created_at.asc,id.asc`),
     selectAll(token, `gym_program_sessions?${mine}&order=sort_order.asc,id.asc`),
     selectAll(token, `gym_session_exercises?${mine}&order=sort_order.asc,id.asc`),
@@ -322,15 +356,16 @@ async function bootstrap(
       token,
       `gym_workout_logs?${mine}&select=coins_awarded,gift_unlocked,finished_at&order=id.asc`,
     ),
-    shared(`space_currency_ledger?space_id=eq.${spaceId}&select=delta&order=id.asc`),
+    spaceId ? readSpaceCoinBalance(token, spaceId) : Promise.resolve<number | null>(null),
     shared(`space_gifts?space_id=eq.${spaceId}&order=unlocked_at.asc,id.asc`),
   ]);
 
   const logged = tallyRows.parse(tally);
   // A player without a space has no ledger, so their own logs stand in for it.
-  const coins = spaceId
-    ? ledgerRows.parse(ledger).map((row) => row.delta)
-    : logged.map((row) => row.coins_awarded);
+  const coinBalance =
+    spaceBalance !== null
+      ? spaceBalance
+      : logged.reduce((sum, row) => sum + row.coins_awarded, 0);
   return {
     userId,
     spaceId,
@@ -339,7 +374,7 @@ async function bootstrap(
     exercises: exerciseRows.parse(exercises),
     workouts: workoutRows.parse(workouts),
     totalWorkouts: logged.length,
-    coinBalance: coins.reduce((sum, delta) => sum + delta, 0),
+    coinBalance,
     gifts: spaceId
       ? giftRows.parse(gifts).map((row) => ({
           key: row.gift_key,
@@ -365,9 +400,16 @@ type CompleteWorkout = Extract<GymWriteAction, { action: 'completeWorkout' }>;
 async function completeWorkout(
   token: string,
   userId: string,
-  { workout: log, personalRecords }: CompleteWorkout,
+  { workout: log, personalRecords, spaceId: requestedSpaceId }: CompleteWorkout,
 ): Promise<void> {
-  const spaceId = await findSpace(token, userId);
+  let spaceId: string | null;
+  if (requestedSpaceId) {
+    const isMember = await isMemberOfSpace(token, userId, requestedSpaceId);
+    if (!isMember) throw new ApiError(403, 'Forbidden', 'FORBIDDEN');
+    spaceId = requestedSpaceId;
+  } else {
+    spaceId = await findSpace(token, userId);
+  }
   const completed = log.sets.filter((set) => set.completed);
   const records = Math.min(
     personalRecords.length,
@@ -419,13 +461,13 @@ async function completeWorkout(
   );
   if (!spaceId) return;
   if (coins > 0) {
-    await insertOnce(token, 'space_currency_ledger', 'id', {
-      id: log.id,
-      space_id: spaceId,
-      user_id: userId,
-      delta: coins,
-      reason: 'gym_workout',
-      metadata: { workout_id: log.id, sets: completed.length, personal_records: records },
+    await supabase('/rest/v1/rpc/award_gym_workout', {
+      token,
+      body: {
+        p_space_id: spaceId,
+        p_workout_id: log.id,
+        p_record_count: records,
+      },
     });
   }
   if (gift) {
@@ -545,9 +587,18 @@ function onError(error: unknown): NextResponse {
   if (error.code === 'GYM_GONE' || isMissingParent(error)) {
     return fail(404, 'This item no longer exists.', 'GYM_GONE');
   }
-  // The tables do not exist yet. The client keeps its writes until they do.
-  if (error.code === 'PGRST205' || error.code === '42P01') {
-    return fail(503, 'Migration 004 has not been applied.', 'GYM_NOT_MIGRATED');
+  if (error.code === 'P0001' && /^[A-Z_]{1,64}$/.test(error.message)) {
+    const status = error.message === 'FORBIDDEN' ? 403 : error.status;
+    return fail(status, error.message, error.message);
+  }
+  // The tables or RPCs do not exist yet. The client keeps its writes until they do.
+  if (
+    error.code === 'PGRST205' ||
+    error.code === 'PGRST202' ||
+    error.code === '42P01' ||
+    error.code === '42883'
+  ) {
+    return fail(503, 'Required gym migration has not been applied.', 'GYM_NOT_MIGRATED');
   }
   const code = error.code && /^[A-Za-z0-9_]{1,48}$/.test(error.code) ? error.code : undefined;
   return fail(error.status, `Request failed (${error.status})`, code);

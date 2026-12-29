@@ -60,6 +60,7 @@ export function CoinHudPill({ expanded, controlsId, onToggle, ref }: CoinHudPill
   const mode = usePlanetRewardsStore((state) => state.mode);
   const hasBalance = usePlanetRewardsStore((state) => state.hasBalance);
   const balanceError = usePlanetRewardsStore((state) => state.balanceError);
+  const balanceStale = usePlanetRewardsStore((state) => state.balanceStale);
   const spaceId = usePlanetRewardsStore((state) => state.spaceId);
   const userId = usePlanetRewardsStore((state) => state.userId);
   const toastId = usePlanetRewardsStore((state) => state.toast?.id ?? null);
@@ -75,6 +76,7 @@ export function CoinHudPill({ expanded, controlsId, onToggle, ref }: CoinHudPill
   const scopeKey = `${mode}:${spaceId ?? ''}:${userId ?? ''}`;
   const isLoadingInitial = mode === 'remote' && !hasBalance && !balanceError;
   const isUnavailable = mode === 'remote' && !hasBalance && balanceError;
+  const isStale = mode === 'remote' && hasBalance && (balanceStale || balanceError);
 
   const { displayedValue } = useAnimatedBalance({
     value: displayedTotal,
@@ -110,7 +112,9 @@ export function CoinHudPill({ expanded, controlsId, onToggle, ref }: CoinHudPill
     ? 'Planet rewards, loading Sunlit Coins'
     : isUnavailable
       ? 'Planet rewards, Sunlit Coin balance unavailable'
-      : `Planet rewards, ${fullFormatted} Sunlit Coins`;
+      : isStale
+        ? `Planet rewards, ${fullFormatted} Sunlit Coins (out of date)`
+        : `Planet rewards, ${fullFormatted} Sunlit Coins`;
 
   const visibleValue =
     isLoadingInitial || isUnavailable
@@ -131,6 +135,7 @@ export function CoinHudPill({ expanded, controlsId, onToggle, ref }: CoinHudPill
       type="button"
       data-testid="coin-hud-pill"
       data-celebrating={celebrating ? 'true' : undefined}
+      data-stale={isStale ? 'true' : undefined}
       aria-label={ariaLabel}
       title={ariaLabel}
       aria-expanded={expanded}

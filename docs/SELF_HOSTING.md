@@ -2,9 +2,9 @@
 
 This guide supplements [`README.md`](../README.md) with the migration list, authentication settings, profile management, and troubleshooting.
 
-## 1. Migration Inventory (`001–017`)
+## 1. Migration Inventory (`001–018`)
 
-Apply all 17 files under [`supabase/migrations/`](../supabase/migrations/) **in strict numerical order** on a fresh Supabase database.
+Apply all 18 files under [`supabase/migrations/`](../supabase/migrations/) **in strict numerical order** on a fresh Supabase database.
 
 | # | Migration | What it creates | Privacy / Realtime notes |
 | --- | --- | --- | --- |
@@ -24,7 +24,8 @@ Apply all 17 files under [`supabase/migrations/`](../supabase/migrations/) **in 
 | `014` | `014_goals_and_daily_tasks.sql` | `daily_tasks`, `project_goals` v2 columns/triggers, task & goal coin reward RPCs | Adds `public.daily_tasks` and `public.project_goals` (`REPLICA IDENTITY FULL`) to `supabase_realtime`. |
 | `015` | `015_map_pinned_notes.sql` | `map_pinned_notes` (24h TTL), `award_pin_created` (`+1` coin) | Adds `public.map_pinned_notes` (`REPLICA IDENTITY FULL`) to `supabase_realtime`. |
 | `016` | `016_travel_trips.sql` | `travel_trips`, `travel_sync_versions`, `archive_completed_travel_trips` | Tier 3 owner-private `/travel` backend. Publishes **only** `public.travel_sync_versions` to `supabase_realtime`. |
-| `017` | `017_atomic_daily_checkin_rewards.sql` | `daily_checkins_award_coins` trigger, `is_eligible_daily_checkin_date`, updated `award_daily_checkin` | Atomically awards `+25` coins at most once per user per local day. Existing RLS policies are unchanged.
+| `017` | `017_atomic_daily_checkin_rewards.sql` | `daily_checkins_award_coins` trigger, `is_eligible_daily_checkin_date`, updated `award_daily_checkin` | Atomically awards `+25` coins at most once per user per local day. Existing RLS policies are unchanged. |
+| `018` | `018_pet_adoption_shared_coins.sql` | `pet_adoption_cost()` (`20`), atomic `adopt_pet` RPC, `award_gym_workout` RPC, `space_sync_versions` table & triggers | Revokes direct pet INSERT/DELETE and all direct `space_currency_ledger` client writes; adds `public.space_sync_versions` (`REPLICA IDENTITY FULL`) to `supabase_realtime` (never publishes `space_currency_ledger`). |
 
 ### Running Migrations with `psql`
 
@@ -43,7 +44,15 @@ export SUPABASE_DB_URL="postgresql://postgres:<db-password>@db.<your-project-ref
 
 The loop stops if any migration fails. Use it only on a fresh database.
 
-Alternatively, paste and run each file `001` through `017` in order in the Supabase Dashboard **SQL Editor**.
+Alternatively, paste and run each file `001` through `018` in order in the Supabase Dashboard **SQL Editor**.
+
+To verify pet adoption atomicity, RLS, and revision triggers against a disposable PostgreSQL database with all migrations applied (rolls back cleanly):
+
+```bash
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f supabase/tests/pet_adoption.sql
+```
+
+If you change `public.pet_adoption_cost()` in a future migration, regenerate `src/lib/petAdoptionCost.ts` with `node scripts/generate-pet-price.mjs` (and verify parity with `--check`).
 
 ## 2. Supabase Auth Configuration
 
@@ -138,5 +147,5 @@ group by s.id, s.name;
 | Passkey login fails with `403` | `WEBAUTHN_ORIGIN` does not match browser origin, or user's `email_confirmed_at` is null | Ensure `WEBAUTHN_ORIGIN` exactly matches the browser origin and confirm the user's email in Supabase Auth. |
 | API requests return `403` locally with `npm start` | Production build enforces HTTPS origins and `Secure` cookies | Use `npm run dev` on `http://localhost:3000`. |
 | Two players each see an empty partner slot | Each player bootstrapped their own solo space | Run the couple pairing SQL in Section 4 so both users share one `space_id` in `space_members` and `wardrobe_state`. |
-| Realtime changes (pets, outfits, tasks, pins, `/travel`) do not arrive | Missing later migrations (`006`, `007`, `010`, `014`, `015`, `016`) or Realtime disabled | Confirm all 16 migrations ran without errors and check **Database -> Publications -> `supabase_realtime`**. |
+| Realtime changes (pets, coins, outfits, tasks, pins, `/travel`) do not arrive | Missing later migrations (`006`, `007`, `010`, `014`, `015`, `016`, `018`) or Realtime disabled | Confirm all 18 migrations ran without errors and check **Database -> Publications -> `supabase_realtime`** includes `public.pets` and `public.space_sync_versions`. |
 | `/api/feedback` returns `503 FEEDBACK_NOT_CONFIGURED` | Optional Linear variables not set | Expected on self-hosted instances without Linear; set `LINEAR_API_KEY` + `LINEAR_TEAM_ID` only if you want Linear triage. |

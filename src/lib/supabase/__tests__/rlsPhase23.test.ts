@@ -182,8 +182,12 @@ describe('get_partner_cycle_phase_summary', () => {
 describe('proxy', () => {
   const WRITABLE_LIFE_TABLES = LIFE_TABLES.filter((table) => table !== 'gym_sessions');
 
-  it.each([...WRITABLE_LIFE_TABLES, 'pets', 'world_placements'])('lists %s with all four operations', (table) => {
+  it.each([...WRITABLE_LIFE_TABLES, 'world_placements'])('lists %s with all four operations', (table) => {
     expect(route).toContain(`${table}: ['select', 'insert', 'update', 'delete'],`);
+  });
+
+  it('restricts pets in the generic proxy to select and update (adoptions and deaths use RPCs)', () => {
+    expect(route).toContain("pets: ['select', 'update'],");
   });
 
   it('keeps gym_sessions read-only in the generic life proxy', () => {

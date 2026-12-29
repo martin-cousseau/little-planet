@@ -7,6 +7,8 @@ import { PET_DEATH_TIMINGS } from '@/features/pets/petDeath';
 import { PET_NEGLECT_LIFETIME_HOURS } from '@/features/pets/petLife';
 import { createPetStore } from '@/features/pets/petStore';
 import { findCoat } from '@/features/pets/species';
+import { createPlanetRewardsStore } from '@/features/rewards/checkinRewards';
+import { LOCAL_OWNER } from '@/features/shared/sync';
 import type { WorldPlacement } from '@/lib/supabase/client';
 
 const { grid } = createAtriumWorld();
@@ -15,10 +17,26 @@ const WALL_START_MS = Date.UTC(2026, 0, 1);
 
 function makeController(observeStages?: (stages: Record<string, PetDeathStage>) => void) {
   let petCount = 0;
+  const rewardsStore = createPlanetRewardsStore({
+    readGuestGymBalance: () => 0,
+    now: () => WALL_START_MS,
+  });
+  rewardsStore.setState({
+    balance: 200,
+    localLedger: [
+      { spaceId: LOCAL_OWNER, userId: LOCAL_OWNER, delta: 200, reason: 'seed', sourceRef: 'seed:200' },
+    ],
+  });
   const store = createPetStore({
     // Adoption IDs seed the AI. A fresh store must replay the same sequence of pets.
     newPetId: () => `pet-${++petCount}`,
     now: () => WALL_START_MS,
+    rewards: {
+      getState: () => rewardsStore.getState(),
+      invalidate: (sid) => rewardsStore.getState().invalidate(sid),
+      notifyRemoteBalanceMutated: (sid) => rewardsStore.getState().notifyRemoteBalanceMutated(sid),
+      spendGuestPetAdoption: (pid, cost) => rewardsStore.getState().spendGuestPetAdoption(pid, cost),
+    },
   });
   const onRemovePet = vi.fn(store.getState().removePet);
   const onSyncVitals = vi.fn(store.getState().setVitals);

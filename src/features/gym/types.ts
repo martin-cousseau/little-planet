@@ -164,7 +164,7 @@ export type GymWriteAction =
   | { action: 'saveExercise'; exercise: SessionExercise }
   | { action: 'deleteExercise'; exerciseId: string }
   | { action: 'reorderExercises'; sessionId: string; exerciseIds: string[] }
-  | { action: 'completeWorkout'; workout: WorkoutLog; personalRecords: string[] }
+  | { action: 'completeWorkout'; workout: WorkoutLog; personalRecords: string[]; spaceId?: string }
   | { action: 'updateWorkoutNotes'; workoutId: string; notes: string }
   | { action: 'deleteWorkout'; workoutId: string };
 

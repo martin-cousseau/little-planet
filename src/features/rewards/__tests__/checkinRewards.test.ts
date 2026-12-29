@@ -206,15 +206,19 @@ describe('client wiring (local fallback and Supabase RPC)', () => {
     });
   });
 
-  it('calls Supabase RPCs when signed in and falls back cleanly when Supabase is unconfigured', async () => {
+  it('calls Supabase RPCs when signed in and marks remote balance unavailable on scoped 503 without falling back to local mode', async () => {
     const scope = { spaceId: 'space-live', userId: 'user-live', worldId: 'world-live' };
     const rpcCalls: { name?: string; args?: Record<string, unknown> }[] = [];
+    let ledgerBalance = 100;
     mockProxy((call) => {
       const rpc = call as unknown as { action?: string; name?: string; args?: Record<string, unknown> };
       if (rpc.action === 'rpc') {
         rpcCalls.push({ name: rpc.name, args: rpc.args });
-        if (rpc.name === 'get_space_coin_balance') return 100;
-        if (rpc.name === 'award_daily_checkin') return [{ awarded: true, balance: 125 }];
+        if (rpc.name === 'get_space_coin_balance') return ledgerBalance;
+        if (rpc.name === 'award_daily_checkin') {
+          ledgerBalance = 125;
+          return [{ awarded: true, balance: ledgerBalance }];
+        }
       }
       return undefined;
     });
@@ -239,23 +243,31 @@ describe('client wiring (local fallback and Supabase RPC)', () => {
     expect(rpcCalls.filter((c) => c.name === 'award_daily_checkin')).toHaveLength(countBeforeEdit);
     expect(usePlanetRewardsStore.getState().toast).toBeNull();
 
-    // When Supabase is not configured (503 SUPABASE_NOT_CONFIGURED), fall back to local ledger.
+    // A scoped 503 SUPABASE_NOT_CONFIGURED must stay remote and unavailable (never switch to guest local mode).
     useLifeStore.getState().reset();
     vi.stubGlobal('fetch', async () =>
       Response.json({ error: { message: 'not configured', code: 'SUPABASE_NOT_CONFIGURED' } }, { status: 503 }),
     );
     await useLifeStore.getState().hydrate(scope);
+    expect(usePlanetRewardsStore.getState()).toMatchObject({
+      mode: 'remote',
+      hasBalance: false,
+      balanceError: true,
+    });
     expect(await useLifeStore.getState().saveCheckin(checkin())).toBe(true);
     expect(usePlanetRewardsStore.getState()).toMatchObject({
-      balance: 25,
-      mode: 'local',
-      toast: { message: DAILY_CHECKIN_TOAST_MESSAGE, balance: 25 },
+      mode: 'remote',
+      hasBalance: false,
+      balanceError: true,
+      balance: 0,
+      toast: null,
     });
   });
 
   it('acknowledges a missing reward once when editing an existing previously-unrewarded check-in', async () => {
     const scope = { spaceId: 'space-live', userId: 'user-live', worldId: 'world-live' };
     let awardCalls = 0;
+    let ledgerBalance = 50;
     const existingRow = {
       id: 'existing-ci-1',
       space_id: 'space-live',
@@ -274,11 +286,12 @@ describe('client wiring (local fallback and Supabase RPC)', () => {
       const rpc = call as unknown as { action?: string; name?: string };
       if (call.method === 'select' && call.table === 'daily_checkins') return [existingRow];
       if (rpc.action === 'rpc') {
-        if (rpc.name === 'get_space_coin_balance') return 50;
+        if (rpc.name === 'get_space_coin_balance') return ledgerBalance;
         if (rpc.name === 'award_daily_checkin') {
           awardCalls += 1;
+          ledgerBalance = 75;
           // Trigger minted +25 on edit and RPC acknowledges it once.
-          return [{ awarded: awardCalls === 1, balance: 75 }];
+          return [{ awarded: awardCalls === 1, balance: ledgerBalance }];
         }
       }
       return undefined;

@@ -453,12 +453,16 @@ describe('+1 Sunlit Coin reward idempotency, edit/delete, and local preview', ()
   it('calls award_pin_created once on signed-in create, updates coin store, and never on edit', async () => {
     const scope = { spaceId: 'space-live', userId: 'user-live' };
     const rpcCalls: { name?: string; args?: Record<string, unknown> }[] = [];
+    let ledgerBalance = 20;
 
     mockProxy((call) => {
       if (call.action === 'rpc') {
         rpcCalls.push({ name: call.name, args: call.args });
-        if (call.name === 'get_space_coin_balance') return 20;
-        if (call.name === 'award_pin_created') return [{ awarded: true, balance: 21 }];
+        if (call.name === 'get_space_coin_balance') return ledgerBalance;
+        if (call.name === 'award_pin_created') {
+          ledgerBalance = 21;
+          return [{ awarded: true, balance: ledgerBalance }];
+        }
       }
       if (call.table === 'map_pinned_notes' && call.method === 'select') {
         return [];

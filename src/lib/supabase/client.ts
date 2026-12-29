@@ -108,6 +108,23 @@ export type Pet = {
 export type PetSpecies = 'cat' | 'dog' | 'bunny' | 'fox' | 'shiba' | 'owl';
 export type PetMood = 'happy' | 'playful' | 'sleepy' | 'curious' | 'loved';
 
+export type AdoptPetInput = {
+  spaceId: string;
+  petId: string;
+  worldId: string | null;
+  species: PetSpecies;
+  variant: string;
+  name: string;
+  x: number;
+  y: number;
+};
+
+export type AdoptPetResult = {
+  charged: boolean;
+  pet: Pet | null;
+  balance: number;
+};
+
 export type BeginPetDeathResult = {
   status: 'claimed' | 'already_dying' | 'not_neglected';
   pet_id: string;
@@ -308,7 +325,6 @@ type Insertable =
   | 'wardrobe_state'
   | 'worlds'
   | 'world_placements'
-  | 'pets'
   | 'map_pinned_notes'
   | LifeTable;
 type Updatable =
@@ -815,15 +831,29 @@ export function normalizeMapPinnedNoteRow(raw: Record<string, unknown>): MapPinn
   };
 }
 
-/** Reads the shared Sunlit Coin balance for a space. */
+/** Reads the shared Sunlit Coin balance for a space. Rejects malformed payloads. */
 export async function getSpaceCoinBalance(spaceId: string): Promise<number> {
-  const result = await call<number | { balance: number } | { balance: number }[]>('rpc', {
+  const result = await call<unknown>('rpc', {
     name: 'get_space_coin_balance',
     args: { p_space_id: spaceId },
   });
-  if (typeof result === 'number') return result;
-  const row = Array.isArray(result) ? result[0] : result;
-  return typeof row?.balance === 'number' ? row.balance : 0;
+  let value: unknown = result;
+  if (Array.isArray(result)) {
+    if (result.length !== 1) {
+      throw new RequestError(502, 'Malformed balance response.', 'INVALID_BALANCE_RESPONSE');
+    }
+    const row = result[0];
+    value =
+      typeof row === 'object' && row !== null && 'balance' in row
+        ? (row as Record<string, unknown>).balance
+        : row;
+  } else if (typeof result === 'object' && result !== null && 'balance' in result) {
+    value = (result as Record<string, unknown>).balance;
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isSafeInteger(value)) {
+    throw new RequestError(502, 'Malformed balance response.', 'INVALID_BALANCE_RESPONSE');
+  }
+  return value;
 }
 
 // --- Goals & Daily Tasks v2 (LIT-114) ---------------------------------------
@@ -1164,6 +1194,73 @@ export function normalizePetRow(raw: Record<string, unknown>): Pet {
     death_x: toNullableNumber(raw.death_x),
     death_y: toNullableNumber(raw.death_y),
     death_seq: toNullableNumber(raw.death_seq),
+  };
+}
+
+/**
+ * Atomically charges `PET_ADOPTION_COST` from the space balance and inserts the pet row.
+ * Uses `petId` as both primary key and idempotency key so retries never double-charge.
+ */
+export async function adoptPetRpc(input: AdoptPetInput): Promise<AdoptPetResult> {
+  const result = await call<unknown>('rpc', {
+    name: 'adopt_pet',
+    args: {
+      p_space_id: input.spaceId,
+      p_pet_id: input.petId,
+      p_world_id: input.worldId,
+      p_species: input.species,
+      p_variant: input.variant,
+      p_name: input.name,
+      p_x: input.x,
+      p_y: input.y,
+    },
+  });
+  if (!result || typeof result !== 'object' || Array.isArray(result)) {
+    throw new RequestError(502, 'Malformed adoption response.', 'INVALID_ADOPTION_RESPONSE');
+  }
+  const record = result as Record<string, unknown>;
+  if (typeof record.charged !== 'boolean') {
+    throw new RequestError(502, 'Malformed adoption response.', 'INVALID_ADOPTION_RESPONSE');
+  }
+  if (
+    typeof record.balance !== 'number' ||
+    !Number.isFinite(record.balance) ||
+    !Number.isSafeInteger(record.balance)
+  ) {
+    throw new RequestError(502, 'Malformed adoption response.', 'INVALID_ADOPTION_RESPONSE');
+  }
+  if (record.pet === null) {
+    if (record.charged) {
+      throw new RequestError(502, 'Malformed adoption response.', 'INVALID_ADOPTION_RESPONSE');
+    }
+    return {
+      charged: false,
+      pet: null,
+      balance: record.balance,
+    };
+  }
+  if (typeof record.pet !== 'object' || Array.isArray(record.pet)) {
+    throw new RequestError(502, 'Malformed adoption response.', 'INVALID_ADOPTION_RESPONSE');
+  }
+  const rawPet = record.pet as Record<string, unknown>;
+  if (
+    rawPet.id !== input.petId ||
+    rawPet.space_id !== input.spaceId ||
+    typeof rawPet.name !== 'string' ||
+    rawPet.name.trim().length === 0 ||
+    typeof rawPet.species !== 'string' ||
+    !(VALID_PET_SPECIES as readonly string[]).includes(rawPet.species) ||
+    typeof rawPet.variant !== 'string' ||
+    rawPet.variant.trim().length === 0 ||
+    typeof rawPet.created_at !== 'string' ||
+    rawPet.created_at.length === 0
+  ) {
+    throw new RequestError(502, 'Malformed adoption response.', 'INVALID_ADOPTION_RESPONSE');
+  }
+  return {
+    charged: record.charged,
+    pet: normalizePetRow(rawPet),
+    balance: record.balance,
   };
 }
 

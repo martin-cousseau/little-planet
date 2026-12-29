@@ -58,6 +58,7 @@ export function RewardsPopover({
   const mode = usePlanetRewardsStore((state) => state.mode);
   const hasBalance = usePlanetRewardsStore((state) => state.hasBalance);
   const balanceError = usePlanetRewardsStore((state) => state.balanceError);
+  const balanceStale = usePlanetRewardsStore((state) => state.balanceStale);
   const spaceId = usePlanetRewardsStore((state) => state.spaceId);
   const userId = usePlanetRewardsStore((state) => state.userId);
 
@@ -74,6 +75,7 @@ export function RewardsPopover({
 
   const isLoadingBalance = mode === 'remote' && !hasBalance && !balanceError;
   const isBalanceUnavailable = mode === 'remote' && !hasBalance && balanceError;
+  const isBalanceStale = mode === 'remote' && hasBalance && (balanceStale || balanceError);
 
   // Refresh the canonical balance whenever the popover opens.
   useEffect(() => {
@@ -212,14 +214,30 @@ export function RewardsPopover({
               </button>
             </div>
           ) : (
-            <div className="mt-2 flex items-center gap-3">
-              <SunlitCoinArt size={36} />
-              <div className="min-w-0">
-                <p className="lp-tabular font-mono text-[26px] font-semibold leading-none tracking-[-0.02em] text-[var(--lp-coin-light)]">
-                  {formattedBalance}
-                </p>
-                <p className={`mt-1 text-xs ${QUIET}`}>Sunlit Coins</p>
+            <div className="mt-2 space-y-2">
+              <div className="flex items-center gap-3">
+                <SunlitCoinArt size={36} />
+                <div className="min-w-0">
+                  <p className="lp-tabular font-mono text-[26px] font-semibold leading-none tracking-[-0.02em] text-[var(--lp-coin-light)]">
+                    {formattedBalance}
+                  </p>
+                  <p className={`mt-1 text-xs ${QUIET}`}>Sunlit Coins</p>
+                </div>
               </div>
+              {isBalanceStale && (
+                <div className="flex items-center justify-between gap-2">
+                  <p role="status" className={`text-xs ${QUIET}`}>
+                    Balance may be out of date
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleRetryBalance}
+                    className={`${QUIET_BUTTON} min-h-11 px-3 text-xs sm:min-h-8`}
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>

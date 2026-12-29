@@ -1011,19 +1011,25 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
         const result = await tasksApi.toggle(target, taskId, nextCompleted, resolvedLocalDate);
         if (mine !== session) return null;
 
-        // Supabase not configured: cleanly fall back to local preview reward engine.
+        // Never mint local preview coins for a live signed-in scope when the RPC returns null.
         if (!result) {
-          const fallbackResult = applyLocalToggleRewards({
-            task: optimisticTask,
-            goal: optimisticGoal,
-            goalJustCompleted,
-            completed: nextCompleted,
-            localDate: resolvedLocalDate,
-            nowIso,
-            streakPitch,
+          set((curr) => {
+            const rolledTasks = {
+              ...curr.tasksById,
+              [taskId]: prevTask,
+            };
+            const rolledGoals = { ...curr.goalsById };
+            if (prevGoal) {
+              rolledGoals[prevGoal.id] = prevGoal;
+            }
+            return {
+              tasksById: rolledTasks,
+              goalsById: rolledGoals,
+              notice: 'That task update wasn’t saved. Check your connection and try again.',
+            };
           });
-          fireCheckFollowupSounds(fallbackResult);
-          return fallbackResult;
+          void usePlanetRewardsStore.getState().invalidate(target.spaceId ?? undefined);
+          return null;
         }
 
         // Reconcile server-authoritative task, goal, and rewards.
@@ -1096,6 +1102,7 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
           allClearCoins: result.rewards.all_clear_coins,
           newBalance: result.rewards.new_balance,
           localDate: resolvedLocalDate,
+          spaceId: target.spaceId,
           mode: 'remote',
         });
 
@@ -1660,18 +1667,23 @@ export const useTasksStore = create<TasksStore>()((set, get) => {
         await goalsApi.update(target, goalId, apiPatch);
         if (mine === session && manualJustCompleted) {
           const award = await tasksApi.awardGoalCompleted(target, goalId).catch(() => null);
-          if (award && award.awarded && mine === session) {
-            const today = formatLocalDate();
-            usePlanetRewardsStore.getState().syncTaskToggleRewards({
-              totalDelta: award.delta,
-              taskCoins: 0,
-              goalCoins: award.delta,
-              allClearCoins: 0,
-              newBalance: award.new_balance,
-              localDate: today,
-              mode: 'remote',
-            });
-            recordTodayCoins(today, { goalCoins: award.delta });
+          if (mine === session) {
+            if (award && award.awarded) {
+              const today = formatLocalDate();
+              usePlanetRewardsStore.getState().syncTaskToggleRewards({
+                totalDelta: award.delta,
+                taskCoins: 0,
+                goalCoins: award.delta,
+                allClearCoins: 0,
+                newBalance: award.new_balance,
+                localDate: today,
+                spaceId: target.spaceId,
+                mode: 'remote',
+              });
+              recordTodayCoins(today, { goalCoins: award.delta });
+            } else {
+              void usePlanetRewardsStore.getState().invalidate(target.spaceId ?? undefined);
+            }
           }
         }
         return mine === session;

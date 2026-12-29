@@ -26,6 +26,11 @@ import type {
   SyncStatus,
 } from './types';
 
+export type GymVerifiedScope = {
+  userId: string;
+  spaceId: string | null;
+};
+
 export type GymSnapshot = {
   gym: GymState;
   /** The workout in progress. */
@@ -35,6 +40,12 @@ export type GymSnapshot = {
   pending: number;
   /** The ones among them that the server refused. */
   rejected: number;
+  /** Verified identity/space from a completed bootstrap (separate from cached Gym state). */
+  verifiedScope: GymVerifiedScope | null;
+  /** Last server-confirmed coin balance from bootstrap (excludes unconfirmed queued credits). */
+  serverCoinBalance: number | null;
+  /** Queued non-rejected workout coin delta awaiting server confirmation. */
+  pendingCoins: number;
 };
 
 export type GymApi = {
@@ -78,7 +89,17 @@ export function createGymStore({
 
   const queueCounts = () => {
     const queue = loadQueue(storage);
-    return { pending: queue.length, rejected: queue.filter((op) => op.rejected).length };
+    let pendingCoins = 0;
+    for (const op of queue) {
+      if (!op.rejected && op.write.action === 'completeWorkout') {
+        pendingCoins += op.write.workout.coinsAwarded;
+      }
+    }
+    return {
+      pending: queue.length,
+      rejected: queue.filter((op) => op.rejected).length,
+      pendingCoins,
+    };
   };
   const replayQueue = (gym: GymState) =>
     loadQueue(storage).reduce((state, op) => applyWrite(state, op.write), gym);
@@ -88,6 +109,8 @@ export function createGymStore({
     gym: loadCachedState(storage) ?? replayQueue(EMPTY_GYM),
     draft: loadDraft(storage),
     status: 'syncing',
+    verifiedScope: null,
+    serverCoinBalance: null,
     ...queueCounts(),
   }));
 
@@ -96,14 +119,27 @@ export function createGymStore({
 
   function disconnect(error: unknown): void {
     connected = false;
-    state.setState({ status: statusFor(error), ...queueCounts() });
+    const nextStatus = statusFor(error);
+    state.setState((prev) => ({
+      status: nextStatus,
+      verifiedScope:
+        nextStatus === 'signed-out' || nextStatus === 'local' ? null : prev.verifiedScope,
+      serverCoinBalance:
+        nextStatus === 'signed-out' || nextStatus === 'local' ? null : prev.serverCoinBalance,
+      ...queueCounts(),
+    }));
   }
 
   /** Shows the server state, plus the writes that it does not know about yet. */
-  function show(server: GymState): void {
+  function show(server: GymBootstrap): void {
     const gym = replayQueue(server);
     saveCachedState(gym, storage);
-    state.setState({ gym });
+    state.setState({
+      gym,
+      verifiedScope: { userId: server.userId, spaceId: server.spaceId },
+      serverCoinBalance: server.coinBalance,
+      ...queueCounts(),
+    });
   }
 
   async function refresh(): Promise<void> {
@@ -169,8 +205,16 @@ export function createGymStore({
   return {
     state,
     write(write) {
-      const gym = applyWrite(state.getState().gym, write);
-      enqueueWrite(write, storage);
+      let normalizedWrite = write;
+      if (write.action === 'completeWorkout' && !write.spaceId) {
+        const current = state.getState();
+        const frozenSpaceId = spaceId ?? current.verifiedScope?.spaceId ?? current.gym.spaceId;
+        if (frozenSpaceId) {
+          normalizedWrite = { ...write, spaceId: frozenSpaceId };
+        }
+      }
+      const gym = applyWrite(state.getState().gym, normalizedWrite);
+      enqueueWrite(normalizedWrite, storage);
       saveCachedState(gym, storage);
       state.setState({ gym, ...queueCounts() });
       schedulePush();

@@ -91,12 +91,16 @@ describe('new goal Sunlit Coin reward', () => {
   it('calls award_goal_created after a signed-in goal insert', async () => {
     const scope = { spaceId: 'space-live', userId: 'user-live', worldId: 'world-live' };
     const rpcCalls: { name?: string; args?: Record<string, unknown> }[] = [];
+    let ledgerBalance = 40;
     mockProxy((call) => {
       const rpc = call as unknown as { action?: string; name?: string; args?: Record<string, unknown> };
       if (rpc.action === 'rpc') {
         rpcCalls.push({ name: rpc.name, args: rpc.args });
-        if (rpc.name === 'get_space_coin_balance') return 40;
-        if (rpc.name === 'award_goal_created') return [{ awarded: true, balance: 45 }];
+        if (rpc.name === 'get_space_coin_balance') return ledgerBalance;
+        if (rpc.name === 'award_goal_created') {
+          ledgerBalance = 45;
+          return [{ awarded: true, balance: ledgerBalance }];
+        }
       }
       return undefined;
     });

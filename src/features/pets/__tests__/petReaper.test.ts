@@ -3,8 +3,10 @@ import { act, createElement, createRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAtriumWorld } from '@/engine/atriumWorld';
 import { PetSimulationController } from '@/engine/petSimController';
+import { usePlanetRewardsStore } from '@/features/rewards/checkinRewards';
+import { LOCAL_OWNER } from '@/features/shared/sync';
 import { button, byLabel, click, mount } from '../../shared/__tests__/dom';
-import { mockProxy, SCOPE } from '../../shared/__tests__/server';
+import { mockProxy, SCOPE, type Call } from '../../shared/__tests__/server';
 import {
   createPetDeathMachine,
   getDeathStage,
@@ -24,7 +26,67 @@ import { usePetStore } from '../petStore';
 const store = usePetStore.getState;
 const HOUR_MS = 60 * 60 * 1000;
 
-beforeEach(() => store().reset());
+function fundGuest(amount = 200) {
+  usePlanetRewardsStore.setState({
+    spaceId: null,
+    userId: null,
+    mode: 'local',
+    hasBalance: true,
+    balanceError: false,
+    balanceStale: false,
+    balance: amount,
+    localGymBalance: 0,
+    localLedger: [
+      {
+        spaceId: LOCAL_OWNER,
+        userId: LOCAL_OWNER,
+        delta: amount,
+        reason: 'test_seed',
+        sourceRef: `seed:${amount}`,
+      },
+    ],
+  });
+}
+
+function makeLiveAdoptReply(call: Call, serverPets: Record<string, unknown>[], nowIso: string) {
+  const args = call.args ?? {};
+  const row: Record<string, unknown> = {
+    id: String(args.p_pet_id),
+    space_id: String(args.p_space_id),
+    world_id: args.p_world_id ?? null,
+    species: String(args.p_species),
+    species_id: String(args.p_species),
+    variant: String(args.p_variant),
+    name: String(args.p_name),
+    x: args.p_x,
+    y: args.p_y,
+    mood: 'happy',
+    energy: 80,
+    affection: 50,
+    appearance: {},
+    home_world_id: null,
+    following_user_id: null,
+    last_cared_at: null,
+    last_petted_at: null,
+    created_by: SCOPE.userId,
+    created_at: nowIso,
+    updated_at: nowIso,
+    dying_at: null,
+    death_reason: null,
+    killed_by: null,
+    death_x: null,
+    death_y: null,
+    death_seq: null,
+  };
+  serverPets.push(row);
+  return { charged: true, pet: row, balance: 80 };
+}
+
+beforeEach(() => {
+  store().reset();
+  usePlanetRewardsStore.getState().reset();
+  fundGuest(200);
+});
 afterEach(() => vi.unstubAllGlobals());
 
 describe('silent pet neglect decay', () => {
@@ -57,7 +119,20 @@ describe('silent pet neglect decay', () => {
   });
 
   it('restores life to 100% upon petting and persists last_petted_at to Supabase', async () => {
-    const calls = mockProxy();
+    const serverPets: Record<string, unknown>[] = [];
+    const calls = mockProxy((call) => {
+      if (call.action === 'rpc' && call.name === 'adopt_pet') {
+        return makeLiveAdoptReply(call, serverPets, '2026-12-28T12:00:00.000Z');
+      }
+      if (call.action === 'rpc' && call.name === 'get_space_coin_balance') return 80;
+      if (call.table === 'pets' && call.method === 'select') return [...serverPets];
+      if (call.table === 'pets' && call.method === 'update') {
+        const updated = { ...serverPets[0], ...call.values, updated_at: '2026-12-28T13:00:00.000Z' };
+        serverPets[0] = updated;
+        return [updated];
+      }
+      return undefined;
+    });
     await store().hydrate(SCOPE);
     const adopted = (await store().adoptPet({ species: 'cat', name: 'Mochi' }))!;
 
@@ -90,19 +165,59 @@ describe('tragic lightning + Grim Reaper death state machine', () => {
     expect(getDeathStage(PET_DEATH_TIMINGS.totalDurationMs + 5000)).toBe('gone');
   });
 
-  it('progresses through every stage and fires onComplete exactly once to delete the pet from Supabase & store', async () => {
-    const calls = mockProxy();
+  it('progresses through every stage and fires onComplete exactly once to finalize the pet death in Supabase & store', async () => {
+    const serverPets: Record<string, unknown>[] = [];
+    let serverWallMs = Date.parse('2026-12-28T12:00:00.000Z');
+    const calls = mockProxy((call) => {
+      const nowIso = new Date(serverWallMs).toISOString();
+      if (call.action === 'rpc' && call.name === 'adopt_pet') {
+        return makeLiveAdoptReply(call, serverPets, nowIso);
+      }
+      if (call.action === 'rpc' && call.name === 'get_space_coin_balance') return 80;
+      if (call.action === 'rpc' && call.name === 'begin_pet_death') {
+        const row = serverPets[0]!;
+        row.dying_at = nowIso;
+        row.death_reason = 'killed';
+        row.killed_by = SCOPE.userId;
+        row.death_x = row.x;
+        row.death_y = row.y;
+        row.death_seq = 1;
+        return [{
+          status: 'claimed',
+          pet_id: row.id,
+          space_id: row.space_id,
+          world_id: row.world_id,
+          species: row.species,
+          name: row.name,
+          dying_at: row.dying_at,
+          death_reason: row.death_reason,
+          killed_by: row.killed_by,
+          death_x: row.death_x,
+          death_y: row.death_y,
+          death_seq: row.death_seq,
+          last_petted_at: null,
+          server_now: nowIso,
+        }];
+      }
+      if (call.action === 'rpc' && call.name === 'finalize_pet_death') {
+        serverPets.splice(0, 1);
+        return [{ finalized: true, already_gone: false, remaining_ms: 0, server_now: nowIso }];
+      }
+      if (call.table === 'pets' && call.method === 'select') return [...serverPets];
+      return undefined;
+    });
     const notificationSpy = vi.fn();
     vi.stubGlobal('Notification', notificationSpy);
 
     await store().hydrate(SCOPE);
     const pet = (await store().adoptPet({ species: 'shiba', name: 'Yuzu' }))!;
     expect(store().pets).toHaveLength(1);
+    await store().killPet(pet.id);
 
     const completed: string[] = [];
     const machine = createPetDeathMachine((petId) => {
       completed.push(petId);
-      store().removePet(petId);
+      store().completePetDeath(petId);
     });
 
     const observedStages: PetDeathStage[] = [machine.getStage(pet.id)];
@@ -115,6 +230,7 @@ describe('tragic lightning + Grim Reaper death state machine', () => {
 
     // Step across the full 5.5s sequence in 200ms increments
     for (let elapsed = 0; elapsed < PET_DEATH_TIMINGS.totalDurationMs + 600; elapsed += 200) {
+      serverWallMs += 200;
       machine.step(200);
       const current = machine.getStage(pet.id);
       if (observedStages[observedStages.length - 1] !== current) {
@@ -127,11 +243,11 @@ describe('tragic lightning + Grim Reaper death state machine', () => {
     expect(completed).toEqual([pet.id]);
     expect(machine.isDying(pet.id)).toBe(false);
 
-    // Permanently removed from local store and deleted from Supabase pets table
+    // Permanently removed from local store and finalized via RPC (never raw REST delete)
     expect(store().pets).toEqual([]);
     await store().refresh();
-    const deleteCalls = calls.filter((call) => call.method === 'delete');
-    expect(deleteCalls).toHaveLength(1);
+    expect(calls.filter((call) => call.method === 'delete')).toHaveLength(0);
+    expect(calls.filter((call) => call.action === 'rpc' && call.name === 'finalize_pet_death')).toHaveLength(1);
 
     // ZERO reminders, warnings, or notifications
     expect(store().notice).toBeNull();
@@ -324,16 +440,18 @@ describe('PetsDrawer Kill action', () => {
           serverPets.splice(index, 1);
           return [{ finalized: true, already_gone: false, remaining_ms: 0, server_now: nowIso }];
         }
+        if (call.name === 'adopt_pet') {
+          return makeLiveAdoptReply(call, serverPets, nowIso);
+        }
+        if (call.name === 'get_space_coin_balance') {
+          return 80;
+        }
         if (call.name === 'sweep_stale_pet_deaths') {
           return [{ deleted_ids: [], server_now: nowIso }];
         }
       }
       if (call.table !== 'pets') return undefined;
       if (call.method === 'select') return [...serverPets];
-      if (call.method === 'insert' && call.values) {
-        serverPets.push({ ...call.values });
-        return [call.values];
-      }
       return undefined;
     });
 
@@ -360,7 +478,7 @@ describe('PetsDrawer Kill action', () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(store().activeDeaths[pet.id]).toBeUndefined();
     expect(store().pets.map((p) => p.id)).toEqual([pet.id]);
-    expect(calls.filter((call) => call.action === 'rpc')).toHaveLength(0);
+    expect(calls.filter((call) => call.action === 'rpc' && call.name === 'begin_pet_death')).toHaveLength(0);
 
     // Cancel backs out safely without side effects
     await click(button('Cancel'));
@@ -369,7 +487,7 @@ describe('PetsDrawer Kill action', () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(store().activeDeaths[pet.id]).toBeUndefined();
     expect(store().pets.map((p) => p.id)).toEqual([pet.id]);
-    expect(calls.filter((call) => call.action === 'rpc')).toHaveLength(0);
+    expect(calls.filter((call) => call.action === 'rpc' && call.name === 'begin_pet_death')).toHaveLength(0);
 
     // Confirm Kill invokes onClose and claims begin_pet_death while keeping the pet alive until the sequence finishes
     await click(button('Kill'));

@@ -629,7 +629,37 @@ describe('LIT-136: Phone touch targets, Wardrobe layout, and Gym placeholders', 
       await buildView.unmount();
     }
 
-    await usePetStore.getState().adoptPet({ species: 'cat', name: 'Mochi' });
+    usePetStore.setState({
+      pets: [
+        {
+          id: 'pet-responsive-1',
+          space_id: 'local',
+          species_id: 'cat',
+          species: 'cat',
+          variant: 'ginger-marmalade',
+          name: 'Mochi',
+          appearance: {},
+          home_world_id: null,
+          world_id: null,
+          following_user_id: null,
+          affection: 50,
+          last_cared_at: null,
+          created_at: '2026-12-28T12:00:00Z',
+          x: 23.6,
+          y: 17.8,
+          mood: 'happy',
+          energy: 80,
+          last_petted_at: null,
+          created_by: null,
+          dying_at: null,
+          death_reason: null,
+          killed_by: null,
+          death_x: null,
+          death_y: null,
+          death_seq: null,
+        },
+      ],
+    });
     const petsView = await mount(createElement(PetsDrawer, { onClose: vi.fn() }));
     try {
       await click(byLabel('Edit Mochi'));

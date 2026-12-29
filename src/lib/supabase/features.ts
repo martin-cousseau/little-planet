@@ -8,6 +8,7 @@
 
 import { resolvePetCoat } from '@/engine/petPalettes';
 import {
+  adoptPetRpc,
   awardGoalCompleted,
   beginPetDeath,
   deleteRows,
@@ -24,6 +25,7 @@ import {
   sweepStalePetDeaths,
   toggleDailyTask,
   updateRows,
+  type AdoptPetResult,
   type BeginPetDeathResult,
   type DailyTask,
   type Filter,
@@ -34,6 +36,7 @@ import {
   type JournalOverviewRow,
   type Pet,
   type PetDeathReason,
+  type PetSpecies,
   type ProjectGoal,
   type SweepStalePetDeathsResult,
   type Tables,
@@ -55,7 +58,6 @@ interface LiveScope {
 
 type FeatureTable =
   | 'world_placements'
-  | 'pets'
   | 'daily_checkins'
   | 'project_goals'
   | 'daily_tasks'
@@ -172,71 +174,93 @@ export function pettedPatch(
 }
 
 const PET_UPDATABLE = [
-  'name', 'variant', 'x', 'y', 'mood', 'energy', 'last_petted_at', 'world_id',
+  'name', 'variant', 'x', 'y', 'mood', 'energy', 'last_petted_at',
 ] as const satisfies readonly (keyof Pet & string)[];
 
-const petTable = defineFeature('pets', {
-  owned: ({ spaceId }) => [{ column: 'space_id', op: 'eq', value: spaceId }],
-  order: [{ column: 'created_at', ascending: true }],
-  insertable: [
-    'id', 'species', 'species_id', 'name', 'variant', 'x', 'y', 'mood', 'energy', 'last_petted_at',
-  ],
-  updatable: PET_UPDATABLE,
-  stamp: ({ spaceId, userId, worldId }) => ({
-    space_id: spaceId,
-    world_id: worldId,
-    created_by: userId,
-  }),
-});
+const PETS_PAGE_SIZE = 1000;
+const PETS_MAX_PAGES = 100;
+
+export interface AdoptPetRequest {
+  id: string;
+  worldId: string | null;
+  species: PetSpecies;
+  variant: string;
+  name: string;
+  x: number;
+  y: number;
+}
 
 export { normalizePetRow };
 
-function updatePetRow(scope: FeatureScope, id: string, patch: Partial<Pet>): Promise<Pet | null> {
-  return whenLive(scope, null, async (live) => {
-    const values = pick<Pet>(patch, PET_UPDATABLE);
-    if (Object.keys(values).length === 0) return null;
-    const rows = await updateRows('pets', values, [
-      { column: 'space_id', op: 'eq', value: live.spaceId },
-      { column: 'id', op: 'eq', value: id },
-    ]);
-    // Zero rows means that it is gone, dying, or belongs to another space.
-    if (rows.length === 0) throw new RequestError(404, 'The row no longer exists.');
-    const first = rows[0] as unknown as Record<string, unknown> | undefined;
-    return first && typeof first.id === 'string' && first.id.length > 0
-      ? normalizePetRow(first)
-      : null;
-  });
+async function updatePetRow(scope: FeatureScope, id: string, patch: Partial<Pet>): Promise<Pet | null> {
+  const live = liveScope(scope);
+  if (!live) return null;
+  const values = pick<Pet>(patch, PET_UPDATABLE);
+  if (Object.keys(values).length === 0) return null;
+  const rows = await updateRows('pets', values, [
+    { column: 'space_id', op: 'eq', value: live.spaceId },
+    { column: 'id', op: 'eq', value: id },
+  ]);
+  // Zero rows means that it is gone, dying, or belongs to another space.
+  if (rows.length === 0) throw new RequestError(404, 'The row no longer exists.');
+  const first = rows[0] as unknown as Record<string, unknown> | undefined;
+  return first && typeof first.id === 'string' && first.id.length > 0
+    ? normalizePetRow(first)
+    : null;
 }
 
 export const petsApi = {
-  ...petTable,
+  /** Lists all pets for the space, paging to completion so absence reliably indicates deletion. */
   list: async (scope: FeatureScope): Promise<Pet[]> => {
-    const rows = await petTable.list(scope);
-    return rows.map((row) => normalizePetRow(row as unknown as Record<string, unknown>));
+    const live = liveScope(scope);
+    if (!live) return [];
+    const collected: Pet[] = [];
+    for (let page = 0; page < PETS_MAX_PAGES; page++) {
+      const rows = await selectRows('pets', {
+        filters: [{ column: 'space_id', op: 'eq', value: live.spaceId }],
+        order: [
+          { column: 'created_at', ascending: true },
+          { column: 'id', ascending: true },
+        ],
+        limit: PETS_PAGE_SIZE,
+        offset: page * PETS_PAGE_SIZE,
+      });
+      for (const row of rows) {
+        collected.push(normalizePetRow(row as unknown as Record<string, unknown>));
+      }
+      if (rows.length < PETS_PAGE_SIZE) break;
+    }
+    return collected;
   },
   /** Single-row read for confirming an unverified broadcast hint against Postgres. */
-  get: (scope: FeatureScope, id: string): Promise<Pet | null> =>
-    whenLive(scope, null, async (live) => {
-      const rows = await selectRows('pets', {
-        filters: [
-          { column: 'space_id', op: 'eq', value: live.spaceId },
-          { column: 'id', op: 'eq', value: id },
-        ],
-        limit: 1,
-      });
-      const match = rows.find((row) => row.id === id);
-      return match ? normalizePetRow(match as unknown as Record<string, unknown>) : null;
-    }),
-  insert: async (scope: FeatureScope, row: Pet): Promise<Pet> => {
-    const canonical = resolvePetCoat(row.species, row.variant).id;
-    const created = await petTable.insert(scope, { ...row, variant: canonical });
-    return normalizePetRow(created as unknown as Record<string, unknown>);
+  get: async (scope: FeatureScope, id: string): Promise<Pet | null> => {
+    const live = liveScope(scope);
+    if (!live) return null;
+    const rows = await selectRows('pets', {
+      filters: [
+        { column: 'space_id', op: 'eq', value: live.spaceId },
+        { column: 'id', op: 'eq', value: id },
+      ],
+      limit: 1,
+    });
+    const match = rows.find((row) => row.id === id);
+    return match ? normalizePetRow(match as unknown as Record<string, unknown>) : null;
   },
-  /** species_id is the older name of the column. Both are kept the same. */
-  adopt: async (scope: FeatureScope, pet: Pet): Promise<Pet> => {
-    const canonical = resolvePetCoat(pet.species, pet.variant).id;
-    const created = await petTable.insert(scope, { ...pet, species_id: pet.species, variant: canonical });
-    return normalizePetRow(created as unknown as Record<string, unknown>);
+  /** Atomic paid pet adoption via `adopt_pet` RPC. Propagates all live errors (never falls back offline). */
+  adopt: async (scope: FeatureScope, request: AdoptPetRequest): Promise<AdoptPetResult | null> => {
+    const live = liveScope(scope);
+    if (!live) return null;
+    const canonical = resolvePetCoat(request.species, request.variant).id;
+    return adoptPetRpc({
+      spaceId: live.spaceId,
+      petId: request.id,
+      worldId: request.worldId,
+      species: request.species,
+      variant: canonical,
+      name: request.name,
+      x: request.x,
+      y: request.y,
+    });
   },
   /** Updates living pet fields within the space and returns the server-updated row (including `updated_at`). */
   update: updatePetRow,
@@ -252,14 +276,23 @@ export const petsApi = {
     petId: string,
     reason: PetDeathReason,
     at?: { x: number; y: number },
-  ): Promise<BeginPetDeathResult | null> =>
-    whenLive(scope, null, () => beginPetDeath(petId, reason, at)),
+  ): Promise<BeginPetDeathResult | null> => {
+    const live = liveScope(scope);
+    if (!live) return Promise.resolve(null);
+    return beginPetDeath(petId, reason, at);
+  },
   /** Server-authoritative delete once >= 5.2s have elapsed since dying_at. Offline returns null. */
-  finalizeDeath: (scope: FeatureScope, petId: string): Promise<FinalizePetDeathResult | null> =>
-    whenLive(scope, null, () => finalizePetDeath(petId)),
+  finalizeDeath: (scope: FeatureScope, petId: string): Promise<FinalizePetDeathResult | null> => {
+    const live = liveScope(scope);
+    if (!live) return Promise.resolve(null);
+    return finalizePetDeath(petId);
+  },
   /** Sweeps abandoned dying pets older than 12s and returns server_now. Offline returns null. */
-  sweepStaleDeaths: (scope: FeatureScope): Promise<SweepStalePetDeathsResult | null> =>
-    whenLive(scope, null, (live) => sweepStalePetDeaths(live.spaceId)),
+  sweepStaleDeaths: (scope: FeatureScope): Promise<SweepStalePetDeathsResult | null> => {
+    const live = liveScope(scope);
+    if (!live) return Promise.resolve(null);
+    return sweepStalePetDeaths(live.spaceId);
+  },
 };
 
 const checkinTable = defineFeature('daily_checkins', {

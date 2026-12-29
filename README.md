@@ -145,12 +145,12 @@ For more detail, see [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) and [`docs
 
 The steps below set up a new instance. See [`docs/SELF_HOSTING.md`](./docs/SELF_HOSTING.md) for a list of migrations, email template details, and troubleshooting.
 
-### 1. Create a Supabase Project & Apply Migrations `001–017`
+### 1. Create a Supabase Project & Apply Migrations `001–018`
 
 1. Create a new project on [Supabase](https://supabase.com/dashboard) (Free tier).
 2. From **Project Settings -> API**, note your **Project URL**, **anon / publishable key**, and **service_role key**.
-3. Apply **all 17 SQL migrations** in [`supabase/migrations/`](./supabase/migrations/) **in numerical order (`001` through `017`)**:
-   - **Option A — Supabase SQL Editor:** Open **SQL Editor** and run each file from `001_core_spaces_worlds.sql` through `017_atomic_daily_checkin_rewards.sql` in exact order (`001`, `002`, ..., `017`).
+3. Apply **all 18 SQL migrations** in [`supabase/migrations/`](./supabase/migrations/) **in numerical order (`001` through `018`)**:
+   - **Option A — Supabase SQL Editor:** Open **SQL Editor** and run each file from `001_core_spaces_worlds.sql` through `018_pet_adoption_shared_coins.sql` in exact order (`001`, `002`, ..., `018`).
    - **Option B — `psql`:** Set `SUPABASE_DB_URL` to the connection string from your project **Connect** dialog, then run this from the repository root:
      ```bash
      (
@@ -162,7 +162,7 @@ The steps below set up a new instance. See [`docs/SELF_HOSTING.md`](./docs/SELF_
        done
      )
      ```
-Apply migrations only to a fresh database; do not rerun the whole set. The loop stops at the first error, and each migration runs in its own transaction. Migrations `006`, `007`, `010`, `014`, `015`, and `016` also register their Realtime tables on the `supabase_realtime` publication automatically.
+Apply migrations only to a fresh database; do not rerun the whole set. The loop stops at the first error, and each migration runs in its own transaction. Migrations `006`, `007`, `010`, `014`, `015`, `016`, and `018` also register their Realtime tables (including `public.space_sync_versions`) on the `supabase_realtime` publication automatically.
 
 ### 2. Configure Supabase Auth (Magic Link + 6-Digit OTP)
 

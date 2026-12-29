@@ -1,11 +1,16 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { defaultPetCoat, resolvePetCoat } from '@/engine/petPalettes';
 import { CheckIcon, PencilIcon } from '@/hud/icons';
 import { audioEngine } from '@/lib/audio';
+import { PET_ADOPTION_COST } from '@/lib/petAdoptionCost';
 import type { Pet, PetSpecies } from '@/lib/supabase/client';
 import { useWorldStore } from '@/store/worldStore';
+import {
+  selectDisplayedPlanetBalance,
+  usePlanetRewardsStore,
+} from '../rewards/checkinRewards';
 import { HeartIcon } from '../shared/icons';
 import {
   DrawerBody, Empty, Field, GlassDrawer, Group, ICON_BUTTON, Notice, PRIMARY_BUTTON,
@@ -17,8 +22,16 @@ import { PET_NAME_MAX, usePetStore } from './petStore';
 import { findCoat, MOOD_LABELS, PET_SPECIES, speciesInfo } from './species';
 
 function Coats({
-  species, value, onChange,
-}: { species: PetSpecies; value: string; onChange: (coat: string) => void }) {
+  species,
+  value,
+  onChange,
+  disabled = false,
+}: {
+  species: PetSpecies;
+  value: string;
+  onChange: (coat: string) => void;
+  disabled?: boolean;
+}) {
   const activeId = resolvePetCoat(species, value).id;
   return (
     <div className="-ml-1.5 flex flex-wrap">
@@ -26,12 +39,13 @@ function Coats({
         <button
           key={coat.id}
           type="button"
+          disabled={disabled}
           data-coat-id={coat.id}
           onClick={() => onChange(coat.id)}
           aria-pressed={coat.id === activeId}
           aria-label={coat.label}
           title={coat.label}
-          className="flex h-11 w-11 items-center justify-center sm:h-10 sm:w-10"
+          className="flex h-11 w-11 items-center justify-center disabled:pointer-events-none disabled:opacity-45 sm:h-10 sm:w-10"
         >
           <span
             aria-hidden="true"
@@ -70,15 +84,22 @@ function PetCard({
   const [editing, setEditing] = useState(false);
   const [confirmingKill, setConfirmingKill] = useState(false);
   const [name, setName] = useState(pet.name);
+  const [nameDirty, setNameDirty] = useState(false);
   const { petInteraction, callPet, customizePet, renamePet, killPet } = usePetStore.getState();
   const lifePct = computePetLifePct(pet, nowMs);
   const isEditing = editing && !dying;
   const isConfirmingKill = confirmingKill && !dying;
+  const displayedName = nameDirty ? name : pet.name;
 
   function finish() {
     if (dying) return;
-    renamePet(pet.id, name);
+    // Only send a rename if the player actually edited the name field,
+    // so a coat-only edit cannot overwrite a concurrent partner rename.
+    if (nameDirty) {
+      renamePet(pet.id, name);
+    }
     setConfirmingKill(false);
+    setNameDirty(false);
     setEditing(false);
   }
 
@@ -123,6 +144,7 @@ function PetCard({
           onClick={() => {
             if (dying) return;
             setName(pet.name);
+            setNameDirty(false);
             setConfirmingKill(false);
             setEditing(!editing);
           }}
@@ -143,7 +165,14 @@ function PetCard({
           }}
         >
           <Field label="Name">
-            <TextInput value={name} maxLength={PET_NAME_MAX} onChange={(event) => setName(event.target.value)} />
+            <TextInput
+              value={displayedName}
+              maxLength={PET_NAME_MAX}
+              onChange={(event) => {
+                setName(event.target.value);
+                setNameDirty(true);
+              }}
+            />
           </Field>
           <Group label={`Coat · ${resolvePetCoat(pet.species, pet.variant).label}`}>
             <Coats species={pet.species} value={pet.variant} onChange={(coat) => customizePet(pet.id, coat)} />
@@ -175,7 +204,7 @@ function PetCard({
             </div>
           ) : (
             <div className="flex items-center gap-2">
-              <button type="submit" disabled={dying || !name.trim()} className={`${QUIET_BUTTON} flex-1`}>
+              <button type="submit" disabled={dying || !displayedName.trim()} className={`${QUIET_BUTTON} flex-1`}>
                 <CheckIcon size={15} />
                 Save
               </button>
@@ -225,47 +254,150 @@ function AdoptForm({ onAdopted }: { onAdopted: () => void }) {
   const [coat, setCoat] = useState<string>(() => defaultPetCoat('cat').id);
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
-  const info = speciesInfo(species);
+  const submittingRef = useRef(false);
 
-  async function adopt() {
+  const adopting = usePetStore((state) => state.adopting);
+  const pendingAdoption = usePetStore((state) => state.pendingAdoption);
+  const adoptionError = usePetStore((state) => state.adoptionError);
+
+  const balance = usePlanetRewardsStore((state) => state.balance);
+  const localGymBalance = usePlanetRewardsStore((state) => state.localGymBalance);
+  const rewardsMode = usePlanetRewardsStore((state) => state.mode);
+  const hasBalance = usePlanetRewardsStore((state) => state.hasBalance);
+  const balanceError = usePlanetRewardsStore((state) => state.balanceError);
+  const balanceStale = usePlanetRewardsStore((state) => state.balanceStale);
+  const rewardsSpaceId = usePlanetRewardsStore((state) => state.spaceId);
+  const rewardsUserId = usePlanetRewardsStore((state) => state.userId);
+  const worldSpaceId = useWorldStore((state) => state.spaceId);
+  const worldUserId = useWorldStore((state) => state.userId);
+
+  useEffect(() => {
+    const rewards = usePlanetRewardsStore.getState();
+    if (rewards.mode === 'remote') {
+      void rewards.refresh();
+    } else {
+      rewards.syncLocalGymBalance();
+    }
+  }, []);
+
+  const hasUncertainPending = pendingAdoption?.status === 'uncertain';
+  const activeSpecies = pendingAdoption ? pendingAdoption.species : species;
+  const activeCoat = pendingAdoption ? pendingAdoption.variant : coat;
+  const activeName = pendingAdoption ? pendingAdoption.name : name;
+  const info = speciesInfo(activeSpecies);
+  const displayName = activeName.trim() || info.names[0];
+
+  const displayedBalance = selectDisplayedPlanetBalance({
+    balance,
+    localGymBalance,
+    mode: rewardsMode,
+    spaceId: rewardsSpaceId,
+    userId: rewardsUserId,
+  });
+
+  const isScopeMismatch =
+    (worldSpaceId !== null && worldUserId !== null && (rewardsSpaceId !== worldSpaceId || rewardsUserId !== worldUserId)) ||
+    (rewardsMode === 'remote' && (!rewardsSpaceId || !rewardsUserId));
+  const isBalanceLoading = rewardsMode === 'remote' && !hasBalance && !balanceError;
+  const isBalanceUnavailable = rewardsMode === 'remote' && !hasBalance && balanceError;
+  const isBalanceStale = rewardsMode === 'remote' && hasBalance && (balanceStale || balanceError);
+  const isBalanceReady = !isScopeMismatch && !isBalanceLoading && !isBalanceUnavailable && !isBalanceStale;
+  const hasEnoughCoins = isBalanceReady && displayedBalance >= PET_ADOPTION_COST;
+
+  const isBusy = busy || adopting;
+  const fieldsLocked = isBusy || Boolean(pendingAdoption);
+  const canSubmitFresh = !isBusy && !hasUncertainPending && hasEnoughCoins;
+  const canSubmit = hasUncertainPending ? !isBusy : canSubmitFresh;
+
+  let statusReason: string | null = null;
+  if (hasUncertainPending) {
+    statusReason = `Waiting to confirm ${pendingAdoption.name}. Retrying uses the same request so you will not be charged twice.`;
+  } else if (isScopeMismatch || isBalanceLoading) {
+    statusReason = 'Checking your planet’s Sunlit Coin balance…';
+  } else if (isBalanceUnavailable || isBalanceStale) {
+    statusReason = 'Couldn’t verify your planet’s Sunlit Coin balance. Retry before adopting.';
+  } else if (!hasEnoughCoins) {
+    statusReason = `You need ${PET_ADOPTION_COST} Sunlit Coins. Your planet has ${displayedBalance.toLocaleString('en-US')}.`;
+  }
+
+  async function submitAdoption() {
+    if (submittingRef.current || !canSubmit) return;
+    submittingRef.current = true;
     setBusy(true);
-    // It walks in next to the player, where it can be seen.
-    const { x, y } = useWorldStore.getState().localPlayer;
-    const pet = await usePetStore.getState().adoptPet({ species, variant: coat, name, x: x + 1, y: y + 1 });
-    setBusy(false);
-    if (pet) {
-      audioEngine.play('pet.adopt', { species: pet.species });
-      onAdopted();
+    try {
+      let pet: Pet | null;
+      if (hasUncertainPending) {
+        pet = await usePetStore.getState().retryPendingAdoption();
+      } else {
+        // It walks in next to the player, where it can be seen.
+        const { x, y } = useWorldStore.getState().localPlayer;
+        pet = await usePetStore.getState().adoptPet({
+          species,
+          variant: coat,
+          name,
+          x: x + 1,
+          y: y + 1,
+        });
+      }
+      if (pet) {
+        audioEngine.play('pet.adopt', { species: pet.species });
+        onAdopted();
+      }
+    } finally {
+      submittingRef.current = false;
+      setBusy(false);
     }
   }
+
+  const formattedBalance = isBalanceLoading || isBalanceUnavailable || isScopeMismatch
+    ? '—'
+    : displayedBalance.toLocaleString('en-US');
 
   return (
     <form
       className="space-y-5"
       onSubmit={(event) => {
         event.preventDefault();
-        void adopt();
+        void submitAdoption();
       }}
     >
+      <div className="lp-card flex items-center justify-between gap-2 px-3 py-2.5 text-xs">
+        <div>
+          <p className={`font-semibold ${QUIET}`}>Planet balance</p>
+          <p className="lp-tabular mt-0.5 font-mono text-sm font-semibold text-[var(--lp-coin-light)]">
+            {formattedBalance} Sunlit Coins
+          </p>
+        </div>
+        <div className="text-right">
+          <p className={`font-semibold ${QUIET}`}>Adoption cost</p>
+          <p className="lp-tabular mt-0.5 font-mono text-sm font-semibold">
+            {PET_ADOPTION_COST} Sunlit Coins
+          </p>
+        </div>
+      </div>
+
       <div role="group" aria-label="Species" className="grid grid-cols-3 gap-1.5">
         {PET_SPECIES.map((option) => {
-          const chosen = option.id === species;
+          const chosen = option.id === activeSpecies;
           return (
             <button
               key={option.id}
               type="button"
+              disabled={fieldsLocked}
               aria-pressed={chosen}
               onClick={() => {
+                if (fieldsLocked) return;
                 setSpecies(option.id);
                 setCoat(defaultPetCoat(option.id).id);
+                usePetStore.getState().clearAdoptionError();
               }}
-              className={`flex flex-col items-center gap-1 rounded-2xl px-2 pb-2.5 pt-3 text-xs font-semibold transition-colors ${
+              className={`flex flex-col items-center gap-1 rounded-2xl px-2 pb-2.5 pt-3 text-xs font-semibold transition-colors disabled:pointer-events-none disabled:opacity-50 ${
                 chosen ? 'bg-[var(--lp-glass-ink)]/14' : `${QUIET} hover:bg-[var(--lp-glass-wash)]`
               }`}
             >
               <Nb3PetPreview
                 species={option.id}
-                variant={chosen ? coat : option.coats[0].id}
+                variant={chosen ? activeCoat : option.coats[0].id}
                 pose="idle"
                 className="h-14 w-14"
               />
@@ -274,18 +406,81 @@ function AdoptForm({ onAdopted }: { onAdopted: () => void }) {
           );
         })}
       </div>
-      <Group label={`Coat · ${findCoat(species, coat).label}`}>
-        <Coats species={species} value={coat} onChange={setCoat} />
+
+      <Group label={`Coat · ${findCoat(activeSpecies, activeCoat).label}`}>
+        <Coats
+          species={activeSpecies}
+          value={activeCoat}
+          disabled={fieldsLocked}
+          onChange={(nextCoat) => {
+            if (fieldsLocked) return;
+            setCoat(nextCoat);
+            usePetStore.getState().clearAdoptionError();
+          }}
+        />
       </Group>
+
       <Field label="Name">
         <TextInput
-          value={name} maxLength={PET_NAME_MAX} placeholder={info.names[0]}
-          onChange={(event) => setName(event.target.value)}
+          value={activeName}
+          disabled={fieldsLocked}
+          maxLength={PET_NAME_MAX}
+          placeholder={info.names[0]}
+          onChange={(event) => {
+            if (fieldsLocked) return;
+            setName(event.target.value);
+            usePetStore.getState().clearAdoptionError();
+          }}
         />
       </Field>
-      <button type="submit" disabled={busy} className={`${PRIMARY_BUTTON} w-full`}>
-        Adopt {name.trim() || info.names[0]}
-      </button>
+
+      {adoptionError && (
+        <div role="alert" className="lp-card border border-amber-400/35 px-3 py-2.5 text-xs leading-relaxed">
+          {adoptionError.message}
+        </div>
+      )}
+
+      {statusReason && (
+        <div className="flex items-center justify-between gap-2">
+          <p role="status" className={`text-xs leading-relaxed ${QUIET}`}>
+            {statusReason}
+          </p>
+          {(isBalanceUnavailable || isBalanceStale) && !hasUncertainPending && (
+            <button
+              type="button"
+              onClick={() => void usePlanetRewardsStore.getState().refresh()}
+              className={`${QUIET_BUTTON} min-h-10 shrink-0 px-3 text-xs`}
+            >
+              Retry balance
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="space-y-2">
+        <button
+          type="submit"
+          disabled={!canSubmit}
+          className={`${PRIMARY_BUTTON} w-full disabled:pointer-events-none disabled:opacity-45`}
+        >
+          {isBusy
+            ? 'Adopting…'
+            : hasUncertainPending
+              ? 'Retry this adoption'
+              : `Adopt ${displayName} · ${PET_ADOPTION_COST} Sunlit Coins`}
+        </button>
+
+        {hasUncertainPending && (
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => usePetStore.getState().clearPendingAdoption()}
+            className={`${QUIET_BUTTON} w-full`}
+          >
+            Start over
+          </button>
+        )}
+      </div>
     </form>
   );
 }

@@ -146,7 +146,9 @@ describe('request validation', () => {
     ['reading ephemeral room messages', { action: 'rest', method: 'select', table: 'room_messages' }],
     ['writing ephemeral room messages', { action: 'rest', method: 'insert', table: 'room_messages', values: { body: 'x' } }],
     ['an unfiltered update', { action: 'rest', method: 'update', table: 'pets', values: { name: 'x' }, filters: [] }],
-    ['an unfiltered delete', { action: 'rest', method: 'delete', table: 'pets' }],
+    ['a direct pet insert', { action: 'rest', method: 'insert', table: 'pets', values: { name: 'x' } }],
+    ['a direct pet delete', { action: 'rest', method: 'delete', table: 'pets', filters }],
+    ['an unfiltered delete', { action: 'rest', method: 'delete', table: 'worlds' }],
     ['an embedded resource', { action: 'rest', method: 'select', table: 'worlds', columns: ['spaces(*)'] }],
     ['a logic tree as a column', { action: 'rest', method: 'select', table: 'worlds', filters: [{ column: 'or', op: 'eq', value: 'x' }] }],
     ['a second select parameter', { action: 'rest', method: 'select', table: 'worlds', filters: [{ column: 'select', op: 'eq', value: 'x' }] }],
@@ -475,6 +477,98 @@ describe('daily_checkin_reward_status', () => {
     expect(selectRes.status).toBe(400);
     expect(insertRes.status).toBe(400);
     expect(network).not.toHaveBeenCalled();
+  });
+
+  it('forwards adopt_pet with server-injected PET_ADOPTION_COST and rejects forged prices, invalid coats, or REST insert/delete', async () => {
+    const petId = '00000000-0000-4000-8000-000000000099';
+    const worldId = '00000000-0000-4000-8000-000000000020';
+    const access = jwt(3600);
+    const validArgs = {
+      p_space_id: spaceId,
+      p_pet_id: petId,
+      p_world_id: worldId,
+      p_species: 'cat',
+      p_variant: 'tuxedo-ink',
+      p_name: '  Miso  ',
+      p_x: 21.5,
+      p_y: 19.25,
+    };
+
+    answer({
+      body: {
+        charged: true,
+        pet: {
+          id: petId,
+          space_id: spaceId,
+          world_id: worldId,
+          species: 'cat',
+          species_id: 'cat',
+          variant: 'tuxedo-ink',
+          name: 'Miso',
+          x: 21.5,
+          y: 19.25,
+          created_at: '2026-12-28T12:00:00Z',
+        },
+        balance: 5,
+      },
+    });
+
+    const ok = await post(
+      { action: 'rpc', name: 'adopt_pet', args: validArgs },
+      { 'lp-access': access },
+    );
+    expect(ok.status).toBe(200);
+    expect(sent(0)).toMatchObject({
+      url: `${upstream}/rest/v1/rpc/adopt_pet`,
+      method: 'POST',
+      body: {
+        ...validArgs,
+        p_name: 'Miso',
+        p_expected_cost: 20,
+      },
+    });
+    expect(sent(0).headers.Authorization).toBe(`Bearer ${access}`);
+
+    // Rejects client-supplied price, extra fields, cross-species coat, out-of-range coords, and REST pet insert/delete.
+    for (const bad of [
+      { action: 'rpc', name: 'adopt_pet', args: { ...validArgs, p_expected_cost: 0 } },
+      { action: 'rpc', name: 'adopt_pet', args: { ...validArgs, p_user_id: userId } },
+      { action: 'rpc', name: 'adopt_pet', args: { ...validArgs, p_species: 'fox', p_variant: 'tuxedo-ink' } },
+      { action: 'rpc', name: 'adopt_pet', args: { ...validArgs, p_x: 65 } },
+      { action: 'rpc', name: 'adopt_pet', args: { ...validArgs, p_name: '   ' } },
+      { action: 'rest', method: 'insert', table: 'pets', values: { id: petId, name: 'Free' } },
+      { action: 'rest', method: 'delete', table: 'pets', filters: [{ column: 'id', op: 'eq', value: petId }] },
+    ]) {
+      const beforeCalls = network.mock.calls.length;
+      expect((await post(bad, { 'lp-access': access })).status).toBe(400);
+      expect(network.mock.calls.length).toBe(beforeCalls);
+    }
+
+    // Safe P0001 INSUFFICIENT_COINS propagation.
+    answer({ status: 400, body: { code: 'P0001', message: 'INSUFFICIENT_COINS' } });
+    const rejected = await post(
+      { action: 'rpc', name: 'adopt_pet', args: validArgs },
+      { 'lp-access': access },
+    );
+    expect(rejected.status).toBe(400);
+    expect(await rejected.json()).toEqual({
+      error: { message: 'INSUFFICIENT_COINS', code: 'INSUFFICIENT_COINS' },
+    });
+
+    // Preserves identical p_pet_id across 401 refresh retry.
+    const callOffset = network.mock.calls.length;
+    answer(
+      { status: 401, body: {} },
+      { body: session() },
+      { body: { charged: true, pet: null, balance: 5 } },
+    );
+    const retried = await post(
+      { action: 'rpc', name: 'adopt_pet', args: validArgs },
+      { 'lp-access': access, 'lp-refresh': 'refresh-adopt' },
+    );
+    expect(retried.status).toBe(200);
+    expect(sent(callOffset).body).toMatchObject({ p_pet_id: petId, p_expected_cost: 20 });
+    expect(sent(callOffset + 2).body).toMatchObject({ p_pet_id: petId, p_expected_cost: 20 });
   });
 });
 

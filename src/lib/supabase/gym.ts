@@ -77,8 +77,14 @@ export function reorderExercises(sessionId: string, exerciseIds: string[]): Prom
 export function completeWorkout(
   workout: WorkoutLog,
   personalRecords: string[] = [],
+  spaceId?: string,
 ): Promise<void> {
-  return sendGymWrite({ action: 'completeWorkout', workout, personalRecords });
+  return sendGymWrite({
+    action: 'completeWorkout',
+    workout,
+    personalRecords,
+    ...(spaceId ? { spaceId } : {}),
+  });
 }
 
 export function updateWorkoutNotes(workoutId: string, notes: string): Promise<void> {

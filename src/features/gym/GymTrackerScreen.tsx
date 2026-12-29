@@ -7,6 +7,7 @@ import { audioEngine } from '@/lib/audio';
 import { onAuthChange } from '@/lib/supabase/client';
 import { onReconnect } from '@/lib/supabase/gym';
 import { usePlanetRewardsStore } from '../rewards/checkinRewards';
+import { useStandaloneRewardsSync } from '../rewards/useStandaloneRewardsSync';
 import { CelebrationOverlay } from './CelebrationOverlay';
 import { primeChime } from './chime';
 import { plural } from './format';
@@ -25,7 +26,7 @@ import {
   PhoneIcon,
 } from './icons';
 import { ProgramBuilder } from './ProgramBuilder';
-import { RewardsView } from './RewardsView';
+import { RewardsView, selectGymDisplayedBalance } from './RewardsView';
 import { createGymStore } from './store';
 import { TrainView } from './TrainView';
 import type { RewardSummary, SyncStatus } from './types';
@@ -115,12 +116,26 @@ function SyncPill({
 
 function GymTracker({ onClose, userId, spaceId }: GymTrackerScreenProps) {
   const [store] = useState(() => createGymStore({ userId, spaceId }));
-  const { gym, draft, status, pending, rejected } = useStore(store.state);
+  const { gym, draft, status, pending, rejected, verifiedScope, serverCoinBalance, pendingCoins } =
+    useStore(store.state);
   const planetBalance = usePlanetRewardsStore((state) => state.balance);
   const planetMode = usePlanetRewardsStore((state) => state.mode);
   const planetSpaceId = usePlanetRewardsStore((state) => state.spaceId);
+  const planetUserId = usePlanetRewardsStore((state) => state.userId);
+  const planetHasBalance = usePlanetRewardsStore((state) => state.hasBalance);
   const [tab, setTab] = useState<Tab>('train');
   const [celebration, setCelebration] = useState<RewardSummary | null>(null);
+
+  // Mount standalone rewards Realtime sync ONLY outside the world modal so we never
+  // create a duplicate subscription alongside useCoupleRealtime.
+  const standaloneScope =
+    !onClose && verifiedScope?.userId && verifiedScope.spaceId
+      ? { userId: verifiedScope.userId, spaceId: verifiedScope.spaceId }
+      : null;
+  useStandaloneRewardsSync({
+    scope: standaloneScope,
+    enabled: standaloneScope !== null,
+  });
 
   useEffect(() => audioEngine.installUnlockListeners(), []);
 
@@ -165,9 +180,11 @@ function GymTracker({ onClose, userId, spaceId }: GymTrackerScreenProps) {
         }}
         onDiscard={() => store.setDraft(null)}
         onFinish={() => {
-          const current = store.state.getState().draft;
+          const snapshot = store.state.getState();
+          const current = snapshot.draft;
           if (!current) return;
-          const { write, summary } = finishWorkout(current, store.state.getState().gym);
+          const activeSpaceId = spaceId ?? snapshot.verifiedScope?.spaceId ?? null;
+          const { write, summary } = finishWorkout(current, snapshot.gym, Date.now(), activeSpaceId);
           // Store the log first. If the page dies in between, nothing is lost.
           store.write(write);
           store.setDraft(null);
@@ -179,13 +196,28 @@ function GymTracker({ onClose, userId, spaceId }: GymTrackerScreenProps) {
   }
 
   const gifts = new Set(gym.gifts.map((gift) => gift.key)).size;
-  const headerCoinBalance =
-    !gym.spaceId && planetMode === 'local'
-      ? gym.coinBalance + planetBalance
-      : gym.spaceId && planetMode === 'remote' && planetSpaceId === gym.spaceId
-        ? Math.max(gym.coinBalance, planetBalance)
-        : gym.coinBalance;
-  const formattedHeaderCoins = headerCoinBalance.toLocaleString('en-US');
+  const headerCoinBalance = selectGymDisplayedBalance({
+    gym,
+    status,
+    verifiedScope,
+    serverCoinBalance,
+    propSpaceId: spaceId,
+    planet: {
+      balance: planetBalance,
+      mode: planetMode,
+      spaceId: planetSpaceId,
+      userId: planetUserId,
+      hasBalance: planetHasBalance,
+    },
+  });
+  const formattedHeaderCoins =
+    headerCoinBalance !== null ? headerCoinBalance.toLocaleString('en-US') : '—';
+  const headerCoinsLabel =
+    headerCoinBalance !== null
+      ? `${formattedHeaderCoins} Sunlit Coins, ${plural(gifts, 'gift')} unlocked`
+      : `Loading Sunlit Coins, ${plural(gifts, 'gift')} unlocked`;
+  const effectiveSpaceId = spaceId ?? verifiedScope?.spaceId ?? gym.spaceId;
+  const remotePendingCoins = effectiveSpaceId ? pendingCoins : 0;
   return (
     <>
       <div inert={celebration !== null} className="flex h-full flex-col">
@@ -197,7 +229,7 @@ function GymTracker({ onClose, userId, spaceId }: GymTrackerScreenProps) {
             <button
               type="button"
               onClick={() => setTab('rewards')}
-              aria-label={`${formattedHeaderCoins} Sunlit Coins, ${plural(gifts, 'gift')} unlocked`}
+              aria-label={headerCoinsLabel}
               className="inline-flex h-11 items-center gap-3 rounded-xl px-2 font-mono text-[15px] font-semibold tabular-nums hover:bg-[#2A201B]"
             >
               <span className="inline-flex items-center gap-1.5">
@@ -241,7 +273,13 @@ function GymTracker({ onClose, userId, spaceId }: GymTrackerScreenProps) {
             )}
             {tab === 'programs' && <ProgramBuilder gym={gym} write={store.write} />}
             {tab === 'history' && <HistoryView gym={gym} write={store.write} />}
-            {tab === 'rewards' && <RewardsView gym={gym} />}
+            {tab === 'rewards' && (
+              <RewardsView
+                gym={gym}
+                displayBalance={headerCoinBalance}
+                pendingCoins={remotePendingCoins}
+              />
+            )}
           </div>
         </main>
 

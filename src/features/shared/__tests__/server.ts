@@ -12,18 +12,38 @@ export interface Call {
   filters?: { column: string; op: string; value: unknown }[];
 }
 
-/** Stands in for the proxy. `answer` returns rows, or throws a status. */
+export interface MockProxyError {
+  status: number;
+  code?: string;
+  message?: string;
+}
+
+/**
+ * Stands in for the proxy. `answer` returns JSON data, or throws either a numeric
+ * HTTP status or a `{ status, code, message }` object.
+ */
 export function mockProxy(answer: (call: Call) => unknown = () => undefined) {
   const calls: Call[] = [];
   vi.stubGlobal('fetch', async (_path: string, init: RequestInit) => {
     const call = JSON.parse(init.body as string) as Call;
     calls.push(call);
     try {
-      const rows = (await answer(call)) ??
+      const rows =
+        (await answer(call)) ??
         (call.method === 'insert' ? [call.values] : call.method === 'update' ? [{}] : []);
       return Response.json(rows);
-    } catch (status) {
-      return Response.json({ error: { message: 'no' } }, { status: status as number });
+    } catch (thrown) {
+      if (typeof thrown === 'number') {
+        return Response.json({ error: { message: 'no' } }, { status: thrown });
+      }
+      if (thrown && typeof thrown === 'object' && 'status' in thrown) {
+        const err = thrown as MockProxyError;
+        return Response.json(
+          { error: { message: err.message ?? err.code ?? 'no', code: err.code } },
+          { status: err.status },
+        );
+      }
+      throw thrown;
     }
   });
   return calls;

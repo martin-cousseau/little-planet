@@ -299,18 +299,10 @@ export function createPinStore(deps?: CreatePinStoreDeps) {
           }));
         } catch (error) {
           if (mine !== session) return;
-          if (isNotConfigured(error)) {
-            const nowMs = now();
-            set((state) => ({
-              mode: 'local',
-              pins: readLocalPins(scope.spaceId, nowMs),
-              loading: false,
-              hydratedEpoch: state.hydratedEpoch + 1,
-            }));
-            return;
-          }
+          // Do not fall back to local preview or mint local coins for a scoped remote session.
           set((state) => ({
             loading: false,
+            notice: isNotConfigured(error) ? null : state.notice,
             hydratedEpoch: state.hydratedEpoch + 1,
           }));
         }
@@ -446,20 +438,7 @@ export function createPinStore(deps?: CreatePinStoreDeps) {
           return saved;
         } catch (error) {
           if (mine !== session) return null;
-          if (isNotConfigured(error)) {
-            const nextPins = upsertPin(pruneExpiredPins(get().pins, now()), localPin);
-            writeLocalPins(spaceId, nextPins);
-            set({
-              mode: 'local',
-              pins: nextPins,
-              saving: false,
-              placementMode: false,
-              pendingPoint: null,
-              notice: null,
-            });
-            await awardOnce(localPin.id);
-            return localPin;
-          }
+          // Never fall back to local preview coins for a live scoped session.
           set({
             saving: false,
             notice: syncMessage(error, 'Could not save pinned note.'),

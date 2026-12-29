@@ -124,6 +124,7 @@ export function finishWorkout(
   active: ActiveWorkoutState,
   gym: GymState,
   nowMs = Date.now(),
+  explicitSpaceId?: string | null,
 ): { write: Extract<GymWriteAction, { action: 'completeWorkout' }>; summary: RewardSummary } {
   const personalRecords = detectPersonalRecords(active.exercises, gym.workouts);
   const completedSets = countCompletedSets(active.exercises);
@@ -135,10 +136,12 @@ export function finishWorkout(
     priorCompletedSessions: gym.totalWorkouts,
     unlockedGiftKeys: gym.gifts.filter((gift) => gift.mine).map((gift) => gift.key),
   });
+  const targetSpaceId = explicitSpaceId ?? gym.spaceId ?? undefined;
   return {
     write: {
       action: 'completeWorkout',
       personalRecords,
+      ...(targetSpaceId ? { spaceId: targetSpaceId } : {}),
       workout: {
         id: active.id,
         programId: active.programId,

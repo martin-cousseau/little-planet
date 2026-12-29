@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { resolvePetCoat, resolvePetCoatStrict } from '@/engine/petPalettes';
+import { PET_ADOPTION_COST } from '@/lib/petAdoptionCost';
 import {
   normalizePetRow,
   RequestError,
@@ -10,13 +11,18 @@ import {
   type PetSpecies,
 } from '@/lib/supabase/client';
 import { petsApi, pettedPatch, type FeatureScope } from '@/lib/supabase/features';
+import {
+  selectDisplayedPlanetBalance,
+  usePlanetRewardsStore,
+  type GuestPetSpendResult,
+  type PlanetRewardsState,
+} from '../rewards/checkinRewards';
 import { createSyncQueue, LOCAL_OWNER, newId, patchRow, revertRow, syncMessage } from '../shared/sync';
 import { PET_DEATH_TIMINGS } from './petDeath';
 import {
   ServerClock,
   type PetCalledBroadcastPayload,
   type PetDyingBroadcastPayload,
-  type PetPattedBroadcastPayload,
   type PetRealtimeSender,
 } from './petRealtime';
 import { speciesInfo } from './species';
@@ -31,6 +37,8 @@ export const PET_TOMBSTONE_TTL_MS = 60_000;
 export const BROADCAST_DEATH_CONFIRM_MS = 1500;
 
 const NO_SCOPE: FeatureScope = { spaceId: null, userId: null, worldId: null };
+const PENDING_ADOPTION_PREFIX = 'lp:pending-pet-adoption:v1';
+const VALID_SPECIES: readonly PetSpecies[] = ['cat', 'dog', 'bunny', 'fox', 'shiba', 'owl'];
 
 export interface PetCall {
   petId: string;
@@ -56,8 +64,38 @@ export interface ActiveDeathRecord {
   seq: number;
   /** True once confirmed by begin_pet_death RPC, postgres_changes UPDATE, or DB row read. */
   confirmed: boolean;
-  /** True once postgres_changes DELETE or DB omission confirmed the row is already deleted. */
+  /** True once postgres_changes removal revision or DB omission confirmed the row is already deleted. */
   serverDeleted: boolean;
+}
+
+export interface PendingAdoptionRequest {
+  petId: string;
+  spaceId: string;
+  userId: string;
+  worldId: string | null;
+  species: PetSpecies;
+  variant: string;
+  name: string;
+  x: number;
+  y: number;
+  status: 'submitting' | 'uncertain';
+}
+
+export type AdoptionErrorCode =
+  | 'INSUFFICIENT_COINS'
+  | 'FORBIDDEN'
+  | 'AUTH_REQUIRED'
+  | 'INVALID_PET'
+  | 'INVALID_WORLD'
+  | 'PRICE_CHANGED'
+  | 'ADOPTION_KEY_CONFLICT'
+  | 'UNCERTAIN'
+  | 'UNAVAILABLE';
+
+export interface AdoptionErrorState {
+  code: AdoptionErrorCode;
+  message: string;
+  canRetrySameKey: boolean;
 }
 
 export interface HydratePetsOptions {
@@ -73,20 +111,35 @@ interface PetState {
   /** Local/offline fallback trigger for the Lightning + Grim Reaper death sequence. */
   reaperTrigger: ReaperTrigger | null;
   notice: string | null;
+  /** True while an adopt_pet RPC is actively in flight. */
+  adopting: boolean;
+  /** Frozen request for an in-flight or unresolved (retryable) live adoption. */
+  pendingAdoption: PendingAdoptionRequest | null;
+  /** Structured feedback for the Adopt form. */
+  adoptionError: AdoptionErrorState | null;
 }
 
 interface PetActions {
   hydrate: (scope: FeatureScope, options?: HydratePetsOptions) => Promise<void>;
-  /** Reconciles remote rows per-pet without discarding concurrent local edits. */
+  /** Reconciles remote rows per-pet without discarding concurrent local edits or newer realtime events. */
   refresh: () => Promise<void>;
   /** Sweeps abandoned dying rows (>12s), calibrates server clock, then refreshes. */
   sweepStaleAndRefresh: () => Promise<void>;
-  /** Resolves to null if the pet could not be saved. */
+  /** Paid atomic pet adoption. Resolves to the canonical Pet row on success, or null otherwise. */
   adoptPet: (input: {
-    species: PetSpecies; variant?: string; name?: string; x?: number; y?: number;
+    species: PetSpecies;
+    variant?: string;
+    name?: string;
+    x?: number;
+    y?: number;
   }) => Promise<Pet | null>;
+  /** Retries an unresolved adoption using the identical petId and frozen payload (never double-charges). */
+  retryPendingAdoption: () => Promise<Pet | null>;
+  /** Clears an unresolved adoption intent so the user can start a fresh adoption. */
+  clearPendingAdoption: () => void;
   renamePet: (id: string, name: string) => boolean;
   customizePet: (id: string, variant: string) => boolean;
+  /** Local-preview-only removal. Live spaces always remove pets via the synchronized death protocol. */
   removePet: (id: string) => void;
   /** A pat. `at` is where the pet is on this screen. Restores life to 100% via last_petted_at. */
   petInteraction: (id: string, at?: { x: number; y: number }) => Pet | null;
@@ -104,10 +157,12 @@ interface PetActions {
   /** Realtime inbound handlers. */
   applyRemoteInsert: (pet: Pet) => void;
   applyRemoteUpdate: (pet: Pet) => void;
-  applyRemoteDelete: (petId: string) => void;
+  /** Handles a committed `space_sync_versions` (`pet_removals`) revision by refreshing the pet roster. */
+  applyRemovalRevision: (revision: number) => void;
   applyBroadcastDeathHint: (payload: PetDyingBroadcastPayload) => void;
   applyRemoteCall: (payload: PetCalledBroadcastPayload) => void;
-  applyRemotePat: (payload: PetPattedBroadcastPayload) => void;
+  /** Handles legacy care broadcasts solely by scheduling a Postgres verification refresh. */
+  applyRemoteCareHint: (petId: string) => void;
   /** Transport & engine bindings. */
   attachRealtime: (sender: PetRealtimeSender | null) => void;
   registerPositionReader: (reader: ((id: string) => { x: number; y: number } | null) | null) => void;
@@ -115,16 +170,35 @@ interface PetActions {
   getServerNowMs: () => number;
   isPetDying: (id: string) => boolean;
   setNotice: (notice: string | null) => void;
+  clearAdoptionError: () => void;
   reset: () => void;
 }
 
 export type PetStore = PetState & PetActions;
+
+export interface PetRewardsBridge {
+  getState: () => Pick<
+    PlanetRewardsState,
+    'spaceId' | 'userId' | 'balance' | 'localGymBalance' | 'mode' | 'hasBalance' | 'balanceError' | 'balanceStale'
+  >;
+  invalidate: (spaceId?: string) => Promise<void>;
+  notifyRemoteBalanceMutated: (spaceId: string) => Promise<void>;
+  spendGuestPetAdoption: (petId: string, cost?: number) => GuestPetSpendResult;
+}
+
+export interface PendingAdoptionStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
 
 export interface PetStoreDeps {
   api?: typeof petsApi;
   newPetId?: () => string;
   now?: () => number;
   broadcastConfirmDelayMs?: number;
+  rewards?: PetRewardsBridge;
+  pendingStorage?: PendingAdoptionStorage;
 }
 
 interface PendingFieldEntry {
@@ -134,8 +208,6 @@ interface PendingFieldEntry {
 }
 
 interface PendingPetWrite {
-  inFlightInsert: boolean;
-  insertSeq: number;
   fields: Map<keyof Pet, PendingFieldEntry>;
 }
 
@@ -145,14 +217,163 @@ const initialState = (): PetState => ({
   call: null,
   reaperTrigger: null,
   notice: null,
+  adopting: false,
+  pendingAdoption: null,
+  adoptionError: null,
 });
+
+function createSafeSessionStorage(): PendingAdoptionStorage {
+  const memory = new Map<string, string>();
+  const base = (): Storage | null => {
+    try {
+      return typeof window === 'undefined' ? null : window.sessionStorage;
+    } catch {
+      return null;
+    }
+  };
+  return {
+    getItem(key) {
+      const held = memory.get(key);
+      if (held !== undefined) return held;
+      try {
+        return base()?.getItem(key) ?? null;
+      } catch {
+        return null;
+      }
+    },
+    setItem(key, value) {
+      try {
+        const storage = base();
+        if (!storage) throw new Error('No sessionStorage');
+        storage.setItem(key, value);
+        memory.delete(key);
+      } catch {
+        memory.set(key, value);
+      }
+    },
+    removeItem(key) {
+      memory.delete(key);
+      try {
+        base()?.removeItem(key);
+      } catch {
+        // ignore blocked storage
+      }
+    },
+  };
+}
+
+const defaultRewardsBridge: PetRewardsBridge = {
+  getState: () => usePlanetRewardsStore.getState(),
+  invalidate: (spaceId) => usePlanetRewardsStore.getState().invalidate(spaceId),
+  notifyRemoteBalanceMutated: (spaceId) =>
+    usePlanetRewardsStore.getState().notifyRemoteBalanceMutated(spaceId),
+  spendGuestPetAdoption: (petId, cost) =>
+    usePlanetRewardsStore.getState().spendGuestPetAdoption(petId, cost),
+};
 
 function cleanName(name: string): string {
   return name.trim().replace(/\s+/g, ' ').slice(0, PET_NAME_MAX).trim();
 }
 
+function clampAndRoundCoord(value: number, fallback: number): number {
+  const safe = Number.isFinite(value) ? value : fallback;
+  const clamped = Math.min(64, Math.max(0, safe));
+  return Math.round(clamped * 100) / 100;
+}
+
 function roundCoord(value: number): number {
   return Math.round(value * 100) / 100;
+}
+
+function pendingStorageKey(userId: string, spaceId: string): string {
+  return `${PENDING_ADOPTION_PREFIX}:${userId}:${spaceId}`;
+}
+
+function loadPendingAdoption(
+  storage: PendingAdoptionStorage,
+  userId: string,
+  spaceId: string,
+): PendingAdoptionRequest | null {
+  const key = pendingStorageKey(userId, spaceId);
+  const raw = storage.getItem(key);
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      storage.removeItem(key);
+      return null;
+    }
+    const r = parsed as Record<string, unknown>;
+    if (
+      typeof r.petId !== 'string' ||
+      r.petId.trim().length === 0 ||
+      r.spaceId !== spaceId ||
+      r.userId !== userId ||
+      (r.worldId !== null && (typeof r.worldId !== 'string' || r.worldId.length === 0)) ||
+      typeof r.species !== 'string' ||
+      !(VALID_SPECIES as readonly string[]).includes(r.species) ||
+      typeof r.variant !== 'string' ||
+      typeof r.name !== 'string' ||
+      typeof r.x !== 'number' ||
+      !Number.isFinite(r.x) ||
+      r.x < 0 ||
+      r.x > 64 ||
+      typeof r.y !== 'number' ||
+      !Number.isFinite(r.y) ||
+      r.y < 0 ||
+      r.y > 64
+    ) {
+      storage.removeItem(key);
+      return null;
+    }
+    const species = r.species as PetSpecies;
+    const coat = resolvePetCoatStrict(species, r.variant);
+    const cleanedName = cleanName(r.name);
+    if (!coat || coat.id !== r.variant || !cleanedName) {
+      storage.removeItem(key);
+      return null;
+    }
+    return {
+      petId: r.petId,
+      spaceId,
+      userId,
+      worldId: r.worldId,
+      species,
+      variant: coat.id,
+      name: cleanedName,
+      x: roundCoord(r.x),
+      y: roundCoord(r.y),
+      status: 'uncertain',
+    };
+  } catch {
+    storage.removeItem(key);
+    return null;
+  }
+}
+
+function savePendingAdoption(
+  storage: PendingAdoptionStorage,
+  pending: PendingAdoptionRequest | null,
+  scope: FeatureScope,
+): void {
+  if (!scope.userId || !scope.spaceId) return;
+  const key = pendingStorageKey(scope.userId, scope.spaceId);
+  if (!pending) {
+    storage.removeItem(key);
+    return;
+  }
+  storage.setItem(key, JSON.stringify(pending));
+}
+
+function livingFieldsDiffer(a: Pet, b: Pet): boolean {
+  return (
+    a.name !== b.name ||
+    a.variant !== b.variant ||
+    a.x !== b.x ||
+    a.y !== b.y ||
+    a.world_id !== b.world_id ||
+    a.last_petted_at !== b.last_petted_at
+  );
 }
 
 export function createPetStore(deps: PetStoreDeps = {}) {
@@ -160,15 +381,24 @@ export function createPetStore(deps: PetStoreDeps = {}) {
   const newPetId = deps.newPetId ?? newId;
   const localNow = deps.now ?? (() => Date.now());
   const broadcastConfirmDelayMs = deps.broadcastConfirmDelayMs ?? BROADCAST_DEATH_CONFIRM_MS;
+  const rewards = deps.rewards ?? defaultRewardsBridge;
+  const pendingStorage = deps.pendingStorage ?? createSafeSessionStorage();
 
   return create<PetStore>()((set, get) => {
     let scope = NO_SCOPE;
     let queue = createSyncQueue();
     let session = 0;
     let writeSeq = 0;
+    let eventSeq = 0;
     let calls = 0;
     let patSeq = 0;
     let reaperTriggers = 0;
+    let adoptInFlight = false;
+    let activeAdoptReqSeq = 0;
+    let refreshInFlight: Promise<void> | null = null;
+    let refreshDirty = false;
+    let conflictReconcileScheduled = false;
+
     const serverClock = new ServerClock(localNow);
     let realtimeSender: PetRealtimeSender | null = null;
     let positionReader: ((id: string) => { x: number; y: number } | null) | null = null;
@@ -183,12 +413,19 @@ export function createPetStore(deps: PetStoreDeps = {}) {
     const finalizeRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
     const isLive = () => Boolean(scope.spaceId && scope.userId);
+    const isUnscopedGuest = () => scope.spaceId === null && scope.userId === null;
     const find = (id: string) => get().pets.find((pet) => pet.id === id);
 
     function isDyingId(id: string): boolean {
       const state = get();
       const pet = state.pets.find((row) => row.id === id);
       return Boolean(pet?.dying_at || state.activeDeaths[id]);
+    }
+
+    function isConfirmedDyingId(id: string): boolean {
+      const state = get();
+      const pet = state.pets.find((row) => row.id === id);
+      return Boolean(pet?.dying_at || state.activeDeaths[id]?.confirmed);
     }
 
     function clearTimerMap(map: Map<string, ReturnType<typeof setTimeout>>): void {
@@ -212,6 +449,11 @@ export function createPetStore(deps: PetStoreDeps = {}) {
       killInFlight.clear();
       neglectClaimInFlight.clear();
       finalizingInFlight.clear();
+      adoptInFlight = false;
+      activeAdoptReqSeq += 1;
+      refreshInFlight = null;
+      refreshDirty = false;
+      conflictReconcileScheduled = false;
       serverClock.reset();
     }
 
@@ -239,24 +481,10 @@ export function createPetStore(deps: PetStoreDeps = {}) {
     function ensurePendingEntry(petId: string): PendingPetWrite {
       let entry = pendingWrites.get(petId);
       if (!entry) {
-        entry = { inFlightInsert: false, insertSeq: 0, fields: new Map() };
+        entry = { fields: new Map() };
         pendingWrites.set(petId, entry);
       }
       return entry;
-    }
-
-    function markPendingInsert(petId: string): number {
-      const seq = ++writeSeq;
-      const entry = ensurePendingEntry(petId);
-      entry.inFlightInsert = true;
-      entry.insertSeq = seq;
-      return seq;
-    }
-
-    function clearPendingInsert(petId: string): void {
-      const entry = pendingWrites.get(petId);
-      if (!entry) return;
-      entry.inFlightInsert = false;
     }
 
     function markPendingFields(petId: string, patch: Partial<Pet>): number {
@@ -292,30 +520,64 @@ export function createPetStore(deps: PetStoreDeps = {}) {
             entry.fields.delete(key);
           }
         }
-        if (!entry.inFlightInsert && entry.insertSeq <= settledBeforeSeq && entry.fields.size === 0) {
+        if (entry.fields.size === 0) {
           pendingWrites.delete(petId);
         }
       }
     }
 
-    function reconcileLivingRow(existing: Pet | undefined, incoming: Pet, fetchStartSeq?: number): Pet {
-      if (!existing) return incoming;
-      const merged: Pet = { ...incoming };
+    function maybeResolveUncertainAdoptionFromRow(pet: Pet): void {
+      const pending = get().pendingAdoption;
+      if (!pending || pending.status !== 'uncertain') return;
+      if (pet.id !== pending.petId || pet.space_id !== pending.spaceId) return;
+      if (pet.created_by !== null && pet.created_by !== pending.userId) return;
+      savePendingAdoption(pendingStorage, null, scope);
+      set({ pendingAdoption: null, adoptionError: null });
+    }
 
-      // Stale-update guard (RC-3): when both rows carry finite `updated_at` timestamps and
-      // the incoming row is strictly older (e.g. a delayed WAL echo after rapid swatch clicks),
-      // keep the newer local variant, name, and updated_at. Absent timestamps fall through unchanged.
+    function scheduleConflictReconcile(): void {
+      if (!isLive() || conflictReconcileScheduled) return;
+      const mine = session;
+      conflictReconcileScheduled = true;
+      void queue.idle().then(() => {
+        if (mine !== session) return;
+        conflictReconcileScheduled = false;
+        void get().refresh();
+      });
+    }
+
+    function reconcileLivingRow(
+      existing: Pet | undefined,
+      incoming: Pet,
+      fetchStartSeq?: number,
+    ): Pet {
+      if (!existing) return incoming;
+
+      // Never allow a delayed living row to revive a confirmed dying pet.
+      if (existing.dying_at !== null || get().activeDeaths[incoming.id]?.confirmed) {
+        return existing;
+      }
+
       const existingUpdatedMs = existing.updated_at ? Date.parse(existing.updated_at) : -Infinity;
       const incomingUpdatedMs = incoming.updated_at ? Date.parse(incoming.updated_at) : -Infinity;
+
+      // Full stale-row rejection: if both rows have finite timestamps and incoming is
+      // strictly older, discard the entire stale row (including x/y, appearance, world_id).
       if (
         Number.isFinite(existingUpdatedMs) &&
         Number.isFinite(incomingUpdatedMs) &&
         incomingUpdatedMs < existingUpdatedMs
       ) {
-        merged.variant = existing.variant;
-        merged.name = existing.name;
-        merged.updated_at = existing.updated_at;
+        return existing;
       }
+
+      const hasEqualTimestampConflict =
+        Number.isFinite(existingUpdatedMs) &&
+        Number.isFinite(incomingUpdatedMs) &&
+        incomingUpdatedMs === existingUpdatedMs &&
+        livingFieldsDiffer(existing, incoming);
+
+      const merged: Pet = { ...incoming };
 
       // Preserve local roaming vitals drift unless a strictly newer pat arrived.
       const incomingPatMs = incoming.last_petted_at ? Date.parse(incoming.last_petted_at) : -Infinity;
@@ -324,7 +586,10 @@ export function createPetStore(deps: PetStoreDeps = {}) {
       if (incoming.last_petted_at === existing.last_petted_at) {
         merged.energy = existing.energy;
         merged.mood = existing.mood;
-      } else if (Number.isFinite(existingPatMs) && (!Number.isFinite(incomingPatMs) || incomingPatMs < existingPatMs)) {
+      } else if (
+        Number.isFinite(existingPatMs) &&
+        (!Number.isFinite(incomingPatMs) || incomingPatMs < existingPatMs)
+      ) {
         merged.last_petted_at = existing.last_petted_at;
         merged.energy = existing.energy;
         merged.mood = existing.mood;
@@ -332,6 +597,7 @@ export function createPetStore(deps: PetStoreDeps = {}) {
 
       // Preserve any locally pending or newer-than-fetch field edits.
       const pending = pendingWrites.get(incoming.id);
+      let hadOverlappingPendingEdit = false;
       if (pending) {
         const mergedRecord = merged as Record<string, unknown>;
         for (const [key, field] of pending.fields.entries()) {
@@ -348,8 +614,13 @@ export function createPetStore(deps: PetStoreDeps = {}) {
 
           if (!Object.is(mergedRecord[key], field.value)) {
             mergedRecord[key] = field.value;
+            hadOverlappingPendingEdit = true;
           }
         }
+      }
+
+      if ((hasEqualTimestampConflict || hadOverlappingPendingEdit) && fetchStartSeq === undefined) {
+        scheduleConflictReconcile();
       }
 
       return merged;
@@ -395,6 +666,7 @@ export function createPetStore(deps: PetStoreDeps = {}) {
       const dyingAtMs = Date.parse(pet.dying_at);
       if (!Number.isFinite(dyingAtMs)) return;
 
+      eventSeq += 1;
       const elapsedMs = Math.max(0, serverClock.nowMs() - dyingAtMs);
       if (elapsedMs >= PET_DEATH_TIMINGS.totalDurationMs || isTombstoned(pet.id)) {
         addTombstone(pet.id);
@@ -517,8 +789,8 @@ export function createPetStore(deps: PetStoreDeps = {}) {
         if (!latest || latest.confirmed) return;
 
         if (!row) {
-          // Row already deleted on server: mark serverDeleted & confirmed so active animation finishes cleanly.
           addTombstone(petId);
+          eventSeq += 1;
           set((state) => {
             const active = state.activeDeaths[petId];
             if (!active) return state;
@@ -551,7 +823,10 @@ export function createPetStore(deps: PetStoreDeps = {}) {
           };
         });
       } catch {
-        // Transient read failure; leave state to reconnect/refresh reconciliation.
+        // Never allow an unconfirmed hint to silently kill a living pet on failed confirmation.
+        if (mine === session) {
+          void get().refresh();
+        }
       }
     }
 
@@ -566,6 +841,8 @@ export function createPetStore(deps: PetStoreDeps = {}) {
 
       for (const rawRow of remoteRaw) {
         const remote = normalizePetRow(rawRow as unknown as Record<string, unknown>);
+        if (isLive() && remote.space_id !== scope.spaceId) continue;
+        maybeResolveUncertainAdoptionFromRow(remote);
         if (isTombstoned(remote.id)) continue;
 
         if (remote.dying_at !== null) {
@@ -606,19 +883,13 @@ export function createPetStore(deps: PetStoreDeps = {}) {
         nextPets.push(merged);
       }
 
-      // Preserve optimistic inserts and active death animations that aren't in the remote snapshot.
+      // Confirmed absences from the complete authoritative snapshot are tombstoned;
+      // active death animations finish cleanly before removal.
       for (const localPet of currentState.pets) {
         if (remoteById.has(localPet.id)) continue;
 
-        const pending = pendingWrites.get(localPet.id);
-        if (pending && (pending.inFlightInsert || pending.insertSeq > fetchStartSeq)) {
-          nextPets.push(localPet);
-          continue;
-        }
-
         const activeDeath = nextActiveDeaths[localPet.id];
         if (activeDeath) {
-          // Server already deleted the row while our animation still has time left: finish cleanly.
           addTombstone(localPet.id);
           nextActiveDeaths[localPet.id] = {
             ...activeDeath,
@@ -629,6 +900,7 @@ export function createPetStore(deps: PetStoreDeps = {}) {
           continue;
         }
 
+        addTombstone(localPet.id);
         pendingWrites.delete(localPet.id);
       }
 
@@ -642,6 +914,191 @@ export function createPetStore(deps: PetStoreDeps = {}) {
       }
     }
 
+    function applyAuthoritativeAdoptedPet(pet: Pet): Pet {
+      eventSeq += 1;
+      if (pet.dying_at !== null) {
+        applyAuthoritativeDyingPet(pet);
+        return pet;
+      }
+      set((state) => {
+        const existing = state.pets.find((row) => row.id === pet.id);
+        if (existing) {
+          return {
+            pets: state.pets.map((row) => (row.id === pet.id ? reconcileLivingRow(row, pet) : row)),
+          };
+        }
+        return { pets: [...state.pets, pet] };
+      });
+      return find(pet.id) ?? pet;
+    }
+
+    function classifyAdoptionError(error: unknown, petName: string): AdoptionErrorState {
+      if (error instanceof RequestError) {
+        switch (error.code) {
+          case 'INSUFFICIENT_COINS':
+            return {
+              code: 'INSUFFICIENT_COINS',
+              message: `Not enough Sunlit Coins to adopt ${petName}. You need ${PET_ADOPTION_COST} Sunlit Coins.`,
+              canRetrySameKey: false,
+            };
+          case 'FORBIDDEN':
+            return {
+              code: 'FORBIDDEN',
+              message: 'You are no longer a member of this planet.',
+              canRetrySameKey: false,
+            };
+          case 'AUTH_REQUIRED':
+            return {
+              code: 'AUTH_REQUIRED',
+              message: 'You’ve been signed out. Reload to sign in again.',
+              canRetrySameKey: false,
+            };
+          case 'INVALID_PET':
+            return {
+              code: 'INVALID_PET',
+              message: 'Please check the pet’s name, species, and coat and try again.',
+              canRetrySameKey: false,
+            };
+          case 'INVALID_WORLD':
+            return {
+              code: 'INVALID_WORLD',
+              message: 'This room is no longer available on your planet. Reload and try again.',
+              canRetrySameKey: false,
+            };
+          case 'PRICE_CHANGED':
+            return {
+              code: 'PRICE_CHANGED',
+              message: 'The adoption price changed. Reload the page to see the latest price.',
+              canRetrySameKey: false,
+            };
+          case 'ADOPTION_KEY_CONFLICT':
+            return {
+              code: 'ADOPTION_KEY_CONFLICT',
+              message: 'That adoption request conflicted with an earlier attempt. Please start a fresh adoption.',
+              canRetrySameKey: false,
+            };
+          default:
+            if (error.status === 401) {
+              return {
+                code: 'AUTH_REQUIRED',
+                message: 'You’ve been signed out. Reload to sign in again.',
+                canRetrySameKey: false,
+              };
+            }
+            if (error.status === 403) {
+              return {
+                code: 'FORBIDDEN',
+                message: 'You don’t have permission to adopt a pet on this planet.',
+                canRetrySameKey: false,
+              };
+            }
+            if (error.status === 400 || error.status === 422) {
+              return {
+                code: 'INVALID_PET',
+                message: 'Please check the pet details and try again.',
+                canRetrySameKey: false,
+              };
+            }
+            break;
+        }
+      }
+      return {
+        code: 'UNCERTAIN',
+        message: `We couldn’t confirm whether ${petName} moved in. Retry this adoption to check or finish without paying twice.`,
+        canRetrySameKey: true,
+      };
+    }
+
+    async function executeLiveAdoption(
+      request: PendingAdoptionRequest,
+      target: FeatureScope,
+      mine: number,
+    ): Promise<Pet | null> {
+      const reqSeq = ++activeAdoptReqSeq;
+      adoptInFlight = true;
+      const submittingReq: PendingAdoptionRequest = { ...request, status: 'submitting' };
+      savePendingAdoption(pendingStorage, submittingReq, target);
+      set({
+        adopting: true,
+        pendingAdoption: submittingReq,
+        adoptionError: null,
+        notice: null,
+      });
+
+      try {
+        const result = await api.adopt(target, {
+          id: request.petId,
+          worldId: request.worldId,
+          species: request.species,
+          variant: request.variant,
+          name: request.name,
+          x: request.x,
+          y: request.y,
+        });
+
+        if (mine !== session || reqSeq !== activeAdoptReqSeq) return null;
+        if (!result) {
+          throw new RequestError(502, 'Adoption response missing.', 'INVALID_ADOPTION_RESPONSE');
+        }
+
+        savePendingAdoption(pendingStorage, null, target);
+
+        if (result.pet === null) {
+          // Idempotent replay after the original pet already died/was removed.
+          addTombstone(request.petId);
+          eventSeq += 1;
+          set({
+            pendingAdoption: null,
+            adoptionError: null,
+            notice: `${request.name} was already adopted earlier and has since left your planet. You weren’t charged again.`,
+          });
+          void get().refresh();
+          void rewards.notifyRemoteBalanceMutated(request.spaceId).catch(() => undefined);
+          return null;
+        }
+
+        set({ pendingAdoption: null, adoptionError: null, notice: null });
+        const committed = applyAuthoritativeAdoptedPet(result.pet);
+        // Trigger balance reconciliation immediately & independently; a refresh error
+        // must never turn a committed purchase into a failure.
+        void rewards.notifyRemoteBalanceMutated(request.spaceId).catch(() => undefined);
+        return committed;
+      } catch (error) {
+        if (mine !== session || reqSeq !== activeAdoptReqSeq) return null;
+        const classified = classifyAdoptionError(error, request.name);
+
+        if (classified.canRetrySameKey) {
+          const uncertain: PendingAdoptionRequest = { ...request, status: 'uncertain' };
+          savePendingAdoption(pendingStorage, uncertain, target);
+          set({
+            pendingAdoption: uncertain,
+            adoptionError: classified,
+            notice: classified.message,
+          });
+          // Reconcile both pets and balance; an already-committed row resolves the uncertain intent.
+          void rewards.invalidate(request.spaceId).catch(() => undefined);
+          void get().refresh();
+          return null;
+        }
+
+        savePendingAdoption(pendingStorage, null, target);
+        set({
+          pendingAdoption: null,
+          adoptionError: classified,
+          notice: classified.message,
+        });
+        if (classified.code === 'INSUFFICIENT_COINS') {
+          void rewards.invalidate(request.spaceId).catch(() => undefined);
+        }
+        return null;
+      } finally {
+        if (mine === session && reqSeq === activeAdoptReqSeq) {
+          adoptInFlight = false;
+          set({ adopting: false });
+        }
+      }
+    }
+
     function edit(
       before: Pet,
       patch: Partial<Pet>,
@@ -650,19 +1107,21 @@ export function createPetStore(deps: PetStoreDeps = {}) {
       const mine = session;
       const target = scope;
       markPendingFields(before.id, patch);
+      eventSeq += 1;
       set((state) => ({ pets: patchRow(state.pets, before.id, patch), notice: null }));
       void queue
         .run(() => request(target))
         .then((result) => {
           if (mine !== session) return;
           clearPendingFields(before.id, patch);
+          eventSeq += 1;
           if (
             result &&
             typeof result === 'object' &&
             typeof (result as Partial<Pet>).id === 'string' &&
             (result as Partial<Pet>).id === before.id &&
             !isTombstoned(before.id) &&
-            !isDyingId(before.id)
+            !isConfirmedDyingId(before.id)
           ) {
             const returned = normalizePetRow(result as Record<string, unknown>);
             if (returned.dying_at === null) {
@@ -681,6 +1140,7 @@ export function createPetStore(deps: PetStoreDeps = {}) {
         .catch((error) => {
           if (mine !== session) return;
           clearPendingFields(before.id, patch);
+          eventSeq += 1;
           // Kill wins over concurrent pat/edit: suppress confusing 404 banner when pet transitioned to dying.
           if (
             error instanceof RequestError &&
@@ -693,18 +1153,79 @@ export function createPetStore(deps: PetStoreDeps = {}) {
             pets: revertRow(state.pets, before.id, patch, before),
             notice: syncMessage(error, 'That change wasn’t saved.'),
           }));
+          if (isLive()) {
+            void get().refresh();
+          }
         });
+    }
+
+    function runSessionRefresh(): Promise<void> {
+      if (!scope.spaceId || !scope.userId) return Promise.resolve();
+      if (refreshInFlight) {
+        refreshDirty = true;
+        return refreshInFlight;
+      }
+
+      const mine = session;
+      const target = scope;
+
+      const runner = (async () => {
+        do {
+          refreshDirty = false;
+          await queue.idle();
+          if (mine !== session) return;
+          const fetchStartWriteSeq = writeSeq;
+          const fetchStartEventSeq = eventSeq;
+          try {
+            const pets = await api.list(target);
+            if (mine !== session) return;
+            if (eventSeq !== fetchStartEventSeq || refreshDirty) {
+              // An authoritative event or mutation landed while this snapshot was in flight;
+              // discard this stale list and drain one trailing read.
+              refreshDirty = true;
+              continue;
+            }
+            reconcileRefresh(pets, fetchStartWriteSeq);
+          } catch (error) {
+            if (mine !== session) return;
+            set({ notice: syncMessage(error, 'Your pets couldn’t be loaded.') });
+            break;
+          }
+        } while (mine === session && refreshDirty);
+      })().finally(() => {
+        if (mine === session && refreshInFlight === runner) {
+          refreshInFlight = null;
+        }
+      });
+
+      refreshInFlight = runner;
+      return runner;
     }
 
     return {
       ...initialState(),
 
       async hydrate(next, options) {
-        if (next.spaceId !== scope.spaceId || next.userId !== scope.userId) {
+        const scopeChanged = next.spaceId !== scope.spaceId || next.userId !== scope.userId;
+        if (scopeChanged) {
           session++;
           queue = createSyncQueue();
           clearAllInternalState();
-          set(initialState());
+          const restored =
+            next.spaceId && next.userId
+              ? loadPendingAdoption(pendingStorage, next.userId, next.spaceId)
+              : null;
+          set({
+            ...initialState(),
+            pendingAdoption: restored,
+            adoptionError: restored
+              ? {
+                  code: 'UNCERTAIN',
+                  message: `We couldn’t confirm whether ${restored.name} moved in. Retry this adoption to check or finish without paying twice.`,
+                  canRetrySameKey: true,
+                }
+              : null,
+          });
         }
         scope = next;
         if (options?.sweepStale) {
@@ -715,20 +1236,7 @@ export function createPetStore(deps: PetStoreDeps = {}) {
       },
 
       async refresh() {
-        if (!scope.spaceId || !scope.userId) return;
-        const mine = session;
-        const target = scope;
-        await queue.idle();
-        if (mine !== session) return;
-        const fetchStartSeq = writeSeq;
-        try {
-          const pets = await api.list(target);
-          if (mine === session) {
-            reconcileRefresh(pets, fetchStartSeq);
-          }
-        } catch (error) {
-          if (mine === session) set({ notice: syncMessage(error, 'Your pets couldn’t be loaded.') });
-        }
+        await runSessionRefresh();
       },
 
       async sweepStaleAndRefresh() {
@@ -743,6 +1251,7 @@ export function createPetStore(deps: PetStoreDeps = {}) {
           if (swept) {
             serverClock.recordSample(swept.server_now, reqStart, reqEnd);
             if (swept.deleted_ids.length > 0) {
+              eventSeq += 1;
               for (const deletedId of swept.deleted_ids) {
                 addTombstone(deletedId);
                 cancelConfirmTimer(deletedId);
@@ -775,57 +1284,116 @@ export function createPetStore(deps: PetStoreDeps = {}) {
           // Non-fatal: still load rows cleanly even if sweep fails transiently.
         }
         if (mine === session) {
-          await get().refresh();
+          await runSessionRefresh();
         }
       },
 
       async adoptPet({ species, variant, name = '', x = PET_HOME.x, y = PET_HOME.y }) {
-        const mine = session;
+        // Synchronous re-entrancy guard before generating any pet ID or awaiting anything.
+        if (adoptInFlight) return null;
+
         const target = scope;
-        const pet: Pet = {
-          id: newPetId(),
-          space_id: target.spaceId ?? LOCAL_OWNER,
-          species,
-          species_id: species,
-          variant: resolvePetCoat(species, variant).id,
-          name: cleanName(name) || speciesInfo(species).names[0],
-          appearance: {},
-          home_world_id: null,
-          world_id: target.worldId ?? null,
-          following_user_id: null,
-          affection: 50,
-          last_cared_at: null,
-          x: roundCoord(x),
-          y: roundCoord(y),
-          mood: 'happy',
-          energy: 80,
-          last_petted_at: null,
-          created_by: target.userId,
-          created_at: new Date(localNow()).toISOString(),
-          dying_at: null,
-          death_reason: null,
-          killed_by: null,
-          death_x: null,
-          death_y: null,
-          death_seq: null,
-        };
-        markPendingInsert(pet.id);
-        set((state) => ({ pets: [...state.pets, pet], notice: null }));
-        try {
-          await queue.run(() => api.adopt(target, pet));
-          if (mine === session) clearPendingInsert(pet.id);
-          return find(pet.id) ?? pet;
-        } catch (error) {
-          if (mine === session) {
-            clearPendingInsert(pet.id);
-            pendingWrites.delete(pet.id);
-            set((state) => ({
-              pets: state.pets.filter((row) => row.id !== pet.id),
-              notice: syncMessage(error, pet.name + ' couldn’t move in.'),
-            }));
+        const mine = session;
+        const canonicalCoat = resolvePetCoat(species, variant).id;
+        const cleanedName = cleanName(name) || speciesInfo(species).names[0];
+        const safeX = clampAndRoundCoord(x, PET_HOME.x);
+        const safeY = clampAndRoundCoord(y, PET_HOME.y);
+
+        // Unscoped local preview: synchronous in-memory 20-coin debit + pet insert with zero awaits.
+        if (isUnscopedGuest()) {
+          const petId = newPetId();
+          const spend = rewards.spendGuestPetAdoption(petId, PET_ADOPTION_COST);
+          if (!spend.ok) {
+            const currentDisplayed = selectDisplayedPlanetBalance(rewards.getState());
+            const error: AdoptionErrorState = {
+              code: 'INSUFFICIENT_COINS',
+              message: `You need ${PET_ADOPTION_COST} Sunlit Coins. Your planet has ${currentDisplayed}.`,
+              canRetrySameKey: false,
+            };
+            set({ adoptionError: error, notice: error.message });
+            return null;
           }
+          const nowIso = new Date(localNow()).toISOString();
+          const pet: Pet = {
+            id: petId,
+            space_id: LOCAL_OWNER,
+            species,
+            species_id: species,
+            variant: canonicalCoat,
+            name: cleanedName,
+            appearance: {},
+            home_world_id: null,
+            world_id: null,
+            following_user_id: null,
+            affection: 50,
+            last_cared_at: null,
+            x: safeX,
+            y: safeY,
+            mood: 'happy',
+            energy: 80,
+            last_petted_at: null,
+            created_by: null,
+            created_at: nowIso,
+            updated_at: nowIso,
+            dying_at: null,
+            death_reason: null,
+            killed_by: null,
+            death_x: null,
+            death_y: null,
+            death_seq: null,
+          };
+          eventSeq += 1;
+          set((state) => ({
+            pets: [...state.pets, pet],
+            adoptionError: null,
+            notice: null,
+          }));
+          return pet;
+        }
+
+        // Partial/mismatched scope (only one of spaceId/userId set): never spend guest coins.
+        if (!target.spaceId || !target.userId) {
+          const error: AdoptionErrorState = {
+            code: 'UNAVAILABLE',
+            message: 'Your planet session is still loading. Try again in a moment.',
+            canRetrySameKey: false,
+          };
+          set({ adoptionError: error, notice: error.message });
           return null;
         }
+
+        const request: PendingAdoptionRequest = {
+          petId: newPetId(),
+          spaceId: target.spaceId,
+          userId: target.userId,
+          worldId: target.worldId ?? null,
+          species,
+          variant: canonicalCoat,
+          name: cleanedName,
+          x: safeX,
+          y: safeY,
+          status: 'submitting',
+        };
+        return executeLiveAdoption(request, target, mine);
+      },
+
+      async retryPendingAdoption() {
+        if (adoptInFlight) return null;
+        const pending = get().pendingAdoption;
+        if (!pending || pending.status !== 'uncertain') return null;
+        if (!scope.spaceId || !scope.userId) return null;
+        if (pending.spaceId !== scope.spaceId || pending.userId !== scope.userId) {
+          savePendingAdoption(pendingStorage, null, scope);
+          set({ pendingAdoption: null, adoptionError: null });
+          return null;
+        }
+        return executeLiveAdoption(pending, scope, session);
+      },
+
+      clearPendingAdoption() {
+        if (adoptInFlight) return;
+        savePendingAdoption(pendingStorage, null, scope);
+        set({ pendingAdoption: null, adoptionError: null });
       },
 
       renamePet(id, input) {
@@ -849,12 +1417,13 @@ export function createPetStore(deps: PetStoreDeps = {}) {
       },
 
       removePet(id) {
+        // Live spaces remove pets exclusively via the server-authoritative death protocol.
+        if (isLive()) return;
         const pet = find(id);
         if (!pet) return;
-        const mine = session;
-        const target = scope;
         addTombstone(id);
         pendingWrites.delete(id);
+        eventSeq += 1;
         set((state) => {
           const nextDeaths = { ...state.activeDeaths };
           delete nextDeaths[id];
@@ -864,14 +1433,6 @@ export function createPetStore(deps: PetStoreDeps = {}) {
             notice: null,
           };
         });
-        void queue.run(() => api.remove(target, id)).catch((error) => {
-          if (mine !== session) return;
-          tombstones.delete(id);
-          set((state) => ({
-            pets: [...state.pets, pet],
-            notice: syncMessage(error, pet.name + ' is still here.'),
-          }));
-        });
       },
 
       petInteraction(id, at) {
@@ -879,17 +1440,13 @@ export function createPetStore(deps: PetStoreDeps = {}) {
         if (!pet || isDyingId(id)) return null;
         const patch = {
           ...pettedPatch(pet, new Date(serverClock.nowMs())),
-          ...(at && { x: roundCoord(at.x), y: roundCoord(at.y) }),
+          ...(at && {
+            x: clampAndRoundCoord(at.x, pet.x),
+            y: clampAndRoundCoord(at.y, pet.y),
+          }),
         };
+        // Durable pat state syncs via committed Postgres UPDATE (no pre-commit pat broadcast).
         edit(pet, patch, (target) => api.boost(target, id, patch));
-        if (patch.last_petted_at) {
-          realtimeSender?.sendPetPatted({
-            petId: id,
-            lastPettedAt: patch.last_petted_at,
-            energy: patch.energy,
-            byUserId: scope.userId ?? LOCAL_OWNER,
-          });
-        }
         patSeq += 1;
         const patEventId = `pet-${scope.userId ?? LOCAL_OWNER}-${id}-${localNow()}-${patSeq}`;
         petInteractionHook?.(id, patEventId);
@@ -898,8 +1455,8 @@ export function createPetStore(deps: PetStoreDeps = {}) {
 
       callPet(id, { x, y }) {
         if (!find(id) || isDyingId(id)) return;
-        const nextX = roundCoord(x);
-        const nextY = roundCoord(y);
+        const nextX = clampAndRoundCoord(x, PET_HOME.x);
+        const nextY = clampAndRoundCoord(y, PET_HOME.y);
         set({ call: { petId: id, x: nextX, y: nextY, id: ++calls } });
         realtimeSender?.sendPetCalled({
           petId: id,
@@ -929,7 +1486,7 @@ export function createPetStore(deps: PetStoreDeps = {}) {
           const reqEnd = localNow();
           if (mine !== session) return;
           if (!res) {
-            set({ reaperTrigger: { petId: id, id: ++reaperTriggers } });
+            set({ notice: 'Could not start that sequence.' });
             return;
           }
           serverClock.recordSample(res.server_now, reqStart, reqEnd);
@@ -943,6 +1500,7 @@ export function createPetStore(deps: PetStoreDeps = {}) {
           if (mine !== session) return;
           if (error instanceof RequestError && error.code === 'PET_NOT_FOUND') {
             addTombstone(id);
+            eventSeq += 1;
             if (!get().activeDeaths[id]) {
               set((state) => ({ pets: state.pets.filter((row) => row.id !== id) }));
             }
@@ -972,15 +1530,12 @@ export function createPetStore(deps: PetStoreDeps = {}) {
           const res = await api.beginDeath(target, id, 'neglect', livePos);
           const reqEnd = localNow();
           if (mine !== session) return;
-          if (!res) {
-            set({ reaperTrigger: { petId: id, id: ++reaperTriggers } });
-            return;
-          }
+          if (!res) return;
           serverClock.recordSample(res.server_now, reqStart, reqEnd);
 
           if (res.status === 'not_neglected') {
-            // Partner recently petted this pet: heal local copy instead of killing.
             const healedAt = res.last_petted_at ?? res.server_now;
+            eventSeq += 1;
             set((state) => ({
               pets: patchRow(state.pets, id, {
                 last_petted_at: healedAt,
@@ -1000,6 +1555,7 @@ export function createPetStore(deps: PetStoreDeps = {}) {
           if (mine !== session) return;
           if (error instanceof RequestError && error.code === 'PET_NOT_FOUND') {
             addTombstone(id);
+            eventSeq += 1;
             if (!get().activeDeaths[id]) {
               set((state) => ({ pets: state.pets.filter((row) => row.id !== id) }));
             }
@@ -1012,8 +1568,21 @@ export function createPetStore(deps: PetStoreDeps = {}) {
       completePetDeath(id) {
         const death = get().activeDeaths[id];
         cancelConfirmTimer(id);
+
+        // An unconfirmed broadcast death hint must NEVER tombstone or remove a living pet on expiry.
+        if (isLive() && death && !death.confirmed) {
+          set((state) => {
+            const nextDeaths = { ...state.activeDeaths };
+            delete nextDeaths[id];
+            return { activeDeaths: nextDeaths };
+          });
+          void get().refresh();
+          return;
+        }
+
         addTombstone(id);
         pendingWrites.delete(id);
+        eventSeq += 1;
 
         set((state) => {
           const nextDeaths = { ...state.activeDeaths };
@@ -1040,11 +1609,15 @@ export function createPetStore(deps: PetStoreDeps = {}) {
 
       applyRemoteInsert(rawPet) {
         const pet = normalizePetRow(rawPet as unknown as Record<string, unknown>);
+        if (!pet.id) return;
+        if (isLive() && pet.space_id !== scope.spaceId) return;
+        maybeResolveUncertainAdoptionFromRow(pet);
         if (isTombstoned(pet.id)) return;
         if (pet.dying_at !== null) {
           applyAuthoritativeDyingPet(pet);
           return;
         }
+        eventSeq += 1;
         set((state) => {
           const existing = state.pets.find((row) => row.id === pet.id);
           if (existing) {
@@ -1060,11 +1633,15 @@ export function createPetStore(deps: PetStoreDeps = {}) {
 
       applyRemoteUpdate(rawPet) {
         const pet = normalizePetRow(rawPet as unknown as Record<string, unknown>);
+        if (!pet.id) return;
+        if (isLive() && pet.space_id !== scope.spaceId) return;
+        maybeResolveUncertainAdoptionFromRow(pet);
         if (isTombstoned(pet.id)) return;
         if (pet.dying_at !== null) {
           applyAuthoritativeDyingPet(pet);
           return;
         }
+        eventSeq += 1;
         set((state) => {
           const existing = state.pets.find((row) => row.id === pet.id);
           if (existing) {
@@ -1078,35 +1655,16 @@ export function createPetStore(deps: PetStoreDeps = {}) {
         });
       },
 
-      applyRemoteDelete(petId) {
-        addTombstone(petId);
-        cancelConfirmTimer(petId);
-        const death = get().activeDeaths[petId];
-        if (death) {
-          // Never cancel an active death animation; mark serverDeleted so completion skips RPC.
-          set((state) => {
-            const active = state.activeDeaths[petId];
-            if (!active) return state;
-            return {
-              activeDeaths: {
-                ...state.activeDeaths,
-                [petId]: { ...active, confirmed: true, serverDeleted: true },
-              },
-            };
-          });
-          return;
-        }
-        pendingWrites.delete(petId);
-        set((state) => ({
-          pets: state.pets.filter((row) => row.id !== petId),
-        }));
+      applyRemovalRevision(revision) {
+        if (!isLive() || !Number.isSafeInteger(revision) || revision <= 0) return;
+        refreshDirty = true;
+        void runSessionRefresh();
       },
 
       applyBroadcastDeathHint(payload) {
+        if (isLive() && payload.spaceId !== scope.spaceId) return;
         if (isTombstoned(payload.petId)) return;
-        // Deduplicate by petId: if already dying (RPC, broadcast, or Postgres UPDATE), ignore.
         if (get().activeDeaths[payload.petId]) return;
-        // Addendum 6.2.1: broadcast hint may only start animation for a pet already in the local store.
         const existing = find(payload.petId);
         if (!existing) return;
 
@@ -1136,7 +1694,6 @@ export function createPetStore(deps: PetStoreDeps = {}) {
           };
         });
 
-        // Schedule confirming DB row read ~1.5s later; cancel & unfreeze if row is still living.
         cancelConfirmTimer(payload.petId);
         const mine = session;
         const target = scope;
@@ -1153,29 +1710,18 @@ export function createPetStore(deps: PetStoreDeps = {}) {
         set({
           call: {
             petId: payload.petId,
-            x: roundCoord(payload.x),
-            y: roundCoord(payload.y),
+            x: clampAndRoundCoord(payload.x, PET_HOME.x),
+            y: clampAndRoundCoord(payload.y, PET_HOME.y),
             id: ++calls,
           },
         });
       },
 
-      applyRemotePat(payload) {
-        if (isTombstoned(payload.petId) || isDyingId(payload.petId)) return;
-        const existing = find(payload.petId);
-        if (!existing) return;
-        const incomingMs = Date.parse(payload.lastPettedAt);
-        const existingMs = existing.last_petted_at ? Date.parse(existing.last_petted_at) : -Infinity;
-        if (!Number.isFinite(incomingMs) || (Number.isFinite(existingMs) && incomingMs <= existingMs)) {
-          return;
-        }
-        set((state) => ({
-          pets: patchRow(state.pets, payload.petId, {
-            mood: 'loved',
-            energy: Math.min(100, Math.max(0, Math.round(payload.energy))),
-            last_petted_at: payload.lastPettedAt,
-          }),
-        }));
+      applyRemoteCareHint(petId) {
+        if (!isLive() || isTombstoned(petId) || isDyingId(petId)) return;
+        if (!find(petId)) return;
+        refreshDirty = true;
+        void runSessionRefresh();
       },
 
       attachRealtime(sender) {
@@ -1200,13 +1746,17 @@ export function createPetStore(deps: PetStoreDeps = {}) {
 
       setNotice: (notice) => set({ notice }),
 
+      clearAdoptionError: () => set({ adoptionError: null }),
+
       reset() {
+        const previousScope = scope;
         session++;
         scope = NO_SCOPE;
         queue = createSyncQueue();
         realtimeSender = null;
         positionReader = null;
         petInteractionHook = null;
+        savePendingAdoption(pendingStorage, null, previousScope);
         clearAllInternalState();
         set(initialState());
       },

@@ -2,19 +2,148 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAtriumWorld } from '@/engine/atriumWorld';
 import { getElevationAt, isWalkable, type WalkGrid } from '@/engine/pathfinding';
 import { defaultPetCoat } from '@/engine/petPalettes';
-import type { PetSpecies } from '@/lib/supabase/client';
-import { mockProxy, SCOPE } from '../../shared/__tests__/server';
+import { PET_ADOPTION_COST } from '@/lib/petAdoptionCost';
 import {
   applyPetCall, applyPetPat, createPetAiState, LOVED_SECONDS, random, stepPetAi, type PetAiState,
 } from '@/engine/petAi';
-import { PET_HOME, PET_NAME_MAX, usePetStore } from '../petStore';
+import type { Pet, PetSpecies } from '@/lib/supabase/client';
+import {
+  createPlanetRewardsStore,
+  usePlanetRewardsStore,
+} from '@/features/rewards/checkinRewards';
+import { LOCAL_OWNER } from '../../shared/sync';
+import { mockProxy, SCOPE, type Call } from '../../shared/__tests__/server';
+import { createPetStore, PET_HOME, PET_NAME_MAX, usePetStore, type PendingAdoptionStorage } from '../petStore';
 import { findCoat, PET_CANVAS, PET_SPECIES, petSprite, type PetPose } from '../species';
 
 const { grid } = createAtriumWorld();
 const store = usePetStore.getState;
 const POSES: PetPose[] = ['idle', 'happy', 'rest', 'walk-a', 'walk-b'];
 
-beforeEach(() => store().reset());
+function fundGuest(amount: number) {
+  usePlanetRewardsStore.setState({
+    spaceId: null,
+    userId: null,
+    mode: 'local',
+    hasBalance: true,
+    balanceError: false,
+    balanceStale: false,
+    balance: amount,
+    localGymBalance: 0,
+    localLedger: [
+      {
+        spaceId: LOCAL_OWNER,
+        userId: LOCAL_OWNER,
+        delta: amount,
+        reason: 'test_seed',
+        sourceRef: `seed:${amount}`,
+      },
+    ],
+  });
+}
+
+function makeMemoryStorage(): PendingAdoptionStorage {
+  const map = new Map<string, string>();
+  return {
+    getItem: (key) => map.get(key) ?? null,
+    setItem: (key, value) => {
+      map.set(key, value);
+    },
+    removeItem: (key) => {
+      map.delete(key);
+    },
+  };
+}
+
+function makeAdoptRpcHandler(initialBalance: number, nowIso = '2026-12-28T12:00:00.000Z') {
+  let balance = initialBalance;
+  const receipts = new Map<string, { fingerprint: string; petId: string }>();
+  const pets = new Map<string, Record<string, unknown>>();
+  return {
+    getBalance: () => balance,
+    pets,
+    handle(call: Call) {
+      if (call.action === 'rpc' && call.name === 'get_space_coin_balance') {
+        return balance;
+      }
+      if (call.action === 'rpc' && call.name === 'adopt_pet') {
+        const args = call.args ?? {};
+        const petId = String(args.p_pet_id);
+        const fingerprint = JSON.stringify([
+          args.p_world_id ?? null,
+          args.p_species,
+          args.p_variant,
+          args.p_name,
+          args.p_x,
+          args.p_y,
+        ]);
+        const existing = receipts.get(petId);
+        if (existing) {
+          if (existing.fingerprint !== fingerprint) {
+            throw { status: 400, code: 'ADOPTION_KEY_CONFLICT', message: 'ADOPTION_KEY_CONFLICT' };
+          }
+          return {
+            charged: false,
+            pet: pets.get(petId) ?? null,
+            balance,
+          };
+        }
+        if (balance < PET_ADOPTION_COST) {
+          throw { status: 400, code: 'INSUFFICIENT_COINS', message: 'INSUFFICIENT_COINS' };
+        }
+        balance -= PET_ADOPTION_COST;
+        const row = {
+          id: petId,
+          space_id: String(args.p_space_id),
+          world_id: (args.p_world_id as string | null) ?? null,
+          species: String(args.p_species),
+          species_id: String(args.p_species),
+          variant: String(args.p_variant),
+          name: String(args.p_name),
+          x: String(args.p_x),
+          y: String(args.p_y),
+          mood: 'happy',
+          energy: 80,
+          affection: 50,
+          appearance: {},
+          home_world_id: null,
+          following_user_id: null,
+          last_cared_at: null,
+          last_petted_at: null,
+          created_by: SCOPE.userId,
+          created_at: nowIso,
+          updated_at: nowIso,
+          dying_at: null,
+          death_reason: null,
+          killed_by: null,
+          death_x: null,
+          death_y: null,
+          death_seq: null,
+        };
+        receipts.set(petId, { fingerprint, petId });
+        pets.set(petId, row);
+        return { charged: true, pet: row, balance };
+      }
+      if (call.table === 'pets' && call.method === 'select') {
+        return [...pets.values()];
+      }
+      if (call.table === 'pets' && call.method === 'update') {
+        const idFilter = call.filters?.find((f) => f.column === 'id')?.value;
+        const row = typeof idFilter === 'string' ? pets.get(idFilter) : undefined;
+        if (!row) throw 404;
+        const updated = { ...row, ...call.values, updated_at: '2026-12-28T12:05:00.000Z' };
+        pets.set(String(idFilter), updated);
+        return [updated];
+      }
+      return undefined;
+    },
+  };
+}
+
+beforeEach(() => {
+  store().reset();
+  usePlanetRewardsStore.getState().reset();
+});
 afterEach(() => vi.unstubAllGlobals());
 
 describe('species', () => {
@@ -53,16 +182,28 @@ describe('species', () => {
 });
 
 describe('store', () => {
-  it.each(PET_SPECIES.map((info) => info.id))('adopts a %s', async (species: PetSpecies) => {
+  it.each(PET_SPECIES.map((info) => info.id))('adopts a %s in funded guest preview and charges 20 coins', async (species: PetSpecies) => {
+    fundGuest(25);
     const pet = await store().adoptPet({ species });
     expect(pet).toMatchObject({
       species, species_id: species, variant: defaultPetCoat(species).id, mood: 'happy', energy: 80, ...PET_HOME,
       name: PET_SPECIES.find((info) => info.id === species)!.names[0],
     });
     expect(store().pets).toEqual([pet]);
+    expect(usePlanetRewardsStore.getState().balance).toBe(25 - PET_ADOPTION_COST);
   });
 
-  it('renames, recolors (canonical + legacy aliases, rejecting cross-species) and removes', async () => {
+  it('rejects guest preview adoption when balance is below 20 with no pet created', async () => {
+    fundGuest(19);
+    const pet = await store().adoptPet({ species: 'cat', name: 'Miso' });
+    expect(pet).toBeNull();
+    expect(store().pets).toEqual([]);
+    expect(usePlanetRewardsStore.getState().balance).toBe(19);
+    expect(store().adoptionError?.code).toBe('INSUFFICIENT_COINS');
+  });
+
+  it('renames, recolors (canonical + legacy aliases, rejecting cross-species) and removes locally', async () => {
+    fundGuest(100);
     const { id } = (await store().adoptPet({ species: 'fox', name: '  Little   Red ' }))!;
     expect(store().pets[0]!.name).toBe('Little Red');
     expect(store().pets[0]!.variant).toBe('autumn-red');
@@ -83,7 +224,9 @@ describe('store', () => {
   });
 
   it('persists canonical coat variant payload to Supabase proxy on customizePet', async () => {
-    const calls = mockProxy();
+    const server = makeAdoptRpcHandler(50);
+    const calls = mockProxy((call) => server.handle(call));
+    await usePlanetRewardsStore.getState().hydrate(SCOPE);
     await store().hydrate(SCOPE);
     const { id } = (await store().adoptPet({ species: 'fox', name: 'Maple' }))!;
     expect(store().customizePet(id, 'arctic')).toBe(true);
@@ -100,6 +243,7 @@ describe('store', () => {
   });
 
   it('a pat makes a pet feel loved and adds 15 energy, up to 100', async () => {
+    fundGuest(100);
     const { id } = (await store().adoptPet({ species: 'cat' }))!;
     store().setVitals(id, { mood: 'sleepy', energy: 40 });
     expect(store().petInteraction(id, { x: 20.123, y: 22 })).toMatchObject({ mood: 'loved', energy: 55, x: 20.12 });
@@ -109,28 +253,226 @@ describe('store', () => {
     expect(store().petInteraction('nobody')).toBeNull();
   });
 
-  it('saves for the space, and keeps drifting energy on this device', async () => {
-    const calls = mockProxy();
+  it('adopts via adopt_pet RPC (charging 20), returns canonical server timestamps, and keeps drifting energy local', async () => {
+    const server = makeAdoptRpcHandler(25, '2026-12-28T12:00:00.000Z');
+    const calls = mockProxy((call) => server.handle(call));
+    await usePlanetRewardsStore.getState().hydrate(SCOPE);
     await store().hydrate(SCOPE);
-    const { id } = (await store().adoptPet({ species: 'owl', name: 'Pip' }))!;
-    store().setVitals(id, { mood: 'sleepy', energy: 12 });
-    store().petInteraction(id);
-    await store().refresh();
-    expect(calls.map((call) => call.method)).toEqual(['select', 'insert', 'update', 'select']);
-    expect(calls[1]!.values).toMatchObject({
-      species: 'owl', species_id: 'owl', space_id: 'space', world_id: 'world', created_by: 'me',
+    const adopted = (await store().adoptPet({ species: 'owl', name: 'Pip' }))!;
+    expect(adopted.updated_at).toBe('2026-12-28T12:00:00.000Z');
+    expect(server.getBalance()).toBe(5);
+    await vi.waitFor(() => {
+      expect(usePlanetRewardsStore.getState().balance).toBe(5);
     });
-    expect(calls[2]!.values).toMatchObject({ mood: 'loved', energy: 27 });
+
+    store().setVitals(adopted.id, { mood: 'sleepy', energy: 12 });
+    store().petInteraction(adopted.id);
+    await store().refresh();
+    expect(calls.some((c) => c.action === 'rpc' && c.name === 'adopt_pet')).toBe(true);
+    expect(calls.some((c) => c.method === 'insert' && c.table === 'pets')).toBe(false);
+    const updateCall = calls.find((c) => c.method === 'update' && c.table === 'pets');
+    expect(updateCall?.values).toMatchObject({ mood: 'loved', energy: 27 });
   });
 
-  it('a pet that could not be saved does not stay', async () => {
-    mockProxy((call) => {
-      if (call.method === 'insert') throw 500;
+  it('never appends optimistically, rejects insufficient funds with no pet created, and prevents double-tap double-charges', async () => {
+    let seq = 0;
+    const ids = ['00000000-0000-4000-8000-000000000101', '00000000-0000-4000-8000-000000000102'];
+    let serverBalance = 25;
+    let resolveAdopt!: (value: { charged: boolean; pet: Pet | null; balance: number }) => void;
+    const adoptCalls: Array<{ id: string; name: string }> = [];
+
+    const rewardsStore = createPlanetRewardsStore({
+      getSpaceCoinBalance: async () => serverBalance,
     });
-    await store().hydrate(SCOPE);
-    expect(await store().adoptPet({ species: 'dog' })).toBeNull();
-    expect(store().pets).toEqual([]);
-    expect(store().notice).toBeTruthy();
+    const petStore = createPetStore({
+      newPetId: () => ids[seq++]!,
+      now: () => Date.parse('2026-12-28T12:00:00.000Z'),
+      pendingStorage: makeMemoryStorage(),
+      rewards: {
+        getState: () => rewardsStore.getState(),
+        invalidate: (sid) => rewardsStore.getState().invalidate(sid),
+        notifyRemoteBalanceMutated: (sid) => rewardsStore.getState().notifyRemoteBalanceMutated(sid),
+        spendGuestPetAdoption: (pid, cost) => rewardsStore.getState().spendGuestPetAdoption(pid, cost),
+      },
+      api: {
+        list: async () => [],
+        get: async () => null,
+        adopt: async (_scope, req) => {
+          adoptCalls.push({ id: req.id, name: req.name });
+          return new Promise((resolve) => {
+            resolveAdopt = resolve;
+          });
+        },
+        update: async () => null,
+        boost: async () => null,
+        beginDeath: async () => null,
+        finalizeDeath: async () => null,
+        sweepStaleDeaths: async () => null,
+      },
+    });
+
+    await rewardsStore.getState().hydrate(SCOPE);
+    await petStore.getState().hydrate(SCOPE);
+
+    // Same-tick double submit: only ONE RPC and ONE petId generated, zero optimistic pet before commit.
+    const first = petStore.getState().adoptPet({ species: 'cat', name: 'Miso', x: 20, y: 20 });
+    const second = petStore.getState().adoptPet({ species: 'cat', name: 'Miso', x: 20, y: 20 });
+
+    expect(await second).toBeNull();
+    expect(adoptCalls).toEqual([{ id: ids[0], name: 'Miso' }]);
+    expect(petStore.getState().pets).toEqual([]);
+    expect(petStore.getState().adopting).toBe(true);
+
+    serverBalance = 5;
+    resolveAdopt({
+      charged: true,
+      balance: 5,
+      pet: {
+        id: ids[0]!,
+        space_id: SCOPE.spaceId,
+        species_id: 'cat',
+        species: 'cat',
+        variant: 'ginger-marmalade',
+        name: 'Canonical Miso',
+        appearance: {},
+        home_world_id: null,
+        world_id: SCOPE.worldId,
+        following_user_id: null,
+        affection: 50,
+        last_cared_at: null,
+        created_at: '2026-12-28T12:00:00.000Z',
+        updated_at: '2026-12-28T12:00:01.000Z',
+        x: 20,
+        y: 20,
+        mood: 'happy',
+        energy: 80,
+        last_petted_at: null,
+        created_by: SCOPE.userId,
+        dying_at: null,
+        death_reason: null,
+        killed_by: null,
+        death_x: null,
+        death_y: null,
+        death_seq: null,
+      },
+    });
+
+    const adopted = await first;
+    expect(adopted?.id).toBe(ids[0]);
+    expect(adopted?.name).toBe('Canonical Miso');
+    expect(adopted?.updated_at).toBe('2026-12-28T12:00:01.000Z');
+    expect(petStore.getState().pets).toHaveLength(1);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(rewardsStore.getState().balance).toBe(5);
+  });
+
+  it('keeps identical petId across dropped-reply retry without double-charging, and handles replay after removal', async () => {
+    const server = makeAdoptRpcHandler(25);
+    let dropFirstReply = true;
+    const seenIds: string[] = [];
+    mockProxy((call) => {
+      if (call.action === 'rpc' && call.name === 'adopt_pet') {
+        seenIds.push(String(call.args?.p_pet_id));
+        const res = server.handle(call);
+        if (dropFirstReply) {
+          dropFirstReply = false;
+          // Commit happened on server (balance 25 -> 5), but client loses the response!
+          throw 503;
+        }
+        return res;
+      }
+      // Hide pet in background list so uncertain state remains active until user clicks Retry
+      if (call.table === 'pets' && call.method === 'select') return [];
+      return server.handle(call);
+    });
+
+    const ids = ['00000000-0000-4000-8000-000000000201', '00000000-0000-4000-8000-000000000202'];
+    let idx = 0;
+    const petStore = createPetStore({
+      newPetId: () => ids[idx++]!,
+      pendingStorage: makeMemoryStorage(),
+    });
+    await usePlanetRewardsStore.getState().hydrate(SCOPE);
+    await petStore.getState().hydrate(SCOPE);
+
+    const firstAttempt = await petStore.getState().adoptPet({ species: 'dog', name: 'Biscuit', x: 22, y: 18 });
+    expect(firstAttempt).toBeNull();
+    expect(server.getBalance()).toBe(5);
+    expect(petStore.getState().pendingAdoption).toMatchObject({
+      petId: ids[0],
+      status: 'uncertain',
+      x: 22,
+      y: 18,
+    });
+
+    // Retry uses identical petId even though balance is now 5 (< 20) -> charged: false, balance stays 5!
+    const retried = await petStore.getState().retryPendingAdoption();
+    expect(retried?.id).toBe(ids[0]);
+    expect(seenIds).toEqual([ids[0], ids[0]]);
+    expect(server.getBalance()).toBe(5);
+    expect(petStore.getState().pendingAdoption).toBeNull();
+
+    // Now test replay returning pet: null (original pet already removed) -> never recreates pet.
+    const removedId = ids[1]!;
+    const storage = makeMemoryStorage();
+    const petStore2 = createPetStore({ newPetId: () => removedId, pendingStorage: storage });
+    mockProxy((call) => {
+      if (call.action === 'rpc' && call.name === 'adopt_pet') {
+        return { charged: false, pet: null, balance: 5 };
+      }
+      if (call.action === 'rpc' && call.name === 'get_space_coin_balance') return 5;
+      return [];
+    });
+    await petStore2.getState().hydrate(SCOPE);
+    const replayNull = await petStore2.getState().adoptPet({ species: 'cat', name: 'Ghost' });
+    expect(replayNull).toBeNull();
+    expect(petStore2.getState().pets).toEqual([]);
+    expect(petStore2.getState().notice).toContain('weren’t charged again');
+  });
+
+  it('ignores stale session adoption completion after reset and rejects INSUFFICIENT_COINS cleanly', async () => {
+    let resolvePending!: (v: unknown) => void;
+    const pendingPromise = new Promise((r) => {
+      resolvePending = r;
+    });
+    mockProxy((call) => {
+      if (call.action === 'rpc' && call.name === 'adopt_pet') return pendingPromise;
+      if (call.action === 'rpc' && call.name === 'get_space_coin_balance') return 25;
+      return [];
+    });
+
+    const petStore = createPetStore({
+      newPetId: () => '00000000-0000-4000-8000-000000000301',
+      pendingStorage: makeMemoryStorage(),
+    });
+    await petStore.getState().hydrate(SCOPE);
+    const inFlight = petStore.getState().adoptPet({ species: 'cat', name: 'Miso' });
+    petStore.getState().reset();
+    resolvePending({
+      charged: true,
+      balance: 5,
+      pet: {
+        id: '00000000-0000-4000-8000-000000000301',
+        space_id: SCOPE.spaceId,
+        species: 'cat',
+        species_id: 'cat',
+        variant: 'ginger-marmalade',
+        name: 'Miso',
+        created_at: '2026-12-28T12:00:00Z',
+      },
+    });
+    expect(await inFlight).toBeNull();
+    expect(petStore.getState().pets).toEqual([]);
+
+    // Now test server INSUFFICIENT_COINS denial
+    const poorServer = makeAdoptRpcHandler(5);
+    mockProxy((call) => poorServer.handle(call));
+    await petStore.getState().hydrate(SCOPE);
+    expect(await petStore.getState().adoptPet({ species: 'dog', name: 'Biscuit' })).toBeNull();
+    expect(petStore.getState().pets).toEqual([]);
+    expect(petStore.getState().pendingAdoption).toBeNull();
+    expect(petStore.getState().adoptionError?.code).toBe('INSUFFICIENT_COINS');
   });
 });
 

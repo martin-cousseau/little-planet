@@ -27,6 +27,7 @@ import {
   detectPersonalRecords,
   GIFT_MILESTONES,
 } from '../rewards';
+import { selectGymDisplayedBalance } from '../RewardsView';
 import { applyWrite, EMPTY_GYM } from '../state';
 import { createGymStore, type GymApi } from '../store';
 import { createStarterProgram } from '../templates';
@@ -659,6 +660,7 @@ describe('/api/gym', () => {
     return POST(request);
   };
   const to = (table: string) => sent.filter(({ path: url }) => url.startsWith(`/rest/v1/${table}?`));
+  const rpc = (name: string) => sent.filter(({ path: url }) => url === `/rest/v1/rpc/${name}`);
 
   beforeEach(() => {
     sent = [];
@@ -686,6 +688,12 @@ describe('/api/gym', () => {
       if (request.path.startsWith('/rest/v1/wardrobe_state')) {
         return Response.json([{ space_id: spaceId }]);
       }
+      if (request.path === '/rest/v1/rpc/get_space_coin_balance') {
+        return Response.json(0);
+      }
+      if (request.path === '/rest/v1/rpc/award_gym_workout') {
+        return Response.json(true);
+      }
       return Response.json([]);
     });
   });
@@ -710,9 +718,9 @@ describe('/api/gym', () => {
     expect((await post({ action: 'bootstrap' })).status).toBe(503);
   });
 
-  it('bootstraps the active space with its shared balance', async () => {
+  it('bootstraps the active space with its shared balance via get_space_coin_balance RPC', async () => {
     respond = ({ path: url }) => {
-      if (url.includes('space_currency_ledger')) return { body: [{ delta: 60 }, { delta: 85 }] };
+      if (url.includes('/rpc/get_space_coin_balance')) return { body: 145 };
       if (url.includes('space_gifts')) {
         return {
           body: [{ user_id: partnerId, gift_key: 'k', gift_label: 'L', unlocked_at: '2026-11-01' }],
@@ -732,16 +740,24 @@ describe('/api/gym', () => {
       totalWorkouts: 1,
       gifts: [{ key: 'k', mine: false }],
     });
-    expect(to('space_currency_ledger')[0]!.path).toContain(`space_id=eq.${spaceId}`);
+    expect(rpc('get_space_coin_balance')[0]).toMatchObject({
+      path: '/rest/v1/rpc/get_space_coin_balance',
+      body: { p_space_id: spaceId },
+    });
+    expect(to('space_currency_ledger')).toEqual([]);
   });
 
-  it('stores a workout so that sending it twice pays once', async () => {
+  it('stores a workout via award_gym_workout RPC so that sending it twice pays once, and rejects foreign explicit spaceId', async () => {
     const workout = log(1, 1, [set('Squat', 100, 5), set('Squat', 100, 5, { completed: false })], {
       coinsAwarded: 9999,
       totalVolumeKg: 12345,
       giftUnlocked: 'golden_dumbbell_trophy',
     });
-    const response = await post({ ...complete(workout), personalRecords: ['Squat', 'Made up'] });
+    const response = await post({
+      ...complete(workout),
+      spaceId,
+      personalRecords: ['Squat', 'Made up'],
+    });
     expect(response.status).toBe(200);
     // The server works out the volume and caps the coins itself.
     expect(to('gym_workout_logs')[0]).toMatchObject({
@@ -749,16 +765,78 @@ describe('/api/gym', () => {
       body: [{ id: uuid(1), user_id: userId, space_id: spaceId, total_volume_kg: 500, coins_awarded: 70 }],
     });
     expect(to('gym_set_logs')[0]!.body).toHaveLength(2);
-    expect(to('space_currency_ledger')[0]).toMatchObject({
-      path: '/rest/v1/space_currency_ledger?on_conflict=id',
-      prefer: expect.stringContaining('ignore-duplicates'),
-      body: { id: uuid(1), delta: 70 },
+    expect(rpc('award_gym_workout')[0]).toMatchObject({
+      path: '/rest/v1/rpc/award_gym_workout',
+      body: { p_space_id: spaceId, p_workout_id: uuid(1), p_record_count: 1 },
     });
+    expect(to('space_currency_ledger')).toEqual([]);
     expect(to('space_gifts')[0]).toMatchObject({
       path: '/rest/v1/space_gifts?on_conflict=space_id,user_id,gift_key',
       prefer: expect.stringContaining('ignore-duplicates'),
       body: { gift_label: 'Golden Dumbbell Trophy' },
     });
+
+    // Rejects an explicit spaceId that the caller does not belong to instead of crediting another space.
+    const foreignSpace = uuid(99);
+    respond = ({ path: url }) => {
+      if (url.includes(`space_id=eq.${foreignSpace}`)) return { body: [] };
+      return undefined;
+    };
+    const forbidden = await post({
+      ...complete(log(2, 1, [set('Squat', 100, 5)])),
+      spaceId: foreignSpace,
+      personalRecords: [],
+    });
+    expect(forbidden.status).toBe(403);
+    expect(rpc('award_gym_workout')).toHaveLength(1);
+
+    // Maps missing award_gym_workout RPC (PGRST202) to retryable 503 during rollout.
+    respond = ({ path: url }) =>
+      url.includes('/rpc/award_gym_workout') ? { status: 404, body: { code: 'PGRST202' } } : undefined;
+    const unmigrated = await post({
+      ...complete(log(3, 1, [set('Squat', 100, 5)])),
+      personalRecords: [],
+    });
+    expect(unmigrated.status).toBe(503);
+    expect((await unmigrated.json()).error.code).toBe('GYM_NOT_MIGRATED');
+  });
+
+  it('reflects live shared balance decreases in Gym surfaces without Math.max masking and separates pending credits', () => {
+    // Live planet balance dropped from 100 to 5 after a pet spend -> Gym MUST show 5, not 100!
+    expect(
+      selectGymDisplayedBalance({
+        gym: { spaceId, coinBalance: 100 },
+        status: 'synced',
+        verifiedScope: { userId, spaceId },
+        serverCoinBalance: 100,
+        propSpaceId: spaceId,
+        planet: { balance: 5, mode: 'remote', spaceId, userId, hasBalance: true },
+      }),
+    ).toBe(5);
+
+    // While syncing with unresolved remote balance -> returns null (placeholder '—').
+    expect(
+      selectGymDisplayedBalance({
+        gym: { spaceId, coinBalance: 999 },
+        status: 'syncing',
+        verifiedScope: null,
+        serverCoinBalance: null,
+        propSpaceId: spaceId,
+        planet: { balance: 0, mode: 'remote', spaceId, userId, hasBalance: false },
+      }),
+    ).toBeNull();
+
+    // Queued offline workout adds to gym.coinBalance cache, but verified serverCoinBalance stays at confirmed 25.
+    expect(
+      selectGymDisplayedBalance({
+        gym: { spaceId, coinBalance: 95 },
+        status: 'offline',
+        verifiedScope: { userId, spaceId },
+        serverCoinBalance: 25,
+        propSpaceId: spaceId,
+        planet: { balance: 0, mode: 'remote', spaceId, userId, hasBalance: false },
+      }),
+    ).toBe(25);
   });
 
   it('keeps a workout whose program was deleted on another device', async () => {

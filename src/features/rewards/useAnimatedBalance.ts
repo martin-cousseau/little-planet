@@ -42,6 +42,7 @@ export function useAnimatedBalance({
   const [increasing, setIncreasing] = useState(false);
 
   const displayedRef = useRef(value);
+  const targetRef = useRef(value);
   const initializedRef = useRef(ready);
   const scopeRef = useRef(scopeKey);
   const frameRef = useRef<number | null>(null);
@@ -60,6 +61,7 @@ export function useAnimatedBalance({
       scopeRef.current = scopeKey;
       initializedRef.current = ready;
       displayedRef.current = value;
+      targetRef.current = value;
       setDisplayedValue(value);
       setIncreasing(false);
       return;
@@ -70,6 +72,7 @@ export function useAnimatedBalance({
       cancelFrame();
       initializedRef.current = false;
       displayedRef.current = value;
+      targetRef.current = value;
       setDisplayedValue(value);
       setIncreasing(false);
       return;
@@ -79,19 +82,26 @@ export function useAnimatedBalance({
       cancelFrame();
       initializedRef.current = true;
       displayedRef.current = value;
+      targetRef.current = value;
       setDisplayedValue(value);
       setIncreasing(false);
       return;
     }
 
     const from = displayedRef.current;
+    const previousTarget = targetRef.current;
+    targetRef.current = value;
+
     if (from === value) {
+      cancelFrame();
       setIncreasing(false);
       return;
     }
 
-    // Decreases, zero duration, reduced motion, or environments without rAF snap immediately.
+    // Any decrease (relative to the prior confirmed target OR the currently displayed frame),
+    // zero duration, reduced motion, or environments without rAF snaps immediately.
     if (
+      value < previousTarget ||
       value < from ||
       durationMs <= 0 ||
       prefersReducedMotion() ||

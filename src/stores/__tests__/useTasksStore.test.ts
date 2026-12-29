@@ -620,6 +620,7 @@ describe('useTasksStore — remote optimistic toggle, rollback & coin sync', () 
     const t2 = makeTask({ id: 't-open', goal_id: 'g-live', is_completed: false });
 
     const deferred = makeDeferred<ToggleDailyTaskResult>();
+    let serverBalance = 100;
     mockProxy((call: Call) => {
       if (call.action === 'rest' && call.method === 'select' && call.table === 'daily_tasks') {
         return [t1, t2];
@@ -627,12 +628,16 @@ describe('useTasksStore — remote optimistic toggle, rollback & coin sync', () 
       if (call.action === 'rest' && call.method === 'select' && call.table === 'project_goals') {
         return [goal];
       }
+      if (call.action === 'rpc' && call.name === 'get_space_coin_balance') {
+        return serverBalance;
+      }
       if (call.action === 'rpc' && call.name === 'toggle_daily_task') {
         return deferred.promise;
       }
       return undefined;
     });
 
+    await usePlanetRewardsStore.getState().hydrate({ spaceId: SCOPE.spaceId, userId: SCOPE.userId });
     await store().hydrate({ spaceId: SCOPE.spaceId, userId: SCOPE.userId });
     expect(Object.keys(store().tasksById)).toHaveLength(2);
 
@@ -649,6 +654,7 @@ describe('useTasksStore — remote optimistic toggle, rollback & coin sync', () 
     expect(store().tasksById['t-open']!.is_completed).toBe(true);
 
     // Resolve RPC with server-authoritative timestamps and +23 coins (task +3, goal +20).
+    serverBalance = 123;
     deferred.resolve({
       task: {
         id: 't-open',
@@ -676,6 +682,9 @@ describe('useTasksStore — remote optimistic toggle, rollback & coin sync', () 
     });
 
     const result = await togglePromise;
+    await vi.waitFor(() => {
+      expect(usePlanetRewardsStore.getState().balance).toBe(123);
+    });
     expect(result?.rewards.new_balance).toBe(123);
     expect(store().pendingTaskIds['t-open']).toBeUndefined();
     expect(store().pendingGoalIds['g-live']).toBeUndefined();

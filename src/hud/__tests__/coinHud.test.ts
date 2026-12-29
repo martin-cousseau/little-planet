@@ -332,12 +332,40 @@ describe('top-left Sunlit Coin HUD', () => {
       });
       expect(valueEl.textContent).toBe('40');
 
+      // Mid-animation spend: balance increases 40 -> 100, mid-frame displays ~70, then
+      // partner spends 20 dropping target to 80 (still > displayed 70, but < prior target 100).
+      // Must cancel count-up and snap immediately to 80 without continuing to animate upward!
+      await act(async () => {
+        usePlanetRewardsStore.setState({ balance: 100 });
+      });
+      await step(0);
+      await step(120);
+      const midValue = Number(valueEl.textContent);
+      expect(midValue).toBeGreaterThanOrEqual(40);
+      expect(midValue).toBeLessThan(80);
+
+      await act(async () => {
+        usePlanetRewardsStore.setState({ balance: 80 });
+      });
+      expect(valueEl.textContent).toBe('80');
+      expect(pill.getAttribute('aria-label')).toBe('Planet rewards, 80 Sunlit Coins');
+      expect(pill.getAttribute('data-celebrating')).toBeNull();
+
+      // Stale remote balance surfaces accessible stale status without dropping last confirmed value.
+      await act(async () => {
+        usePlanetRewardsStore.setState({ balanceStale: true, balanceError: true });
+      });
+      expect(pill.getAttribute('data-stale')).toBe('true');
+      expect(pill.getAttribute('aria-label')).toBe('Planet rewards, 80 Sunlit Coins (out of date)');
+
       await act(async () => {
         usePlanetRewardsStore.setState({
           spaceId: 'space-b',
           userId: 'user-b',
           balance: 99999,
           hasBalance: true,
+          balanceStale: false,
+          balanceError: false,
         });
       });
       expect(valueEl.textContent).toBe('99,999');
