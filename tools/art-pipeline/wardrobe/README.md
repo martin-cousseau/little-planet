@@ -194,7 +194,9 @@ Each presentation (`male`, `female`) defines 12 per-cell entries in row-major or
   - `--extend-below N`: extends `top` downward past `waistY` (coats, tunics, dresses).
   - `--over-waist N`: extends `bottom` upward above `waistY` (high-waisted trousers, overalls).
 - **Accessories (`--slot accessory`):** Extracted per cell via alpha + RGB Euclidean delta thresholding against the base sheet, 1 px rim-jitter filtering, pure-NumPy connected-component speckle removal, and 1 px dark outline recovery.
-- **Accessory ROI (`--roi head|torso|full`):** Limits that difference to one body zone, so small redraw differences elsewhere on the body (hands, hems, silhouette jitter) are not kept as accessory pixels.
+- **Accessory ROI (`--roi eyes|head|torso|full`):** Limits that difference to one body zone, so small redraw differences elsewhere on the body (hands, hems, silhouette jitter) are not kept as accessory pixels.
+  - `eyes`: rows from `neckY - 16` to `neckY - 4` (glasses, sunglasses). Keeps redraw
+    differences on the forehead, hairline and chin out of the extracted eyewear.
   - `head`: rows above `neckY + overlapPx + 2` (glasses, hats, headbands, visors).
   - `torso`: rows from `neckY - overlapPx - 2` down to the feet (scarves, bags, held items).
   - `full`: the whole cell. This is the default and matches earlier output.

@@ -15,6 +15,7 @@ import {
   type WardrobeCatalog,
 } from '@/data/wardrobeCatalog';
 import {
+  getWardrobeCellRegion,
   getWardrobeSheetRegionMask,
   type WardrobeRegionSlot,
 } from '@/engine/wardrobeRegionMask';
@@ -830,6 +831,70 @@ export function eraseWardrobeRegion(
 }
 
 /**
+ * Replaces remnants of the base character's painted top just below the top region.
+ *
+ * The base top's curved hem extends a few rows past the straight waist cut in some
+ * columns. When an NB3 top replaces the base top and the bottom is still the legacy
+ * recolored one, those remnants would show as a strip of the old top. Each remnant is
+ * replaced by the legacy bottom pixel directly below it in the same column, or cleared
+ * when the bottom garment does not cover that column.
+ */
+export function replaceLegacyTopRemnants(
+  dst: Uint8ClampedArray,
+  source: Uint8ClampedArray,
+  width: number,
+  height: number,
+  presentation: AvatarPresentation,
+  cellOffsetX = 0,
+  cellOffsetY = 0,
+): void {
+  const mask = getWardrobeSheetRegionMask(presentation, 'top', width, height);
+  if (!mask) return;
+  for (let oy = 0; oy < height; oy += NB3_CELL_HEIGHT) {
+    for (let ox = 0; ox < width; ox += NB3_CELL_WIDTH) {
+      const row = Math.floor((oy + cellOffsetY) / NB3_CELL_HEIGHT);
+      const col = Math.floor((ox + cellOffsetX) / NB3_CELL_WIDTH);
+      const cell = getWardrobeCellRegion(presentation, row, col);
+      const start = cell.waistY + Math.floor(Math.max(0, cell.overlapPx) / 2);
+      const end = Math.min(NB3_CELL_HEIGHT, start + 9);
+      const classify = (x: number, y: number): Nb3Region => {
+        const i = ((oy + y) * width + ox + x) * 4;
+        if (source[i + 3] === 0) return 'none';
+        const hsl = rgbToHsl(source[i]!, source[i + 1]!, source[i + 2]!);
+        return classifyNb3Pixel(presentation, x, y, row, hsl[0], hsl[1], hsl[2]);
+      };
+      for (let x = 0; x < NB3_CELL_WIDTH; x++) {
+        for (let y = start; y < end; y++) {
+          const pixel = (oy + y) * width + ox + x;
+          if (mask[pixel] !== 0) continue;
+          const i = pixel * 4;
+          if (dst[i + 3] === 0 || classify(x, y) !== 'top') continue;
+          let from = -1;
+          const limit = Math.min(NB3_CELL_HEIGHT, start + 14);
+          for (let k = y + 1; k < limit; k++) {
+            if (classify(x, k) === 'bottom') {
+              from = ((oy + k) * width + ox + x) * 4;
+              break;
+            }
+          }
+          if (from >= 0) {
+            dst[i] = dst[from]!;
+            dst[i + 1] = dst[from + 1]!;
+            dst[i + 2] = dst[from + 2]!;
+            dst[i + 3] = dst[from + 3]!;
+          } else {
+            dst[i] = 0;
+            dst[i + 1] = 0;
+            dst[i + 2] = 0;
+            dst[i + 3] = 0;
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
  * Pure deterministic NB3 layered compositor. Applies layers in the exact canonical
  * `WARDROBE_COMPOSITE_ORDER`:
  *   1. hairBase  — skin + hair recolor; top/bottom recolor only when no NB3 patch replaces them
@@ -862,6 +927,17 @@ export function compositeNb3LayerBuffers(
   }
   if (buffers.top) {
     eraseWardrobeRegion(out, width, height, palette.presentation, 'top');
+    if (!buffers.bottom) {
+      replaceLegacyTopRemnants(
+        out,
+        buffers.hairBase,
+        width,
+        height,
+        palette.presentation,
+        cellOffsetX,
+        cellOffsetY,
+      );
+    }
   }
   const appliedLayers: CompositeLayer[] = [];
   let usedProceduralAccessory = false;

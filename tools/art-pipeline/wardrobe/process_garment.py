@@ -44,7 +44,7 @@ try:
     )
     from .key_and_slice import SliceResult, key_and_slice_sheet
     from .register import RegistrationResult, register_sheet
-    from .regions import build_cell_region_mask, extract_region_sheet, get_cell_region, load_regions
+    from .regions import ACCESSORY_ROIS, replace_legacy_top_remnants, build_cell_region_mask, extract_region_sheet, get_cell_region, load_regions
     from .validate import ValidationReport, validate_sheet
 except ImportError:  # pragma: no cover - direct CLI invocation
     from catalog import load_catalog, save_catalog, upsert_item  # type: ignore
@@ -69,7 +69,7 @@ except ImportError:  # pragma: no cover - direct CLI invocation
     )
     from key_and_slice import SliceResult, key_and_slice_sheet  # type: ignore
     from register import RegistrationResult, register_sheet  # type: ignore
-    from regions import build_cell_region_mask, extract_region_sheet, get_cell_region, load_regions  # type: ignore
+    from regions import ACCESSORY_ROIS, replace_legacy_top_remnants, build_cell_region_mask, extract_region_sheet, get_cell_region, load_regions  # type: ignore
     from validate import ValidationReport, validate_sheet  # type: ignore
 
 CLI_SLOTS = ("top", "bottom", "accessory", "shoes", "hair", "hair-sheet", "hair_front")
@@ -177,6 +177,14 @@ def _build_recomposited_preview(
     comp_arr = to_rgba_array(base_sheet).copy()
     if slot in ("top", "bottom"):
         _erase_region(comp_arr, presentation, slot, regions)
+    if slot == "top":
+        for row in range(ROWS):
+            for col in range(COLS):
+                cell = get_cell(comp_arr, row, col).copy()
+                replace_legacy_top_remnants(
+                    cell, presentation, row, get_cell_region(regions, presentation, row, col)
+                )
+                set_cell(comp_arr, row, col, cell)
     comp = Image.fromarray(comp_arr, mode="RGBA")
     comp.alpha_composite(extracted.convert("RGBA"))
     if slot in ("top", "bottom"):
@@ -581,10 +589,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--roi",
-        choices=("head", "torso", "full"),
+        choices=ACCESSORY_ROIS,
         default="full",
         help=(
-            "Accessory slot only: limit diff extraction to the head zone (glasses, hats, "
+            "Accessory slot only: limit diff extraction to the eye band (glasses), the head zone (hats, "
             "headbands), the torso zone (scarves, bags, held items), or the full cell (default)"
         ),
     )

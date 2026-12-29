@@ -732,5 +732,81 @@ class TestEraseBeforePastePreview(unittest.TestCase):
         self.assertTrue(bool(np.array_equal(prev_cell[outside], base_cell[outside])))
 
 
+class TestEyeRoiAndAdaptiveTopHem(unittest.TestCase):
+    def setUp(self) -> None:
+        self.regions = load_regions()
+        self.region = get_cell_region(self.regions, "male", 0, 0)
+
+    def _repeat(self, cell: np.ndarray) -> np.ndarray:
+        sheet = np.zeros((SHEET_H, SHEET_W, 4), dtype=np.uint8)
+        for row in range(ROWS):
+            for col in range(COLS):
+                set_cell(sheet, row, col, cell)
+        return sheet
+
+    def test_eyes_roi_keeps_frames_and_drops_forehead_and_chin_changes(self) -> None:
+        base = self._repeat(make_synthetic_cell(0, 0))
+        generated = base.copy()
+        frame = (190, 130, 60, 255)
+        smudge = (125, 75, 65, 255)
+        for row in range(ROWS):
+            for col in range(COLS):
+                cell = get_cell(generated, row, col).copy()
+                neck = int(get_cell_region(self.regions, "male", row, col)["neckY"])
+                cell[neck - 14 : neck - 8, 40:56] = frame
+                cell[neck - 20 : neck - 17, 50:55] = smudge
+                cell[neck - 3 : neck, 42:48] = smudge
+                set_cell(generated, row, col, cell)
+
+        extracted = np.asarray(
+            extract_region_sheet(
+                generated, "male", "accessory", base_sheet=base,
+                regions=self.regions, accessory_roi="eyes",
+            )
+        )
+        for row in range(ROWS):
+            for col in range(COLS):
+                region = get_cell_region(self.regions, "male", row, col)
+                neck = int(region["neckY"])
+                cell = get_cell(extracted, row, col)
+                self.assertEqual(tuple(int(v) for v in cell[neck - 11, 47]), frame)
+                self.assertEqual(int(cell[neck - 20 : neck - 16, :, 3].max()), 0)
+                self.assertEqual(int(cell[neck - 3 :, :, 3].max()), 0)
+                self.assertFalse(bool(np.any(
+                    accessory_roi_mask(region, "eyes") & ~accessory_roi_mask(region, "head")
+                )))
+
+    def test_top_extraction_follows_generated_hem_below_waist(self) -> None:
+        green = (70, 140, 120, 255)
+        base = make_synthetic_cell(0, 0)
+        generated = base.copy()
+        end = int(self.region["waistY"]) + int(self.region["overlapPx"]) // 2
+        generated[52:end + 3, 40:56] = green
+        generated[end + 3, 40:56] = OUTLINE
+        extracted = np.asarray(
+            extract_region_sheet(
+                self._repeat(generated), "male", "top",
+                base_sheet=self._repeat(base), regions=self.regions,
+            )
+        )
+        cell = get_cell(extracted, 0, 0)
+        for y in range(end, end + 3):
+            self.assertEqual(tuple(int(v) for v in cell[y, 47]), green)
+        self.assertEqual(tuple(int(v) for v in cell[end + 3, 47]), OUTLINE)
+        self.assertEqual(int(cell[end + 4, 47, 3]), 0)
+        self.assertEqual(int(cell[end + 5, 47, 3]), 0)
+
+    def test_legacy_top_remnants_below_waist_take_bottom_color(self) -> None:
+        from wardrobe.regions import replace_legacy_top_remnants
+
+        base = make_synthetic_cell(0, 0)
+        end = int(self.region["waistY"]) + int(self.region["overlapPx"]) // 2
+        base[end : end + 3, 47] = TOP_BLUE
+        base[end + 3, 47] = BOTTOM_KHAKI
+        replace_legacy_top_remnants(base, "male", 0, self.region)
+        for y in range(end, end + 3):
+            self.assertEqual(tuple(int(v) for v in base[y, 47]), BOTTOM_KHAKI)
+
+
 if __name__ == "__main__":
     unittest.main()
