@@ -393,7 +393,7 @@ export function TravelStatsHud({
             }}
           />
           <span className="max-w-[160px] truncate font-medium">
-            {focusedCountryName ?? 'Open Ocean'}
+            {focusedCountryName ?? 'Earth'}
           </span>
         </div>
 

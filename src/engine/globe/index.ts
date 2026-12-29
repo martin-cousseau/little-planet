@@ -10,21 +10,6 @@ export {
 } from './camera';
 
 export {
-  COUNTRY_DWELL_MS,
-  MIN_REGIONAL_CONFIDENCE,
-  OCEAN_DWELL_MS,
-  SAMPLE_INTERVAL_MS,
-  SWITCH_LEAD_CONFIDENCE,
-  createCountryFocusState,
-  detectVisibleCountry,
-  hasPendingCountryCandidate,
-  lockCountryFocus,
-  shouldSampleCountry,
-  stepCountryFocus,
-  unlockCountryFocus,
-} from './countryDetection';
-
-export {
   ATLAS_NAME_EXCEPTION_MAP,
   buildGeography,
   countryAtPoint,
@@ -75,13 +60,12 @@ export { createStarfield, renderStarfield, type Star } from './starfield';
 
 export {
   GLOBE_PALETTE,
-  type CountryDetectionResult,
-  type CountryFocusState,
   type GeoBoundsBox,
   type GeoPoint,
   type GlobeArc,
   type GlobeCallbacks,
   type GlobeCamera,
+  type GlobeFocusOptions,
   type GlobeGeography,
   type GlobeMarker,
   type GlobeMarkerStatus,

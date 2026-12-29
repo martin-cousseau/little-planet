@@ -80,17 +80,10 @@ export interface GlobeGeography {
   resolution: '110m' | '50m';
 }
 
-export interface CountryDetectionResult {
-  code: string | null;
-  confidence: number;
-}
-
-export interface CountryFocusState {
-  currentCode: string | null;
-  candidateCode: string | null;
-  candidateSinceMs: number;
-  lastSampleMs: number;
-  lockedCode: string | null;
+export interface GlobeFocusOptions {
+  animate?: boolean;
+  zoom?: number;
+  countryCode?: string | null;
 }
 
 export interface GlobeRendererOptions {
@@ -111,6 +104,7 @@ export const GLOBE_PALETTE = {
   unvisitedLand: '#456E73',
   visitedLand: '#73C6AC',
   focusedCountry: '#B6E9CE',
+  focusedUnvisitedCountry: '#6EA3A5',
   countryBorder: 'rgba(11, 24, 38, 0.42)',
   focusedBorder: 'rgba(232, 249, 241, 0.72)',
   plannedOutline: '#D8AE78',

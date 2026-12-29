@@ -1,12 +1,6 @@
 // @vitest-environment happy-dom
 import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  COUNTRY_DWELL_MS,
-  createCountryFocusState,
-  OCEAN_DWELL_MS,
-  stepCountryFocus,
-} from '@/engine/globe';
 import { button, byLabel, click, mount } from '@/features/shared/__tests__/dom';
 import type { TravelApi } from '../contracts';
 import { TravelPlanetScreen } from '../TravelPlanetScreen';
@@ -105,7 +99,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('TravelStatsHud & TravelStatsSheet — viewport stats, hysteresis, persistence, and responsive layouts', () => {
+describe('TravelStatsHud & TravelStatsSheet — viewport stats, persistence, and responsive layouts', () => {
   it('renders accurate global metrics, focused country card, accessible long country names, and collapses card over ocean', async () => {
     const scope = makeTravelScope();
     const api = makeApi();
@@ -160,31 +154,6 @@ describe('TravelStatsHud & TravelStatsSheet — viewport stats, hysteresis, pers
     } finally {
       await viewOcean.unmount();
     }
-  });
-
-  it('enforces hysteresis before switching focused country or collapsing to ocean', () => {
-    let focus = createCountryFocusState(null);
-
-    // First sample of IS starts candidate dwell (must not immediately switch)
-    focus = stepCountryFocus(focus, { code: 'IS', confidence: 0.8 }, 1000);
-    expect(focus.currentCode).toBeNull();
-
-    // Still under COUNTRY_DWELL_MS -> remains null
-    focus = stepCountryFocus(focus, { code: 'IS', confidence: 0.8 }, 1000 + COUNTRY_DWELL_MS - 50);
-    expect(focus.currentCode).toBeNull();
-
-    // Reaches COUNTRY_DWELL_MS -> switches to IS
-    focus = stepCountryFocus(focus, { code: 'IS', confidence: 0.8 }, 1000 + COUNTRY_DWELL_MS);
-    expect(focus.currentCode).toBe('IS');
-
-    // Brief ocean gap shorter than OCEAN_DWELL_MS preserves IS
-    focus = stepCountryFocus(focus, { code: null, confidence: 0 }, 2000);
-    focus = stepCountryFocus(focus, { code: null, confidence: 0 }, 2000 + OCEAN_DWELL_MS - 100);
-    expect(focus.currentCode).toBe('IS');
-
-    // Sustained ocean dwell collapses focus to null
-    focus = stepCountryFocus(focus, { code: null, confidence: 0 }, 2000 + OCEAN_DWELL_MS);
-    expect(focus.currentCode).toBeNull();
   });
 
   it('persists hidden statistics across remount using approved presentation preferences', async () => {

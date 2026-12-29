@@ -7,6 +7,7 @@ import {
   GlobeRenderer,
   type GeoPoint,
   type GlobeCamera,
+  type GlobeFocusOptions,
   type GlobeGeography,
   type GlobeScene,
 } from '@/engine/globe';
@@ -74,7 +75,7 @@ export interface UseTravelGlobeResult {
   resetView: () => void;
   setAutoRotate: (enabled: boolean) => void;
   toggleAutoRotate: () => void;
-  focusOn: (point: GeoPoint, options?: { animate?: boolean; zoom?: number }) => void;
+  focusOn: (point: GeoPoint, options?: GlobeFocusOptions) => void;
   focusCountry: (countryCode: string, options?: { animate?: boolean; zoom?: number }) => boolean;
   getCameraCenter: () => GeoPoint | null;
   retryGeography: () => void;
@@ -352,7 +353,7 @@ export function useTravelGlobe({
   }, [reducedMotion]);
 
   const focusOn = useCallback(
-    (point: GeoPoint, options?: { animate?: boolean; zoom?: number }) => {
+    (point: GeoPoint, options?: GlobeFocusOptions) => {
       rendererRef.current?.focusOn(point, options);
     },
     [],
@@ -360,11 +361,15 @@ export function useTravelGlobe({
 
   const focusCountry = useCallback(
     (countryCode: string, options?: { animate?: boolean; zoom?: number }): boolean => {
+      const normalized = countryCode.trim().toUpperCase();
       const geo = geographyRef.current ?? geographyCache['50m'] ?? geographyCache['110m'];
       if (!geo) return false;
-      const point = getCountryFocusPoint(countryCode, geo);
+      const point = getCountryFocusPoint(normalized, geo);
       if (!point) return false;
-      rendererRef.current?.focusOn(point, options);
+      rendererRef.current?.focusOn(point, {
+        ...options,
+        countryCode: normalized,
+      });
       return true;
     },
     [],

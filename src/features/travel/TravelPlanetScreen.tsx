@@ -306,7 +306,7 @@ export function TravelPlanetScreen({
 
   const globe = useTravelGlobe({
     scene: derivedScene,
-    initialAutoRotate: initialPrefs.autoRotate,
+    initialAutoRotate: initialFocusedCountryCode ? false : initialPrefs.autoRotate,
     desktopStatsVisible,
     interactionEnabled: !isDialogOpen,
     onCountryFocus: setFocusedCountryCode,
@@ -433,8 +433,10 @@ export function TravelPlanetScreen({
   const handleFocusCountry = useCallback(
     (countryCode: string) => {
       const normalized = countryCode.trim().toUpperCase();
-      setFocusedCountryCode(normalized);
-      globe.focusCountry(normalized, { animate: true, zoom: 1.35 });
+      const focused = globe.focusCountry(normalized, { animate: true, zoom: 1.35 });
+      if (!focused) {
+        setFocusedCountryCode(normalized);
+      }
       closeAllSurfaces();
     },
     [globe, closeAllSurfaces],
@@ -443,11 +445,16 @@ export function TravelPlanetScreen({
   const handleFocusTrip = useCallback(
     (trip: TravelTripSummary) => {
       setSelectedTripId(trip.id);
-      setFocusedCountryCode(trip.country_code);
       if (trip.lat !== null && trip.lng !== null) {
-        globe.focusOn({ lat: trip.lat, lng: trip.lng }, { animate: true, zoom: 1.55 });
+        globe.focusOn(
+          { lat: trip.lat, lng: trip.lng },
+          { animate: true, zoom: 1.55, countryCode: trip.country_code },
+        );
       } else {
-        globe.focusCountry(trip.country_code, { animate: true, zoom: 1.35 });
+        const focused = globe.focusCountry(trip.country_code, { animate: true, zoom: 1.35 });
+        if (!focused) {
+          setFocusedCountryCode(trip.country_code);
+        }
       }
       setSurfaceStack([]);
     },

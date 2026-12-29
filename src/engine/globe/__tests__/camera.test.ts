@@ -156,4 +156,77 @@ describe('GlobeCameraController', () => {
     expect(ctrl.getCamera().centerLng).toBe(frozenLng);
     expect(ctrl.isActiveAnimation()).toBe(false);
   });
+
+  it('accurately reports isSpinning() and isAtRest() across every motion state', () => {
+    const ctrl = new GlobeCameraController({ centerLat: 0, centerLng: 0, zoom: 1 });
+
+    // Default auto-rotate -> spinning, not animating, not at rest.
+    expect(ctrl.getState()).toBe('auto-rotate');
+    expect(ctrl.isSpinning()).toBe(true);
+    expect(ctrl.isAnimating()).toBe(false);
+    expect(ctrl.isAtRest()).toBe(false);
+
+    // Pause auto-rotate -> idle (at rest).
+    ctrl.setAutoRotate(false);
+    expect(ctrl.getState()).toBe('idle');
+    expect(ctrl.isSpinning()).toBe(false);
+    expect(ctrl.isAnimating()).toBe(false);
+    expect(ctrl.isAtRest()).toBe(true);
+
+    // Re-enable auto-rotate -> spinning again.
+    ctrl.setAutoRotate(true);
+    expect(ctrl.getState()).toBe('auto-rotate');
+    expect(ctrl.isSpinning()).toBe(true);
+    expect(ctrl.isAnimating()).toBe(false);
+    expect(ctrl.isAtRest()).toBe(false);
+
+    // Pointer down -> pointer-candidate (neither spinning, animating, nor at rest).
+    ctrl.pointerDown(1, 200, 200, 100);
+    expect(ctrl.getState()).toBe('pointer-candidate');
+    expect(ctrl.hasActivePointers()).toBe(true);
+    expect(ctrl.isSpinning()).toBe(false);
+    expect(ctrl.isAnimating()).toBe(false);
+    expect(ctrl.isAtRest()).toBe(false);
+
+    // Drag past threshold -> dragging (spinning).
+    ctrl.pointerMove(1, 250, 200, 116, 200);
+    ctrl.pointerMove(1, 310, 200, 132, 200);
+    expect(ctrl.getState()).toBe('dragging');
+    expect(ctrl.isSpinning()).toBe(true);
+    expect(ctrl.isAnimating()).toBe(false);
+    expect(ctrl.isAtRest()).toBe(false);
+
+    // Release with velocity -> inertia (spinning).
+    ctrl.pointerUp(1, 310, 200, 140);
+    expect(ctrl.getState()).toBe('inertia');
+    expect(ctrl.hasActivePointers()).toBe(false);
+    expect(ctrl.isSpinning()).toBe(true);
+    expect(ctrl.isAnimating()).toBe(false);
+    expect(ctrl.isAtRest()).toBe(false);
+
+    // Settle from inertia -> settled-pause (at rest).
+    let now = 140;
+    for (let i = 0; i < 120; i += 1) {
+      now += 16;
+      if (ctrl.step(now).state === 'settled-pause') break;
+    }
+    expect(ctrl.getState()).toBe('settled-pause');
+    expect(ctrl.isSpinning()).toBe(false);
+    expect(ctrl.isAnimating()).toBe(false);
+    expect(ctrl.isAtRest()).toBe(true);
+
+    // Programmatic focus animation -> animating (not spinning, not at rest).
+    ctrl.focusOn({ lat: 20, lng: 30 }, { animate: true }, now);
+    expect(ctrl.getState()).toBe('animating');
+    expect(ctrl.isSpinning()).toBe(false);
+    expect(ctrl.isAnimating()).toBe(true);
+    expect(ctrl.isAtRest()).toBe(false);
+
+    // Suspended (hidden tab) -> neither spinning, animating, nor at rest.
+    ctrl.setSuspended(true, now + 100);
+    expect(ctrl.getState()).toBe('suspended');
+    expect(ctrl.isSpinning()).toBe(false);
+    expect(ctrl.isAnimating()).toBe(false);
+    expect(ctrl.isAtRest()).toBe(false);
+  });
 });

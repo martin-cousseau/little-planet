@@ -1,14 +1,5 @@
 import { geoGraticule, geoPath, type GeoPath, type GeoProjection } from 'd3-geo';
 import { GlobeCameraController } from './camera';
-import {
-  createCountryFocusState,
-  detectVisibleCountry,
-  hasPendingCountryCandidate,
-  lockCountryFocus,
-  shouldSampleCountry,
-  stepCountryFocus,
-  unlockCountryFocus,
-} from './countryDetection';
 import { countryAtPoint } from './geography';
 import { buildGreatCircle, projectVisibleArc } from './greatCircle';
 import { clusterMarkers, hitTestMarkers, type MarkerCluster } from './markers';
@@ -21,11 +12,11 @@ import {
 } from './projection';
 import {
   GLOBE_PALETTE,
-  type CountryFocusState,
   type GeoPoint,
   type GlobeArc,
   type GlobeCallbacks,
   type GlobeCamera,
+  type GlobeFocusOptions,
   type GlobeGeography,
   type GlobeRendererOptions,
   type GlobeScene,
@@ -81,7 +72,10 @@ export class GlobeRenderer {
   private scene: GlobeScene = EMPTY_SCENE;
   private cachedArcs: CachedArc[] = [];
   private lastClusters: MarkerCluster[] = [];
-  private focusState: CountryFocusState = createCountryFocusState(null);
+  private selectedCountryCode: string | null = null;
+  private hoveredCountryCode: string | null = null;
+  private lastExternalFocusedCode: string | null = null;
+  private lastNotifiedFocusCode: string | null = null;
 
   private cssWidth = 0;
   private cssHeight = 0;
@@ -90,6 +84,9 @@ export class GlobeRenderer {
   private viewport: GlobeViewport;
 
   private rafId: number | null = null;
+  private hoverRafId: number | null = null;
+  private hasPendingHover = false;
+  private readonly pendingHoverPoint: ScreenPoint = { x: 0, y: 0 };
   private running = false;
   private destroyed = false;
   private interactionActive = false;
@@ -168,11 +165,6 @@ export class GlobeRenderer {
   setGeography(geography: GlobeGeography): void {
     if (this.destroyed) return;
     this.geography = geography;
-    // Allow immediate country detection on next frame after geography loads.
-    this.focusState = {
-      ...this.focusState,
-      lastSampleMs: -Infinity,
-    };
     this.requestImmediatePaint();
   }
 
@@ -192,6 +184,22 @@ export class GlobeRenderer {
 
     // Pause automatic rotation while a specific trip marker is actively selected.
     this.cameraController.setPausedByOverlay(scene.selectedTripId !== null, nowTimestamp());
+
+    // Synchronize external country selections (e.g. from stats breakdown, trip focus,
+    // or auth reset) without promoting the renderer's own hover echoes into locked
+    // selections, and keep renderer + HUD consistent during spin/animation.
+    const nextExternal = scene.focusedCountryCode;
+    if (nextExternal !== this.lastExternalFocusedCode) {
+      this.lastExternalFocusedCode = nextExternal;
+      if (nextExternal !== this.lastNotifiedFocusCode) {
+        this.cancelPendingHover();
+        this.hoveredCountryCode = null;
+        this.selectedCountryCode = nextExternal;
+        this.lastNotifiedFocusCode = nextExternal;
+      }
+    }
+
+    this.reconcileCountryHighlight();
     this.requestImmediatePaint();
   }
 
@@ -207,11 +215,23 @@ export class GlobeRenderer {
     return this.cameraController.isAutoRotateEnabled();
   }
 
-  focusOn(point: GeoPoint, options?: { animate?: boolean; zoom?: number }): void {
+  getHighlightedCountryCode(): string | null {
+    if (this.cameraController.isSpinning() || this.cameraController.isAnimating()) {
+      return null;
+    }
+    return this.selectedCountryCode ?? this.hoveredCountryCode;
+  }
+
+  focusOn(point: GeoPoint, options?: GlobeFocusOptions): void {
     if (this.destroyed) return;
     const now = nowTimestamp();
-    this.focusState = unlockCountryFocus(this.focusState, now);
+    this.cancelPendingHover();
+    this.hoveredCountryCode = null;
+    if (options?.countryCode !== undefined) {
+      this.selectedCountryCode = options.countryCode;
+    }
     this.cameraController.focusOn(point, options, now);
+    this.reconcileCountryHighlight();
     this.updateViewport();
     this.requestImmediatePaint();
     this.ensureLoopRunning();
@@ -220,6 +240,9 @@ export class GlobeRenderer {
   setAutoRotate(enabled: boolean): void {
     if (this.destroyed) return;
     this.cameraController.setAutoRotate(enabled);
+    if (this.reconcileCountryHighlight()) {
+      this.requestImmediatePaint();
+    }
     if (enabled) {
       this.ensureLoopRunning();
     } else if (!this.needsContinuousLoop()) {
@@ -230,6 +253,7 @@ export class GlobeRenderer {
   setReducedMotion(enabled: boolean): void {
     if (this.destroyed) return;
     this.cameraController.setReducedMotion(enabled);
+    const focusChanged = this.reconcileCountryHighlight();
     if (enabled) {
       this.updateViewport();
       this.drawFrame();
@@ -237,6 +261,9 @@ export class GlobeRenderer {
         this.cancelScheduledFrame();
       }
     } else {
+      if (focusChanged) {
+        this.requestImmediatePaint();
+      }
       this.ensureLoopRunning();
     }
   }
@@ -246,11 +273,17 @@ export class GlobeRenderer {
     this.cameraController.setInteractionEnabled(enabled, nowTimestamp());
     if (!enabled) {
       this.setInteractionActive(false);
+      this.cancelPendingHover();
+      if (this.clearHoverHighlight()) {
+        this.requestImmediatePaint();
+      }
     }
   }
 
   zoomBy(factor: number): void {
     if (this.destroyed) return;
+    this.cancelPendingHover();
+    this.clearHoverHighlight();
     this.cameraController.zoomBy(factor, nowTimestamp());
     this.updateViewport();
     this.requestImmediatePaint();
@@ -260,12 +293,11 @@ export class GlobeRenderer {
   resetView(): void {
     if (this.destroyed) return;
     const now = nowTimestamp();
-    const hadFocus = this.focusState.lockedCode !== null || this.focusState.currentCode !== null;
-    this.focusState = createCountryFocusState(null);
-    if (hadFocus) {
-      this.callbacks.onCountryFocus(null);
-    }
+    this.cancelPendingHover();
+    this.selectedCountryCode = null;
+    this.hoveredCountryCode = null;
     this.cameraController.resetView({ animate: true }, now);
+    this.reconcileCountryHighlight();
     this.updateViewport();
     this.requestImmediatePaint();
     this.ensureLoopRunning();
@@ -279,21 +311,9 @@ export class GlobeRenderer {
       this.updateViewport();
     }
 
+    this.reconcileCountryHighlight();
     this.drawFrame();
     this.lastRenderMs = nowMs;
-
-    if (this.geography && shouldSampleCountry(this.focusState, nowMs)) {
-      const detection = detectVisibleCountry(
-        this.cameraController.getCamera(),
-        this.viewport,
-        this.geography,
-      );
-      const prevCode = this.focusState.currentCode;
-      this.focusState = stepCountryFocus(this.focusState, detection, nowMs);
-      if (this.focusState.currentCode !== prevCode) {
-        this.callbacks.onCountryFocus(this.focusState.currentCode);
-      }
-    }
   }
 
   start(): void {
@@ -312,6 +332,7 @@ export class GlobeRenderer {
   stop(): void {
     this.running = false;
     this.cancelScheduledFrame();
+    this.cancelPendingHover();
   }
 
   destroy(): void {
@@ -319,6 +340,7 @@ export class GlobeRenderer {
     this.destroyed = true;
     this.running = false;
     this.cancelScheduledFrame();
+    this.cancelPendingHover();
     this.unbindEvents();
     this.cameraController.cancelAllPointers(nowTimestamp());
     this.setInteractionActive(false);
@@ -326,6 +348,51 @@ export class GlobeRenderer {
     this.scene = EMPTY_SCENE;
     this.cachedArcs = [];
     this.lastClusters = [];
+    this.selectedCountryCode = null;
+    this.hoveredCountryCode = null;
+    this.lastExternalFocusedCode = null;
+    this.lastNotifiedFocusCode = null;
+  }
+
+  /**
+   * Keeps internal highlight state and HUD notifications consistent with camera motion:
+   * - Spinning (`auto-rotate`, `dragging`, `inertia`) permanently clears any active highlight.
+   * - Programmatic animations (`animating`) hide both canvas and HUD highlight in flight
+   *   while retaining `selectedCountryCode` to reveal once the animation lands.
+   * - At rest (`idle`, `settled-pause`), notifies the active selected or hovered country.
+   */
+  private reconcileCountryHighlight(): boolean {
+    if (this.cameraController.isSpinning()) {
+      this.cancelPendingHover();
+      this.selectedCountryCode = null;
+      this.hoveredCountryCode = null;
+    } else if (this.cameraController.isAnimating()) {
+      this.cancelPendingHover();
+      this.hoveredCountryCode = null;
+    }
+
+    const nextVisible = this.getHighlightedCountryCode();
+    const changed = nextVisible !== this.lastNotifiedFocusCode;
+    if (changed) {
+      this.lastNotifiedFocusCode = nextVisible;
+      this.callbacks.onCountryFocus(nextVisible);
+    }
+    return changed;
+  }
+
+  private clearCountryHighlight(): void {
+    this.cancelPendingHover();
+    this.selectedCountryCode = null;
+    this.hoveredCountryCode = null;
+    this.reconcileCountryHighlight();
+  }
+
+  private clearHoverHighlight(): boolean {
+    if (this.hoveredCountryCode === null) {
+      return false;
+    }
+    this.hoveredCountryCode = null;
+    return this.reconcileCountryHighlight();
   }
 
   private updateViewport(): void {
@@ -359,10 +426,7 @@ export class GlobeRenderer {
     if (this.destroyed || !this.running || isDocumentHidden()) {
       return false;
     }
-    return (
-      this.cameraController.isActiveAnimation() ||
-      hasPendingCountryCandidate(this.focusState)
-    );
+    return this.cameraController.isActiveAnimation();
   }
 
   private ensureLoopRunning(): void {
@@ -405,9 +469,7 @@ export class GlobeRenderer {
 
     // On compact viewports, idle auto-rotation can safely pace at ~30 FPS.
     const isCompactIdleSpin =
-      this.viewport.width < 768 &&
-      this.cameraController.getState() === 'auto-rotate' &&
-      !hasPendingCountryCandidate(this.focusState);
+      this.viewport.width < 768 && this.cameraController.getState() === 'auto-rotate';
 
     if (!isCompactIdleSpin || nowMs - this.lastRenderMs >= COMPACT_IDLE_FRAME_MS) {
       this.renderFrame(nowMs);
@@ -433,6 +495,10 @@ export class GlobeRenderer {
     }
     const pt = this.localPointFromEvent(event);
     const now = nowTimestamp();
+    this.cancelPendingHover();
+    if (this.cameraController.isAnimating()) {
+      this.selectedCountryCode = null;
+    }
     this.cameraController.pointerDown(event.pointerId, pt.x, pt.y, now);
     try {
       this.canvas.setPointerCapture?.(event.pointerId);
@@ -455,14 +521,102 @@ export class GlobeRenderer {
 
     if (this.cameraController.isInteracting()) {
       this.setInteractionActive(true);
-      if (this.focusState.lockedCode !== null) {
-        this.focusState = unlockCountryFocus(this.focusState, now);
-      }
+    }
+
+    if (this.cameraController.isSpinning()) {
+      this.reconcileCountryHighlight();
     }
 
     if (moved) {
       this.updateViewport();
       this.renderFrame(now);
+      return;
+    }
+
+    // Deliberate desktop hover highlighting is enabled only when the globe is at rest
+    // and no pointer drag/touch gesture is active, coalesced to at most once per frame.
+    if (
+      event.pointerType !== 'touch' &&
+      (event.buttons === undefined || event.buttons === 0) &&
+      !this.cameraController.hasActivePointers() &&
+      this.cameraController.isInteractionEnabled() &&
+      this.cameraController.isAtRest()
+    ) {
+      this.scheduleHoverCheck(pt.x, pt.y);
+    }
+  };
+
+  private scheduleHoverCheck(x: number, y: number): void {
+    if (!this.geography || this.selectedCountryCode !== null) {
+      return;
+    }
+
+    this.pendingHoverPoint.x = x;
+    this.pendingHoverPoint.y = y;
+    this.hasPendingHover = true;
+
+    if (this.hoverRafId !== null) {
+      return;
+    }
+
+    if (typeof requestAnimationFrame === 'function') {
+      this.hoverRafId = requestAnimationFrame(this.onHoverFrame);
+    } else {
+      this.flushPendingHover();
+    }
+  }
+
+  private cancelPendingHover(): void {
+    this.hasPendingHover = false;
+    if (this.hoverRafId !== null) {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(this.hoverRafId);
+      }
+      this.hoverRafId = null;
+    }
+  }
+
+  private readonly onHoverFrame = (): void => {
+    this.hoverRafId = null;
+    if (this.destroyed || !this.hasPendingHover) {
+      return;
+    }
+    this.flushPendingHover();
+  };
+
+  private flushPendingHover(): void {
+    this.hasPendingHover = false;
+    if (
+      !this.geography ||
+      this.selectedCountryCode !== null ||
+      !this.cameraController.isAtRest() ||
+      !this.cameraController.isInteractionEnabled() ||
+      this.cameraController.hasActivePointers()
+    ) {
+      return;
+    }
+
+    const geo = invertPoint(
+      this.pendingHoverPoint,
+      this.cameraController.getCamera(),
+      this.viewport,
+    );
+    const hoveredCode = geo ? countryAtPoint(geo, this.geography) : null;
+
+    if (hoveredCode === this.hoveredCountryCode) {
+      return;
+    }
+
+    this.hoveredCountryCode = hoveredCode;
+    this.reconcileCountryHighlight();
+    this.requestImmediatePaint();
+  }
+
+  private readonly handlePointerLeave = (): void => {
+    if (this.destroyed) return;
+    this.cancelPendingHover();
+    if (this.clearHoverHighlight()) {
+      this.requestImmediatePaint();
     }
   };
 
@@ -484,6 +638,8 @@ export class GlobeRenderer {
 
     if (tap) {
       this.handleTap(tap, now);
+    } else if (this.reconcileCountryHighlight()) {
+      this.requestImmediatePaint();
     }
 
     this.ensureLoopRunning();
@@ -492,9 +648,13 @@ export class GlobeRenderer {
   private readonly handlePointerCancel = (event: PointerEvent): void => {
     if (this.destroyed) return;
     const now = nowTimestamp();
+    this.cancelPendingHover();
     this.cameraController.pointerCancel(event.pointerId, now);
     if (!this.cameraController.isInteracting()) {
       this.setInteractionActive(false);
+    }
+    if (this.reconcileCountryHighlight()) {
+      this.requestImmediatePaint();
     }
     this.ensureLoopRunning();
   };
@@ -503,6 +663,8 @@ export class GlobeRenderer {
     if (this.destroyed) return;
     event.preventDefault();
     const now = nowTimestamp();
+    this.cancelPendingHover();
+    this.clearHoverHighlight();
     this.cameraController.wheelZoom(event.deltaY, now);
     this.updateViewport();
     this.renderFrame(now);
@@ -516,28 +678,28 @@ export class GlobeRenderer {
     switch (event.key) {
       case 'ArrowLeft':
         event.preventDefault();
-        this.focusState = unlockCountryFocus(this.focusState, now);
+        this.clearCountryHighlight();
         this.cameraController.nudge(0, -KEYBOARD_ROTATE_DEG, now);
         this.renderFrame(now);
         this.ensureLoopRunning();
         break;
       case 'ArrowRight':
         event.preventDefault();
-        this.focusState = unlockCountryFocus(this.focusState, now);
+        this.clearCountryHighlight();
         this.cameraController.nudge(0, KEYBOARD_ROTATE_DEG, now);
         this.renderFrame(now);
         this.ensureLoopRunning();
         break;
       case 'ArrowUp':
         event.preventDefault();
-        this.focusState = unlockCountryFocus(this.focusState, now);
+        this.clearCountryHighlight();
         this.cameraController.nudge(KEYBOARD_ROTATE_DEG, 0, now);
         this.renderFrame(now);
         this.ensureLoopRunning();
         break;
       case 'ArrowDown':
         event.preventDefault();
-        this.focusState = unlockCountryFocus(this.focusState, now);
+        this.clearCountryHighlight();
         this.cameraController.nudge(-KEYBOARD_ROTATE_DEG, 0, now);
         this.renderFrame(now);
         this.ensureLoopRunning();
@@ -572,17 +734,21 @@ export class GlobeRenderer {
       this.cameraController.setSuspended(true, now);
       this.setInteractionActive(false);
       this.cancelScheduledFrame();
+      this.cancelPendingHover();
     } else {
       this.cameraController.setSuspended(false, now);
       if (this.running) {
         this.renderFrame(now);
         this.ensureLoopRunning();
+      } else {
+        this.reconcileCountryHighlight();
       }
     }
   };
 
   private handleTap(tap: ScreenPoint, nowMs: number): void {
     const camera = this.cameraController.getCamera();
+    this.cancelPendingHover();
 
     // 1. Prioritize marker/cluster selection using the exact rendered positions.
     const hitCluster = hitTestMarkers(tap, this.lastClusters);
@@ -596,42 +762,38 @@ export class GlobeRenderer {
     const geo = invertPoint(tap, camera, this.viewport);
     if (!geo) {
       this.lastTap = null;
-      if (this.focusState.lockedCode !== null || this.focusState.currentCode !== null) {
-        this.focusState = createCountryFocusState(null);
-        this.callbacks.onCountryFocus(null);
-      }
+      this.clearCountryHighlight();
       this.drawFrame();
       return;
     }
 
-    // 3. Double-tap zooms smoothly toward the tapped surface coordinate.
+    // 3. Double-tap zooms smoothly toward the tapped surface coordinate, keeping
+    //    the deliberately tapped country to highlight once the animation lands.
     if (
       this.lastTap &&
       nowMs - this.lastTap.timeMs <= DOUBLE_TAP_WINDOW_MS &&
       Math.hypot(tap.x - this.lastTap.x, tap.y - this.lastTap.y) <= DOUBLE_TAP_MAX_DIST_PX
     ) {
       this.lastTap = null;
-      this.focusOn(geo, { animate: true, zoom: camera.zoom * 1.45 });
+      const tappedCode = this.geography ? countryAtPoint(geo, this.geography) : null;
+      this.focusOn(geo, {
+        animate: true,
+        zoom: camera.zoom * 1.45,
+        countryCode: tappedCode,
+      });
       return;
     }
     this.lastTap = { x: tap.x, y: tap.y, timeMs: nowMs };
 
-    // 4. Tap country to explicitly lock focus (or clear lock on ocean tap).
+    // 4. Tap country to explicitly select it (or clear selection on ocean tap).
     if (!this.geography) return;
     const tappedCode = countryAtPoint(geo, this.geography);
     if (tappedCode !== null) {
-      const prev = this.focusState.currentCode;
-      this.focusState = lockCountryFocus(this.focusState, tappedCode, nowMs);
-      if (prev !== tappedCode) {
-        this.callbacks.onCountryFocus(tappedCode);
-      }
-    } else if (this.focusState.lockedCode !== null) {
-      const prev = this.focusState.currentCode;
-      this.focusState = unlockCountryFocus(this.focusState, nowMs);
-      if (prev !== null) {
-        this.focusState = { ...this.focusState, currentCode: null };
-        this.callbacks.onCountryFocus(null);
-      }
+      this.selectedCountryCode = tappedCode;
+      this.hoveredCountryCode = null;
+      this.reconcileCountryHighlight();
+    } else {
+      this.clearCountryHighlight();
     }
     this.drawFrame();
   }
@@ -639,6 +801,7 @@ export class GlobeRenderer {
   private bindEvents(): void {
     this.canvas.addEventListener('pointerdown', this.handlePointerDown);
     this.canvas.addEventListener('pointermove', this.handlePointerMove);
+    this.canvas.addEventListener('pointerleave', this.handlePointerLeave);
     this.canvas.addEventListener('pointerup', this.handlePointerUp);
     this.canvas.addEventListener('pointercancel', this.handlePointerCancel);
     this.canvas.addEventListener('lostpointercapture', this.handlePointerCancel);
@@ -652,6 +815,7 @@ export class GlobeRenderer {
   private unbindEvents(): void {
     this.canvas.removeEventListener('pointerdown', this.handlePointerDown);
     this.canvas.removeEventListener('pointermove', this.handlePointerMove);
+    this.canvas.removeEventListener('pointerleave', this.handlePointerLeave);
     this.canvas.removeEventListener('pointerup', this.handlePointerUp);
     this.canvas.removeEventListener('pointercancel', this.handlePointerCancel);
     this.canvas.removeEventListener('lostpointercapture', this.handlePointerCancel);
@@ -724,7 +888,7 @@ export class GlobeRenderer {
     ctx.clip();
 
     const path = this.pathGenerator;
-    const focusedCode = this.scene.focusedCountryCode ?? this.focusState.currentCode;
+    const focusedCode = this.getHighlightedCountryCode();
 
     if (path) {
       // Subtle spherical graticule.
@@ -745,7 +909,9 @@ export class GlobeRenderer {
           const isFocused = code !== null && code === focusedCode;
 
           if (isFocused) {
-            ctx.fillStyle = isVisited ? GLOBE_PALETTE.focusedCountry : '#6EA3A5';
+            ctx.fillStyle = isVisited
+              ? GLOBE_PALETTE.focusedCountry
+              : GLOBE_PALETTE.focusedUnvisitedCountry;
           } else if (isVisited) {
             ctx.fillStyle = GLOBE_PALETTE.visitedLand;
           } else {

@@ -145,6 +145,33 @@ export class GlobeCameraController {
     return this.state === 'dragging' || this.state === 'pinching';
   }
 
+  /** Returns true while the globe is actively rotating via auto-spin, drag, or inertia. */
+  isSpinning(): boolean {
+    return (
+      this.state === 'auto-rotate' ||
+      this.state === 'dragging' ||
+      this.state === 'inertia'
+    );
+  }
+
+  /** Returns true while a programmatic camera focus/reset animation is in flight. */
+  isAnimating(): boolean {
+    return this.state === 'animating';
+  }
+
+  /** Returns true only when the globe is stationary and ready for deliberate targeting. */
+  isAtRest(): boolean {
+    return this.state === 'idle' || this.state === 'settled-pause';
+  }
+
+  isInteractionEnabled(): boolean {
+    return this.interactionEnabled;
+  }
+
+  hasActivePointers(): boolean {
+    return this.pointers.size > 0;
+  }
+
   isActiveAnimation(): boolean {
     if (this.suspended) return false;
     return (
