@@ -15,6 +15,7 @@ import {
   type WardrobeCatalog,
 } from '@/data/wardrobeCatalog';
 import {
+  getWardrobeCellRegion,
   getWardrobeSheetRegionMask,
   type WardrobeRegionSlot,
 } from '@/engine/wardrobeRegionMask';
@@ -830,6 +831,171 @@ export function eraseWardrobeRegion(
 }
 
 /**
+ * Replaces remnants of the base character's painted top just below the top region.
+ *
+ * The base top's curved hem extends a few rows past the straight waist cut in some
+ * columns. When an NB3 top replaces the base top and the bottom is still the legacy
+ * recolored one, those remnants would show as a strip of the old top. Each remnant is
+ * replaced by the legacy bottom pixel directly below it in the same column, or cleared
+ * when the bottom garment does not cover that column.
+ */
+export function replaceLegacyTopRemnants(
+  dst: Uint8ClampedArray,
+  source: Uint8ClampedArray,
+  width: number,
+  height: number,
+  presentation: AvatarPresentation,
+  cellOffsetX = 0,
+  cellOffsetY = 0,
+): void {
+  const mask = getWardrobeSheetRegionMask(presentation, 'top', width, height);
+  if (!mask) return;
+  for (let oy = 0; oy < height; oy += NB3_CELL_HEIGHT) {
+    for (let ox = 0; ox < width; ox += NB3_CELL_WIDTH) {
+      const row = Math.floor((oy + cellOffsetY) / NB3_CELL_HEIGHT);
+      const col = Math.floor((ox + cellOffsetX) / NB3_CELL_WIDTH);
+      const cell = getWardrobeCellRegion(presentation, row, col);
+      const start = cell.waistY + Math.floor(Math.max(0, cell.overlapPx) / 2);
+      const end = Math.min(NB3_CELL_HEIGHT, start + 9);
+      const classify = (x: number, y: number): Nb3Region => {
+        const i = ((oy + y) * width + ox + x) * 4;
+        if (source[i + 3] === 0) return 'none';
+        const hsl = rgbToHsl(source[i]!, source[i + 1]!, source[i + 2]!);
+        return classifyNb3Pixel(presentation, x, y, row, hsl[0], hsl[1], hsl[2]);
+      };
+      for (let x = 0; x < NB3_CELL_WIDTH; x++) {
+        for (let y = start; y < end; y++) {
+          const pixel = (oy + y) * width + ox + x;
+          if (mask[pixel] !== 0) continue;
+          const i = pixel * 4;
+          if (dst[i + 3] === 0 || classify(x, y) !== 'top') continue;
+          let from = -1;
+          const limit = Math.min(NB3_CELL_HEIGHT, start + 14);
+          for (let k = y + 1; k < limit; k++) {
+            if (classify(x, k) === 'bottom') {
+              from = ((oy + k) * width + ox + x) * 4;
+              break;
+            }
+          }
+          if (from >= 0) {
+            dst[i] = dst[from]!;
+            dst[i + 1] = dst[from + 1]!;
+            dst[i + 2] = dst[from + 2]!;
+            dst[i + 3] = dst[from + 3]!;
+          } else {
+            dst[i] = 0;
+            dst[i + 1] = 0;
+            dst[i + 2] = 0;
+            dst[i + 3] = 0;
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Clears the female base skirt's flare from the outer columns reserved for hands.
+ * The geometric bottom region excludes these columns so the base sleeves and hands
+ * survive; the skirt flares into them during walking frames. Each outer pixel is
+ * assigned by breadth-first search to its nearest sleeve/hand seed or central skirt seed.
+ */
+export function clearFemaleSkirtFlare(
+  dst: Uint8ClampedArray,
+  source: Uint8ClampedArray,
+  width: number,
+  height: number,
+  cellOffsetX = 0,
+  cellOffsetY = 0,
+): void {
+  if (!getWardrobeSheetRegionMask('female', 'bottom', width, height)) return;
+  const w = NB3_CELL_WIDTH;
+  for (let oy = 0; oy < height; oy += NB3_CELL_HEIGHT) {
+    for (let ox = 0; ox < width; ox += NB3_CELL_WIDTH) {
+      const row = Math.floor((oy + cellOffsetY) / NB3_CELL_HEIGHT);
+      const col = Math.floor((ox + cellOffsetX) / NB3_CELL_WIDTH);
+      const cell = getWardrobeCellRegion('female', row, col);
+      const overlap = Math.max(0, cell.overlapPx);
+      const start = Math.max(0, cell.waistY - (overlap - Math.floor(overlap / 2)));
+      const end = Math.min(NB3_CELL_HEIGHT - 1, cell.handBottomY);
+      const yMin = Math.max(0, start - 2);
+      const yMax = Math.min(NB3_CELL_HEIGHT - 1, end + 1);
+      const isOuter = (x: number) => x <= cell.leftArmMaxX || x >= cell.rightArmMinX;
+      const index = (x: number, y: number) => ((oy + y) * width + ox + x) * 4;
+      const owner = new Uint8Array(NB3_CELL_WIDTH * NB3_CELL_HEIGHT);
+      const queue: number[] = [];
+      const bottomSeeds: number[] = [];
+
+      for (let y = yMin; y <= yMax; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = index(x, y);
+          if (!source[i + 3]) continue;
+          const [h, s, l] = rgbToHsl(source[i]!, source[i + 1]!, source[i + 2]!);
+          if (l < 0.175) continue;
+          const hand =
+            y >= 76 &&
+            y <= 104 &&
+            ((hueIn(h, 10, 28) &&
+              ((l >= 0.64 && s >= 0.56) || (l >= 0.5 && s >= 0.46 && h <= 25))) ||
+              ((x <= 32 || x >= 61) && hueIn(h, 2, 27) && l >= 0.36 && s >= 0.26));
+          const top =
+            y >= 46 &&
+            y <= 92 &&
+            ((l >= 0.8 && hueIn(h, 24, 68)) ||
+              (hueIn(h, 22, 56) && l >= 0.48 && s <= 0.68) ||
+              (y >= 50 && y <= 88 && l >= 0.66 && s <= 0.26) ||
+              (y >= 52 &&
+                y <= 90 &&
+                hueIn(h, 16, 44) &&
+                l >= 0.33 &&
+                l < 0.5 &&
+                s <= 0.38 &&
+                (row < 2 || y > 66)));
+          if (hand || top) {
+            owner[y * w + x] = 1;
+            queue.push(y * w + x);
+          } else if (
+            !isOuter(x) &&
+            y >= start &&
+            y <= end &&
+            hueIn(h, 330, 32) &&
+            s >= 0.15 &&
+            l <= 0.42
+          ) {
+            owner[y * w + x] = 2;
+            bottomSeeds.push(y * w + x);
+          }
+        }
+      }
+      for (const seed of bottomSeeds) queue.push(seed);
+      const neighbors = [[-1, 0], [1, 0], [0, -1], [0, 1]] as const;
+      for (let q = 0; q < queue.length; q++) {
+        const current = queue[q]!;
+        const x = current % w;
+        const y = Math.floor(current / w);
+        for (const [dx, dy] of neighbors) {
+          const nx = x + dx;
+          const ny = y + dy;
+          if (nx < 0 || nx >= w || ny < yMin || ny > yMax || !isOuter(nx)) continue;
+          const next = ny * w + nx;
+          if (owner[next] !== 0 || !source[index(nx, ny) + 3]) continue;
+          owner[next] = owner[current]!;
+          queue.push(next);
+        }
+      }
+      for (let y = start; y <= end; y++) {
+        for (let x = 0; x < w; x++) {
+          if (isOuter(x) && owner[y * w + x] === 2) {
+            const i = index(x, y);
+            dst.fill(0, i, i + 4);
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
  * Pure deterministic NB3 layered compositor. Applies layers in the exact canonical
  * `WARDROBE_COMPOSITE_ORDER`:
  *   1. hairBase  — skin + hair recolor; top/bottom recolor only when no NB3 patch replaces them
@@ -859,9 +1025,23 @@ export function compositeNb3LayerBuffers(
   // already pasted into the waist overlap.
   if (buffers.bottom) {
     eraseWardrobeRegion(out, width, height, palette.presentation, 'bottom');
+    if (palette.presentation === 'female') {
+      clearFemaleSkirtFlare(out, buffers.hairBase, width, height, cellOffsetX, cellOffsetY);
+    }
   }
   if (buffers.top) {
     eraseWardrobeRegion(out, width, height, palette.presentation, 'top');
+    if (!buffers.bottom) {
+      replaceLegacyTopRemnants(
+        out,
+        buffers.hairBase,
+        width,
+        height,
+        palette.presentation,
+        cellOffsetX,
+        cellOffsetY,
+      );
+    }
   }
   const appliedLayers: CompositeLayer[] = [];
   let usedProceduralAccessory = false;
@@ -1426,26 +1606,46 @@ function compositeNb3SheetsOnCanvas(
     return true;
   }
 
-  const readLayer = (sheet: SpriteImage | null | undefined): Uint8ClampedArray | null => {
+  const readLayer = (
+    sheet: SpriteImage | null | undefined,
+    required = false,
+  ): Uint8ClampedArray | null => {
     if (!sheet) return null;
     try {
       scratchCtx.imageSmoothingEnabled = false;
       scratchCtx.clearRect(0, 0, width, height);
       drawSpriteRegion(scratchCtx, sheet, width, height, cropCell);
-      return new Uint8ClampedArray(scratchCtx.getImageData(0, 0, width, height).data);
+      let data = new Uint8ClampedArray(scratchCtx.getImageData(0, 0, width, height).data);
+      if (isBlank(data)) {
+        // WebKit may not have decoded the image yet. Retry a blank first draw before
+        // erasing the base garment. Hair and accessory frames may still be legitimately empty.
+        scratchCtx.clearRect(0, 0, width, height);
+        drawSpriteRegion(scratchCtx, sheet, width, height, cropCell);
+        data = new Uint8ClampedArray(scratchCtx.getImageData(0, 0, width, height).data);
+        if (required && isBlank(data)) {
+          for (const [url, cached] of sheetLoadedCache) {
+            if (cached === sheet) forgetSheet(url, sheet);
+          }
+          garmentUnavailable = true;
+        }
+      }
+      return data;
     } catch {
       return null;
     }
   };
+  let garmentUnavailable = false;
 
   const buffers: Nb3LayerBuffers = {
     hairBase: baseImg.data,
-    bottom: readLayer(layers?.bottom),
-    top: readLayer(layers?.top),
+    bottom: readLayer(layers?.bottom, true),
+    top: readLayer(layers?.top, true),
     shoes: readLayer(layers?.shoes),
     hairFront: readLayer(layers?.hairFront),
     accessory: readLayer(layers?.accessory),
   };
+
+  if (garmentUnavailable) return false;
 
   const result = compositeNb3LayerBuffers(buffers, width, height, palette, 0, 0);
   baseImg.data.set(result.data);

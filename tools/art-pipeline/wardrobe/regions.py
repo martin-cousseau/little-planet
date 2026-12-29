@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections import deque
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -638,12 +639,15 @@ def _extract_hair_component_mask(
     return connected | outline
 
 
-ACCESSORY_ROIS = ("head", "torso", "full")
+ACCESSORY_ROIS = ("eyes", "head", "torso", "full")
 
 
 def accessory_roi_mask(cell_region: Dict[str, Any], roi: str) -> np.ndarray:
     """Boolean (144, 96) mask limiting accessory diff extraction to one body zone.
 
+    - "eyes": narrow band across the eyes and ears (glasses, sunglasses). Excludes the
+      forehead, hairline and lower face, where redraw differences would otherwise leak
+      into the accessory.
     - "head": rows above the neck line plus a small margin (glasses, hats, headbands, visors).
     - "torso": from just above the neck line down to the feet (scarves, bags, held items).
     - "full": the whole cell (default, unchanged behaviour).
@@ -659,6 +663,8 @@ def accessory_roi_mask(cell_region: Dict[str, Any], roi: str) -> np.ndarray:
     yy = np.indices((CELL_H, CELL_W))[0]
     neck_y = int(cell_region["neckY"])
     overlap = max(2, int(cell_region.get("overlapPx", 2)))
+    if roi == "eyes":
+        return (yy >= max(0, neck_y - 16)) & (yy <= neck_y - 4)
     if roi == "head":
         return yy < neck_y + overlap + 2
     return yy >= max(0, neck_y - overlap - 2)
@@ -727,6 +733,237 @@ def extract_accessory_cell(
     out = np.zeros_like(reg)
     out[final_mask] = reg[final_mask]
     return out
+
+
+TOP_HEM_SEARCH_PX = 8
+
+
+def _palette(pixels: np.ndarray, colors: int) -> np.ndarray:
+    """Representative colors of a set of RGBA pixels (deterministic median cut)."""
+    if len(pixels) == 0:
+        return np.zeros((0, 3), dtype=np.float32)
+    rgb = pixels[:, :3].astype(np.uint8).reshape(1, -1, 3)
+    quantized = Image.fromarray(rgb, mode="RGB").quantize(
+        colors=colors, method=Image.Quantize.MEDIANCUT
+    )
+    used = np.unique(np.asarray(quantized))
+    palette = np.asarray(quantized.getpalette(), dtype=np.float32).reshape(-1, 3)
+    return palette[used]
+
+
+def _nearest_color_distance(rgb: np.ndarray, palette: np.ndarray) -> np.ndarray:
+    if len(palette) == 0:
+        return np.full(rgb.shape[:-1], 1e6, dtype=np.float32)
+    delta = rgb.astype(np.float32)[..., None, :] - palette
+    return np.sqrt((delta * delta).sum(axis=-1)).min(axis=-1)
+
+
+def female_skirt_flare_mask(
+    cell: np.ndarray,
+    row: int,
+    cell_region: Dict[str, Any],
+) -> np.ndarray:
+    """Find female base-skirt pixels inside the outer columns reserved for hands.
+
+    The bottom region excludes those columns to preserve the base hands and sleeves,
+    but the base skirt flares into them. A breadth-first search assigns each remaining
+    pixel to the nearest upper-body seed (sleeve or hand) or central skirt seed.
+    Mirrors clearFemaleSkirtFlare in src/engine/nb3OutfitRecolor.ts.
+    """
+    h, s, l = rgb_to_hsl_numpy(cell[..., :3])
+    overlap = max(0, int(cell_region.get("overlapPx", 2)))
+    start = max(0, int(cell_region["waistY"]) - (overlap - overlap // 2))
+    end = min(CELL_H - 1, int(cell_region["handBottomY"]))
+    left = int(cell_region["leftArmMaxX"])
+    right = int(cell_region["rightArmMinX"])
+    y_min, y_max = max(0, start - 2), min(CELL_H - 1, end + 1)
+
+    alpha = cell[..., 3] > 0
+    yy, xx = np.indices((CELL_H, CELL_W))
+    light = alpha & (l >= 0.175)
+    hand = light & (yy >= 76) & (yy <= 104) & (
+        (hue_in_range(h, 10.0, 28.0) & (
+            ((l >= 0.64) & (s >= 0.56)) | ((l >= 0.50) & (s >= 0.46) & (h <= 25.0))
+        ))
+        | (((xx <= 32) | (xx >= 61)) & hue_in_range(h, 2.0, 27.0) & (l >= 0.36) & (s >= 0.26))
+    )
+    top = light & (yy >= 46) & (yy <= 92) & (
+        ((l >= 0.80) & hue_in_range(h, 24.0, 68.0))
+        | (hue_in_range(h, 22.0, 56.0) & (l >= 0.48) & (s <= 0.68))
+        | ((yy >= 50) & (yy <= 88) & (l >= 0.66) & (s <= 0.26))
+        | (
+            (yy >= 52) & (yy <= 90) & hue_in_range(h, 16.0, 44.0)
+            & (l >= 0.33) & (l < 0.50) & (s <= 0.38) & (not row >= 2 or yy > 66)
+        )
+    )
+    skirt = (
+        light & ~(hand | top)
+        & hue_in_range(h, 330.0, 32.0) & (s >= 0.15) & (l <= 0.42)
+    )
+
+    owner: Dict[Tuple[int, int], int] = {}
+    queue: deque[Tuple[int, int]] = deque()
+    bottom_seeds: List[Tuple[int, int]] = []
+    for y in range(y_min, y_max + 1):
+        for x in range(CELL_W):
+            outer = x <= left or x >= right
+            if hand[y, x] or top[y, x]:
+                owner[(y, x)] = 1
+                queue.append((y, x))
+            elif skirt[y, x] and not outer and start <= y <= end:
+                owner[(y, x)] = 2
+                bottom_seeds.append((y, x))
+    queue.extend(bottom_seeds)
+    while queue:
+        y, x = queue.popleft()
+        for dy, dx in ((0, -1), (0, 1), (-1, 0), (1, 0)):
+            ny, nx = y + dy, x + dx
+            if not (y_min <= ny <= y_max and 0 <= nx < CELL_W):
+                continue
+            if (ny, nx) in owner or not alpha[ny, nx]:
+                continue
+            if not (nx <= left or nx >= right):
+                continue
+            owner[(ny, nx)] = owner[(y, x)]
+            queue.append((ny, nx))
+
+    mask = np.zeros((CELL_H, CELL_W), dtype=bool)
+    for (y, x), value in owner.items():
+        if value == 2 and start <= y <= end and (x <= left or x >= right):
+            mask[y, x] = True
+    return mask
+
+
+def replace_legacy_top_remnants(
+    cell: np.ndarray,
+    presentation: str,
+    row: int,
+    cell_region: Dict[str, Any],
+) -> None:
+    """Fill remnants of the base top below the waist cut with the bottom beneath them.
+
+    Mirrors replaceLegacyTopRemnants in src/engine/nb3OutfitRecolor.ts.
+    """
+    source = cell.copy()
+    h, s, l = rgb_to_hsl_numpy(source[..., :3])
+    alpha = source[..., 3] > 0
+    yy, xx = np.indices((CELL_H, CELL_W))
+    cls = _classify_base_garments(source, presentation, row)
+    if presentation == "male":
+        is_top = cls["top"] & alpha
+    else:
+        back = row >= 2
+        hair_max = 74 if back else 66
+        hair = np.zeros((CELL_H, CELL_W), dtype=bool)
+        hair_zone = (yy <= hair_max) & (yy >= 2)
+        chest = (xx >= 35) & (xx <= 61) & (yy >= 52) & (h >= 20) & (s < 0.32)
+        if back:
+            chest[:] = False
+        hair |= hair_zone & hue_in_range(h, 338.0, 25.0) & (s >= 0.24) & (l >= 0.185) & (l <= 0.55) & (~chest)
+        highlight = (
+            hair_zone & (yy <= 62)
+            & (h >= 12.0) & (h <= 23.0)
+            & (s >= 0.34) & (l >= 0.52) & (l <= 0.64)
+            & (back | (yy <= 28) | (xx <= 34) | (xx >= 61))
+        )
+        is_top = (
+            (yy >= 46) & (yy <= 92)
+            & (
+                ((l >= 0.80) & hue_in_range(h, 24.0, 68.0))
+                | (hue_in_range(h, 22.0, 56.0) & (l >= 0.48) & (s <= 0.68))
+                | ((yy >= 50) & (yy <= 88) & (l >= 0.66) & (s <= 0.26))
+                | (
+                    (yy >= 52) & (yy <= 90) & hue_in_range(h, 16.0, 44.0)
+                    & (l >= 0.33) & (l < 0.50) & (s <= 0.38)
+                    & (not back or yy > 66)
+                )
+            )
+            & alpha & (l >= 0.175) & (~hair) & (~highlight)
+        )
+    is_bottom = cls["bottom"] & alpha
+
+    mask = build_cell_region_mask(cell_region, "top")
+    start = int(cell_region["waistY"]) + max(0, int(cell_region.get("overlapPx", 2))) // 2
+    end = min(CELL_H, start + 9)
+    limit = min(CELL_H, start + 14)
+    for x in range(CELL_W):
+        for y in range(start, end):
+            if mask[y, x] or cell[y, x, 3] == 0 or not is_top[y, x]:
+                continue
+            replacement = None
+            for k in range(y + 1, limit):
+                if is_bottom[k, x]:
+                    replacement = cell[k, x].copy()
+                    break
+            if replacement is None:
+                cell[y, x] = 0
+            else:
+                cell[y, x] = replacement
+
+
+def find_top_hem_extension(
+    cell: np.ndarray,
+    base: np.ndarray,
+    cell_region: Dict[str, Any],
+    mask: np.ndarray,
+    start_y: int,
+) -> np.ndarray:
+    """Continue each torso column below the nominal waist line to the generated top's hem.
+
+    Generated tops rarely end exactly on the base waist line. Cutting them there leaves
+    a straight cut edge. This walks downward a few rows per column while the generated
+    pixel matches the colors of the generated torso better than the colors of the lower
+    body, then includes the dark outline of the hem. Lower-body pixels are never taken,
+    so the top can still be combined with any bottom.
+    """
+    extension = np.zeros((CELL_H, CELL_W), dtype=bool)
+    limit = min(CELL_H, int(cell_region["shoeTopY"]) - 1, start_y + TOP_HEM_SEARCH_PX)
+    if start_y <= 0 or limit <= start_y:
+        return extension
+    hip = cell_region.get("hipX")
+    if hip is not None:
+        x0, x1 = int(hip[0]), int(hip[1])
+    else:
+        x0 = int(cell_region["leftArmMaxX"]) + 1
+        x1 = int(cell_region["rightArmMinX"]) - 1
+    x0, x1 = max(0, x0 - 1), min(CELL_W - 1, x1 + 1)
+
+    yy, xx = np.indices((CELL_H, CELL_W))
+    central = (xx >= x0) & (xx <= x1)
+    neck_y = int(cell_region["neckY"])
+    waist_y = int(cell_region["waistY"])
+    top_sample = (yy >= neck_y + 8) & (yy < waist_y - 5) & central & (cell[..., 3] > 200)
+    bottom_band = (yy >= limit) & (yy < min(CELL_H, int(cell_region["shoeTopY"]), limit + 14)) & central
+    top_palette = _palette(cell[top_sample], 40)
+    bottom_palette = _palette(
+        np.concatenate(
+            [cell[bottom_band & (cell[..., 3] > 200)], base[bottom_band & (base[..., 3] > 200)]],
+            axis=0,
+        ),
+        32,
+    )
+    if len(top_palette) == 0 or len(bottom_palette) == 0:
+        return extension
+
+    band = cell[start_y:limit, x0 : x1 + 1, :3]
+    to_top = _nearest_color_distance(band, top_palette)
+    to_bottom = _nearest_color_distance(band, bottom_palette)
+    is_top = (to_top + 12.0 < to_bottom) & (to_top < 70.0)
+    luminance = band.astype(np.float32) @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
+
+    for x in range(x0, x1 + 1):
+        if not (mask[start_y - 1, x] and cell[start_y - 1, x, 3] > 0):
+            continue
+        for y in range(start_y, limit):
+            if cell[y, x, 3] == 0:
+                break
+            if is_top[y - start_y, x - x0]:
+                extension[y, x] = True
+                continue
+            if luminance[y - start_y, x - x0] < 85.0:
+                extension[y, x] = True
+            break
+    return extension & (~mask)
 
 
 def extract_region_sheet(
@@ -806,6 +1043,15 @@ def extract_region_sheet(
                 )
                 opaque = cell[..., 3] > 0
                 patch_mask = mask & opaque
+                if slot == "top" and base_sheet is not None:
+                    start_y = int(cell_region["waistY"]) + cell_overlap // 2 + max(0, extend_below)
+                    patch_mask = patch_mask | find_top_hem_extension(
+                        cell,
+                        get_cell(to_rgba_array(base_sheet), row, col),
+                        cell_region,
+                        mask,
+                        start_y,
+                    )
             elif slot == "hair_front":
                 hair_comp = _extract_hair_component_mask(cell, presentation, row, cell_region)
                 top_mask = build_cell_region_mask(

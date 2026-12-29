@@ -157,7 +157,10 @@
       ],
       "group": "classic",
       "paletteHint": "#5B9E8D",
-      "sheets": {}
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_top_sage-knit_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_top_sage-knit_nb3_4x3.png"
+      }
     },
     {
       "id": "cream-cardigan",
@@ -169,7 +172,10 @@
       ],
       "group": "classic",
       "paletteHint": "#EAE0D0",
-      "sheets": {}
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_top_cream-cardigan_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_top_cream-cardigan_nb3_4x3.png"
+      }
     },
     {
       "id": "terracotta-hoodie",
@@ -181,7 +187,10 @@
       ],
       "group": "classic",
       "paletteHint": "#C46D53",
-      "sheets": {}
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_top_terracotta-hoodie_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_top_terracotta-hoodie_nb3_4x3.png"
+      }
     },
     {
       "id": "espresso-tee",
@@ -208,7 +217,10 @@
       ],
       "group": "classic",
       "paletteHint": "#537391",
-      "sheets": {}
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_top_denim-overshirt_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_top_denim-overshirt_nb3_4x3.png"
+      }
     },
     {
       "id": "oat-turtleneck",
@@ -220,7 +232,10 @@
       ],
       "group": "classic",
       "paletteHint": "#D89B62",
-      "sheets": {}
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_top_oat-turtleneck_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_top_oat-turtleneck_nb3_4x3.png"
+      }
     },
     {
       "id": "charcoal-trousers",
@@ -232,7 +247,10 @@
       ],
       "group": "classic",
       "paletteHint": "#3B3635",
-      "sheets": {}
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_bottom_charcoal-trousers_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_bottom_charcoal-trousers_nb3_4x3.png"
+      }
     },
     {
       "id": "indigo-jeans",
@@ -259,7 +277,10 @@
       ],
       "group": "classic",
       "paletteHint": "#B48D63",
-      "sheets": {}
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_bottom_camel-chinos_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_bottom_camel-chinos_nb3_4x3.png"
+      }
     },
     {
       "id": "pleated-skirt",
@@ -271,7 +292,10 @@
       ],
       "group": "classic",
       "paletteHint": "#6E4C52",
-      "sheets": {}
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_bottom_pleated-skirt_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_bottom_pleated-skirt_nb3_4x3.png"
+      }
     },
     {
       "id": "olive-joggers",
