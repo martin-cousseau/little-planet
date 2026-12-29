@@ -2,6 +2,7 @@
 
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -14,14 +15,16 @@ import { worldToScreen, type CameraState } from '@/engine/isoMath';
 import { getElevationAt, type WalkGrid } from '@/engine/pathfinding';
 import { MailIcon, PencilIcon, PinIcon } from '@/hud/icons';
 import { useNowTick } from '@/hud/useNowTick';
+import { readSafeAreaInsets, useVisualViewportInset } from '@/hud/useVisualViewportInset';
 import { audioEngine } from '@/lib/audio';
 import type { MapPinnedNote } from '@/lib/supabase/client';
 import { useWorldStore } from '@/store/worldStore';
 import { useBuildStore } from '../build/buildStore';
 import { WORLD_PIXELS } from '../build/furnitureArt';
 import { TrashIcon } from '../shared/icons';
-import { useCameraTransform, type WorldView } from '../shared/worldView';
+import { deriveCamera, useCameraTransform, type WorldView } from '../shared/worldView';
 import {
+  clampPinEditCardShift,
   createInitialExpansionSnapshot,
   formatPinRemainingTime,
   getPinBubbleDomScale,
@@ -31,6 +34,7 @@ import {
   PIN_ACTION_ICON_WORLD,
   PIN_BUBBLE_HEADER_ICON_WORLD,
   PIN_COLLAPSED_ICON_WORLD,
+  PIN_EDIT_CARD_EST_HEIGHT_CSS,
   PIN_MAX_LENGTH,
   PIN_PREVIEW_ICON_WORLD,
   sanitizePinText,
@@ -64,6 +68,8 @@ interface PinCardProps {
   interactive: boolean;
   nowMs: number;
   elevation: number;
+  view: RefObject<WorldView | null>;
+  keyboardInset: number;
   onStartEdit: (pinId: string) => void;
   onCancelEdit: () => void;
   onSaveEdit: (pinId: string, text: string) => Promise<boolean>;
@@ -78,6 +84,8 @@ function MapPinItem({
   interactive,
   nowMs,
   elevation,
+  view,
+  keyboardInset,
   onStartEdit,
   onCancelEdit,
   onSaveEdit,
@@ -85,6 +93,11 @@ function MapPinItem({
 }: PinCardProps) {
   const [draft, setDraft] = useState(pin.text);
   const [submitting, setSubmitting] = useState(false);
+  const [editShift, setEditShift] = useState<{ shiftY: number; detached: boolean }>({
+    shiftY: 0,
+    detached: false,
+  });
+  const articleRef = useRef<HTMLElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
@@ -100,6 +113,68 @@ function MapPinItem({
       });
     }
   }, [isEditing, pin.text]);
+
+  // Keep the inline edit card above the iOS keyboard and clear of the top safe bar,
+  // sharing the same vertical viewport clamping band as the pin placement composer.
+  useLayoutEffect(() => {
+    if (!isEditing) return;
+
+    const computeShift = () => {
+      let anchorScreen: { x: number; y: number } | null = null;
+      if (view.current) {
+        const camera = deriveCamera(view.current);
+        if (Number.isFinite(camera.zoom) && camera.zoom > 0) {
+          const screen = worldToScreen(
+            { x: pin.world_x, y: pin.world_y, z: elevation },
+            camera,
+          );
+          if (Number.isFinite(screen.x) && Number.isFinite(screen.y)) {
+            anchorScreen = screen;
+          }
+        }
+      }
+
+      const cardEl = articleRef.current;
+      const cardRect = cardEl?.getBoundingClientRect();
+      const cardHeight =
+        cardEl && cardEl.offsetHeight > 0
+          ? cardEl.offsetHeight
+          : cardRect && cardRect.height > 0
+            ? cardRect.height
+            : PIN_EDIT_CARD_EST_HEIGHT_CSS;
+      const safeInsets = readSafeAreaInsets();
+      const clamped = clampPinEditCardShift({
+        anchorScreen,
+        viewportHeight: window.innerHeight,
+        keyboardInset,
+        safeTop: safeInsets.top,
+        safeBottom: safeInsets.bottom,
+        cardHeight,
+      });
+
+      setEditShift((prev) =>
+        prev.shiftY === clamped.shiftY && prev.detached === clamped.detached
+          ? prev
+          : { shiftY: clamped.shiftY, detached: clamped.detached },
+      );
+    };
+
+    computeShift();
+    window.addEventListener('resize', computeShift);
+    window.addEventListener('orientationchange', computeShift);
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && articleRef.current) {
+      observer = new ResizeObserver(computeShift);
+      observer.observe(articleRef.current);
+    }
+
+    return () => {
+      window.removeEventListener('resize', computeShift);
+      window.removeEventListener('orientationchange', computeShift);
+      observer?.disconnect();
+    };
+  }, [isEditing, keyboardInset, pin.world_x, pin.world_y, elevation, view]);
 
   const origin = worldToScreen({ x: pin.world_x, y: pin.world_y, z: elevation }, WORLD_PIXELS);
   const depth = Math.round((pin.world_x + pin.world_y) * 100);
@@ -166,9 +241,16 @@ function MapPinItem({
       >
         {expanded ? (
           <article
+            ref={articleRef}
             data-testid="map-pin-expanded"
             data-pin-id={pin.id}
             data-pin-scale-mode={isEditing ? 'editing-unzoomed' : 'bubble-scaled'}
+            data-keyboard-lift={isEditing && editShift.shiftY !== 0 ? editShift.shiftY : undefined}
+            style={
+              isEditing && editShift.shiftY !== 0
+                ? ({ '--pin-edit-lift-y': `${editShift.shiftY}px` } as CSSProperties)
+                : undefined
+            }
             onPointerDown={stopWorldEvent}
             onPointerUp={stopWorldEvent}
             onTouchStart={stopWorldEvent}
@@ -213,14 +295,14 @@ function MapPinItem({
               </div>
 
               {isOwn && !isEditing && (
-                <div className="flex shrink-0 items-center gap-[2px]">
+                <div className="flex shrink-0 items-center gap-1.5">
                   <button
                     type="button"
                     data-testid="map-pin-edit-button"
                     onClick={() => onStartEdit(pin.id)}
                     aria-label="Edit pinned note"
                     title="Edit note"
-                    className="lp-pin-action-btn flex h-6 w-6 items-center justify-center rounded-full text-[#5d4639] transition-colors hover:bg-[#2a1d18]/10 active:scale-95"
+                    className="lp-pin-action-btn lp-pin-action-btn-left flex h-6 w-6 items-center justify-center rounded-full text-[#5d4639] transition-colors hover:bg-[#2a1d18]/10 active:scale-95"
                   >
                     <PencilIcon size={PIN_ACTION_ICON_WORLD} />
                   </button>
@@ -230,7 +312,7 @@ function MapPinItem({
                     onClick={() => void onDelete(pin.id)}
                     aria-label="Delete pinned note"
                     title="Delete note"
-                    className="lp-pin-action-btn flex h-6 w-6 items-center justify-center rounded-full text-[#8d3c32] transition-colors hover:bg-[#c84f40]/15 active:scale-95"
+                    className="lp-pin-action-btn lp-pin-action-btn-right flex h-6 w-6 items-center justify-center rounded-full text-[#8d3c32] transition-colors hover:bg-[#c84f40]/15 active:scale-95"
                   >
                     <TrashIcon size={PIN_ACTION_ICON_WORLD} />
                   </button>
@@ -261,14 +343,14 @@ function MapPinItem({
                         setDraft(pin.text);
                         onCancelEdit();
                       }}
-                      className="rounded-full px-2.5 py-1 text-[11px] font-medium text-[#6e5648] transition-colors hover:bg-[#2a1d18]/8"
+                      className="inline-flex min-h-11 items-center justify-center rounded-full px-3 py-1 text-[11px] font-medium text-[#6e5648] transition-colors hover:bg-[#2a1d18]/8 sm:min-h-8"
                     >
                       Cancel
                     </button>
                     <button
                       type="submit"
                       disabled={!canSave}
-                      className="rounded-full bg-[#2a1d18] px-3 py-1 text-[11px] font-semibold text-[#fbf4e6] transition-opacity hover:opacity-90 disabled:opacity-40"
+                      className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#2a1d18] px-3.5 py-1 text-[11px] font-semibold text-[#fbf4e6] transition-opacity hover:opacity-90 disabled:opacity-40 sm:min-h-8"
                     >
                       Save
                     </button>
@@ -288,7 +370,7 @@ function MapPinItem({
               aria-hidden="true"
               className={`lp-pin-card-tail pointer-events-none absolute -translate-x-1/2 rotate-45 ${
                 isEditing ? '-bottom-[5px] h-2.5 w-2.5' : '-bottom-[4px] h-2 w-2'
-              }`}
+              } ${isEditing && editShift.detached ? 'opacity-0' : ''}`}
             />
           </article>
         ) : (
@@ -342,6 +424,7 @@ export function MapPinsOverlay({ view, grid }: MapPinsOverlayProps) {
 
   const actorId = userId ?? LOCAL_PIN_AUTHOR_ID;
   const nowMs = useNowTick(pins.length > 0);
+  const keyboardInset = useVisualViewportInset(editingPinId !== null);
 
   const expansionRef = useRef<PinExpansionSnapshot>(createInitialExpansionSnapshot());
   const lastHydratedEpochRef = useRef<number>(-1);
@@ -410,6 +493,8 @@ export function MapPinsOverlay({ view, grid }: MapPinsOverlayProps) {
           interactive={interactive}
           nowMs={nowMs}
           elevation={getElevationAt(grid, pin.world_x, pin.world_y)}
+          view={view}
+          keyboardInset={editingPinId === pin.id ? keyboardInset : 0}
           onStartEdit={startEditing}
           onCancelEdit={cancelEditing}
           onSaveEdit={updatePin}

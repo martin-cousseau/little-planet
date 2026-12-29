@@ -1,9 +1,20 @@
 // @vitest-environment happy-dom
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { createElement } from 'react';
+import { act, createElement, createRef } from 'react';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FeedbackModal } from '@/features/feedback/FeedbackModal';
+import { MoodBoostToast } from '@/features/interactions/MoodBoostToast';
+import { PartnerActionMenu } from '@/features/interactions/PartnerActionMenu';
+import { EphemeralMoodPicker } from '@/features/mood/EphemeralMoodPicker';
+import { Phase23Layer } from '@/features/Phase23Layer';
+import { RewardsPopover } from '@/features/rewards/RewardsPopover';
+import { mockProxy } from '@/features/shared/__tests__/server';
+import { DrawerBody, GlassDrawer } from '@/features/shared/ui';
+import type { WorldView } from '@/features/shared/worldView';
+import { buildWalkGrid } from '@/engine/pathfinding';
+import { SUNLIT_STATIONS } from '@/engine/sunlitHubData';
 import {
   buildCharacterInspectorViewModel,
   CharacterInspectorCard,
@@ -18,6 +29,12 @@ import type { DailyTask, ProjectGoal } from '@/lib/supabase/client';
 import { DEFAULT_OUTFIT, useWorldStore, type CoupleSession } from '@/store/worldStore';
 import { useTasksStore } from '@/stores/useTasksStore';
 import { EspressoHud } from '../EspressoHud';
+import {
+  KEYBOARD_INSET_CSS_VAR,
+  KEYBOARD_OPEN_ATTR,
+  readSafeAreaInsets,
+  VisualViewportInsetSync,
+} from '../useVisualViewportInset';
 
 const ROOT = process.cwd();
 const MIN = 60_000;
@@ -224,34 +241,6 @@ interface AllowlistEntry {
  * audit defect ID. Delete or shrink entries as each follow-up sub-issue lands.
  */
 const KNOWN_VIOLATIONS: Record<string, readonly AllowlistEntry[]> = {
-  'QA-14': [
-    {
-      rule: 'small-button-without-hit-area',
-      file: 'src/features/Phase23Layer.tsx',
-      count: 3,
-      note: '40px station pill and world tools dock buttons',
-    },
-    {
-      rule: 'small-button-without-hit-area',
-      file: 'src/features/pins/PinPlacementUi.tsx',
-      count: 1,
-      note: '28px pin composer close button',
-    },
-    {
-      rule: 'small-button-without-hit-area',
-      file: 'src/hud/EspressoHud.tsx',
-      count: 4,
-      note: '40px emote button and 36px chat bar buttons',
-    },
-  ],
-  'QA-26': [
-    {
-      rule: 'small-button-without-hit-area',
-      file: 'src/features/feedback/FeedbackModal.tsx',
-      count: 1,
-      note: '32px feedback dialog close button',
-    },
-  ],
 };
 
 function walkTsxFiles(dir: string): string[] {
@@ -1620,6 +1609,389 @@ describe('responsive Goals & Daily Tasks guardrails (LIT-134)', () => {
       } finally {
         await view.unmount();
       }
+    }
+  });
+});
+
+type FakeVisualViewport = EventTarget & { height: number; offsetTop: number; scale: number };
+
+function installFakeVisualViewport(height: number, layoutHeight = 844): FakeVisualViewport {
+  const vv = new EventTarget() as FakeVisualViewport;
+  vv.height = height;
+  vv.offsetTop = 0;
+  vv.scale = 1;
+  Object.defineProperty(window, 'visualViewport', { value: vv, configurable: true });
+  Object.defineProperty(window, 'innerHeight', { value: layoutHeight, configurable: true });
+  return vv;
+}
+
+describe('HUD overlays, shared keyboard inset, and tap-target guardrails (LIT-132 / LIT-133)', () => {
+  afterEach(() => {
+    document.documentElement.style.removeProperty(KEYBOARD_INSET_CSS_VAR);
+    document.documentElement.style.removeProperty('--safe-top');
+    document.documentElement.removeAttribute(KEYBOARD_OPEN_ATTR);
+    vi.unstubAllGlobals();
+  });
+
+  it('positions floating overlays clear of the Daily Tasks button with a short-landscape fallback while keeping RewardsPopover anchored to the coin pill (QA-10)', async () => {
+    const css = readFileSync(path.resolve(ROOT, 'app/globals.css'), 'utf8');
+    expect(css).toContain('--vv-inset-bottom: 0px;');
+    expect(css).toContain('--lp-hud-overlay-top: calc(var(--safe-top) + 64px);');
+    expect(css).toContain('--lp-hud-floating-top: calc(var(--safe-top) + 110px);');
+    expect(css).toMatch(
+      /@media \(max-height: 520px\)\s*\{\s*:root\s*\{\s*--lp-hud-floating-top:\s*var\(--lp-hud-overlay-top\);\s*\}\s*\}/,
+    );
+    expect(css).toMatch(/\.lp-reward-toast-wrap\s*\{[^}]*top:\s*var\(--lp-hud-floating-top\);/);
+
+    // MoodBoostToast shares the lower floating lane beneath Daily Tasks.
+    const moodView = await mount(
+      createElement(MoodBoostToast, {
+        toast: { id: 'toast-1', title: 'Mood boosted', subtitle: 'Happy +1', createdAt: BASE_NOW },
+        onDismiss: vi.fn(),
+      }),
+    );
+    try {
+      const toastEl = document.querySelector<HTMLElement>('[data-testid="mood-boost-toast"]');
+      expect(toastEl).not.toBeNull();
+      expect(toastEl!.style.top).toBe('var(--lp-hud-floating-top)');
+    } finally {
+      await moodView.unmount();
+    }
+
+    // RewardsPopover stays anchored directly beneath CoinHudPill (modal backdrop dropdown).
+    const triggerRef = createRef<HTMLButtonElement | null>();
+    const rewardsView = await mount(
+      createElement(RewardsPopover, {
+        id: 'rewards-test',
+        triggerRef,
+        onClose: vi.fn(),
+        onOpenCheckIn: vi.fn(),
+      }),
+    );
+    try {
+      const popover = document.querySelector<HTMLElement>('[data-testid="rewards-popover"]');
+      expect(popover).not.toBeNull();
+      expect(popover!.style.top).toBe('var(--lp-hud-overlay-top)');
+    } finally {
+      await rewardsView.unmount();
+    }
+  });
+
+  it('keeps bottom status notices clear of the right-hand HUD button stack (QA-13)', () => {
+    const stageSource = readFileSync(path.resolve(ROOT, 'src/components/WorldStage.tsx'), 'utf8');
+    const pinUiSource = readFileSync(
+      path.resolve(ROOT, 'src/features/pins/PinPlacementUi.tsx'),
+      'utf8',
+    );
+    expect(stageSource).not.toContain('max-w-[calc(100vw-28px)]');
+    expect(stageSource).toContain('max-w-[calc(100vw-var(--safe-left)-var(--safe-right)-90px)]');
+    expect(pinUiSource).not.toContain('max-w-[calc(100vw-28px)]');
+    expect(pinUiSource).toContain('max-w-[calc(100vw-var(--safe-left)-var(--safe-right)-152px)]');
+  });
+
+  it('mounts VisualViewportInsetSync at root layout and publishes --vv-inset-bottom & data-keyboard-open cleanly (QA-25)', async () => {
+    const layoutSource = readFileSync(path.resolve(ROOT, 'app/layout.tsx'), 'utf8');
+    expect(layoutSource).toContain('VisualViewportInsetSync');
+
+    const vv = installFakeVisualViewport(844, 844);
+    const syncView = await mount(createElement(VisualViewportInsetSync));
+    try {
+      expect(document.documentElement.style.getPropertyValue(KEYBOARD_INSET_CSS_VAR)).toBe('0px');
+      expect(document.documentElement.hasAttribute(KEYBOARD_OPEN_ATTR)).toBe(false);
+
+      // Soft keyboard opens (336px covered).
+      vv.height = 508;
+      await act(async () => {
+        vv.dispatchEvent(new Event('resize'));
+      });
+      expect(document.documentElement.style.getPropertyValue(KEYBOARD_INSET_CSS_VAR)).toBe('336px');
+      expect(document.documentElement.getAttribute(KEYBOARD_OPEN_ATTR)).toBe('true');
+
+      // Soft keyboard closes.
+      vv.height = 844;
+      await act(async () => {
+        vv.dispatchEvent(new Event('resize'));
+      });
+      expect(document.documentElement.style.getPropertyValue(KEYBOARD_INSET_CSS_VAR)).toBe('0px');
+      expect(document.documentElement.hasAttribute(KEYBOARD_OPEN_ATTR)).toBe(false);
+    } finally {
+      await syncView.unmount();
+    }
+
+    // Last subscriber unmounting cleans up inline root styles.
+    expect(document.documentElement.style.getPropertyValue(KEYBOARD_INSET_CSS_VAR)).toBe('');
+    expect(document.documentElement.hasAttribute(KEYBOARD_OPEN_ATTR)).toBe(false);
+  });
+
+  it('reads resolved safe-area insets from root CSS custom properties via readSafeAreaInsets', () => {
+    document.documentElement.style.setProperty('--safe-top', '59px');
+    expect(readSafeAreaInsets().top).toBe(59);
+  });
+
+  it('makes GlassDrawer and FeedbackModal iOS keyboard-aware using --vv-inset-bottom without double-counting (QA-25, QA-26)', async () => {
+    const vv = installFakeVisualViewport(844, 844);
+
+    // 1. GlassDrawer (side default, side wide, bottom) consumes --vv-inset-bottom and tracks keyboard state.
+    for (const cfg of [
+      { placement: 'side' as const, width: 'default' as const },
+      { placement: 'side' as const, width: 'wide' as const },
+      { placement: 'bottom' as const, width: undefined },
+    ]) {
+      const drawerProps = {
+        title: 'Test drawer',
+        placement: cfg.placement,
+        width: cfg.width,
+        onClose: vi.fn(),
+      } as unknown as Parameters<typeof GlassDrawer>[0];
+      const drawerView = await mount(
+        createElement(
+          GlassDrawer,
+          drawerProps,
+          createElement(DrawerBody, null, createElement('p', null, 'Drawer body')),
+        ),
+      );
+      try {
+        const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+        expect(dialog.className).toContain('bottom-[var(--vv-inset-bottom,0px)]');
+        expect(dialog.className).toContain(
+          'max-h-[calc(100dvh-var(--safe-top)-var(--vv-inset-bottom,0px)-16px)]',
+        );
+        expect(dialog.hasAttribute('data-keyboard-inset')).toBe(false);
+
+        vv.height = 508;
+        await act(async () => {
+          vv.dispatchEvent(new Event('resize'));
+        });
+        expect(document.documentElement.style.getPropertyValue(KEYBOARD_INSET_CSS_VAR)).toBe(
+          '336px',
+        );
+        expect(dialog.getAttribute('data-keyboard-inset')).toBe('336');
+
+        vv.height = 844;
+        await act(async () => {
+          vv.dispatchEvent(new Event('resize'));
+        });
+        expect(dialog.hasAttribute('data-keyboard-inset')).toBe(false);
+      } finally {
+        await drawerView.unmount();
+      }
+    }
+
+    // 2. FeedbackModal applies --vv-inset-bottom to bottom padding & maxHeight and enforces >=44px mobile controls.
+    const feedbackView = await mount(
+      createElement(FeedbackModal, {
+        open: true,
+        onClose: vi.fn(),
+        onSubmitFeedback: async () => ({
+          ok: true as const,
+          identifier: 'LIT-999',
+          url: 'https://linear.app/little-planet/issue/LIT-999',
+        }),
+      }),
+    );
+    try {
+      const root = document.querySelector<HTMLElement>('[role="presentation"]')!;
+      const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+      expect(root.style.paddingBottom).toContain('var(--vv-inset-bottom, 0px)');
+      expect(dialog.style.maxHeight).toContain('var(--vv-inset-bottom, 0px)');
+
+      vv.height = 524;
+      await act(async () => {
+        vv.dispatchEvent(new Event('resize'));
+      });
+      expect(root.getAttribute('data-keyboard-inset')).toBe('320');
+      expect(document.documentElement.style.getPropertyValue(KEYBOARD_INSET_CSS_VAR)).toBe('320px');
+
+      // QA-26: Close button uses shared ICON_BUTTON (36px + after:-inset-1 = 44px);
+      // category radios, Cancel, and Submit all use min-h-11 on phones.
+      const closeBtn = byLabel('Close feedback dialog')!;
+      expect(closeBtn.className).toContain('after:-inset-1');
+      expect(closeBtn.className).toContain('h-9');
+
+      const radios = [...dialog.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+      expect(radios).toHaveLength(3);
+      for (const radio of radios) {
+        expect(radio.className).toContain('min-h-11');
+      }
+
+      const cancelBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent?.trim() === 'Cancel',
+      )!;
+      const submitBtn = dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+      expect(cancelBtn.className).toContain('min-h-11');
+      expect(submitBtn.className).toContain('min-h-11');
+
+      // Submit valid feedback and verify success-view Linear link, Send another, Done are also >=44px.
+      const titleInput = dialog.querySelector<HTMLInputElement>('input[type="text"]')!;
+      const detailsInput = dialog.querySelector<HTMLTextAreaElement>('textarea')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+          titleInput,
+          'Valid title here',
+        );
+        titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(
+          detailsInput,
+          'Detailed description of the feedback item.',
+        );
+        detailsInput.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await click(submitBtn);
+
+      const linearLink = dialog.querySelector<HTMLAnchorElement>('a[href*="LIT-999"]')!;
+      expect(linearLink).not.toBeNull();
+      expect(linearLink.className).toContain('min-h-11');
+      const sendAnotherBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent?.trim() === 'Send another',
+      )!;
+      const doneBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent?.trim() === 'Done',
+      )!;
+      expect(sendAnotherBtn.className).toContain('min-h-11');
+      expect(doneBtn.className).toContain('min-h-11');
+    } finally {
+      await feedbackView.unmount();
+    }
+  });
+
+  it('enforces >=44px mobile touch targets across HUD, dock, partner menu, inspector mood, mood picker, and rewards retry (QA-14)', async () => {
+    // 1. EspressoHud chat bar buttons & emotes
+    const hudView = await mount(createElement(EspressoHud));
+    try {
+      await click(byLabel('Open chat'));
+      for (const label of ['Close chat', 'Send an emote', 'Send']) {
+        const btn = byLabel(label)!;
+        expect(btn.className, label).toContain('h-10');
+        expect(btn.className, label).toContain('after:-inset-[2px]');
+      }
+      await click(byLabel('Send an emote'));
+      const emotes = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+      expect(emotes.length).toBeGreaterThan(0);
+      for (const emote of emotes) {
+        expect(emote.className).toContain('h-11');
+        expect(emote.className).toContain('w-11');
+      }
+    } finally {
+      await hudView.unmount();
+    }
+
+    // 2. Phase23Layer world tools dock buttons & StationPill
+    const firstStation = SUNLIT_STATIONS[0]!;
+    useWorldStore.getState().setLocalPosition({
+      x: firstStation.x,
+      y: firstStation.y,
+      z: firstStation.z,
+    });
+    const grid = buildWalkGrid(24, 24, Array.from({ length: 24 }, () => Array(24).fill(0)));
+    const phaseView = await mount(
+      createElement(Phase23Layer, { rendererRef: createRef<WorldView | null>(), grid }),
+    );
+    try {
+      const dockButtons = [
+        ...document.querySelectorAll<HTMLButtonElement>('nav[aria-label="World tools"] button'),
+      ];
+      expect(dockButtons).toHaveLength(4);
+      for (const btn of dockButtons) {
+        expect(btn.className).toContain('h-11');
+        expect(btn.className).toContain('w-11');
+      }
+      const stationBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.className.includes('-translate-x-1/2'),
+      )!;
+      expect(stationBtn).not.toBeUndefined();
+      expect(stationBtn.className).toContain('h-11');
+    } finally {
+      await phaseView.unmount();
+    }
+
+    // 3. PartnerActionMenu Kiss & Profile buttons
+    const menuView = await mount(
+      createElement(PartnerActionMenu, {
+        partnerName: 'Star',
+        anchor: { x: 200, y: 300 },
+        onKiss: vi.fn(),
+        onOpenProfile: vi.fn(),
+        onClose: vi.fn(),
+      }),
+    );
+    try {
+      for (const label of ['Kiss Star', 'View Star profile']) {
+        expect(byLabel(label)!.className, label).toContain('min-h-11');
+      }
+    } finally {
+      await menuView.unmount();
+    }
+
+    // 4. CharacterInspectorCard mood Change & Clear buttons
+    const selfVm = {
+      ...buildCharacterInspectorViewModel({
+        target: 'self',
+        displayName: 'Me',
+        outfit: { ...DEFAULT_OUTFIT },
+        viewerUserId: ME_ID,
+        partnerUserId: PARTNER_ID,
+        today: '2026-12-28',
+        data: { checkins: [], goals: [], gymSessions: [] },
+      }),
+      ephemeralMood: {
+        emoji: '☕',
+        source: 'manual' as const,
+        kissStreak: 0,
+        streakExpiresAtMs: null,
+        petCount: 0,
+      },
+    };
+    const inspectorView = await mount(
+      createElement(CharacterInspectorCard, {
+        viewModel: selfVm,
+        onClose: vi.fn(),
+        onChangeMood: vi.fn(),
+        onClearMood: vi.fn(),
+      }),
+    );
+    try {
+      const moodRow = document.querySelector('[data-testid="inspector-ephemeral-mood"]')!;
+      for (const btn of moodRow.querySelectorAll<HTMLButtonElement>('button')) {
+        expect(btn.className).toContain('min-h-11');
+      }
+    } finally {
+      await inspectorView.unmount();
+    }
+
+    // 5. EphemeralMoodPicker Clear button
+    const pickerView = await mount(createElement(EphemeralMoodPicker, { onClose: vi.fn() }));
+    try {
+      const clearBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent?.trim() === 'Clear',
+      )!;
+      expect(clearBtn.className).toContain('min-h-11');
+    } finally {
+      await pickerView.unmount();
+    }
+
+    // 6. RewardsPopover Retry buttons (balance unavailable + daily check-in status unavailable)
+    mockProxy(() => {
+      throw 503;
+    });
+    usePlanetRewardsStore.getState().setScope({ spaceId: SPACE_ID, userId: ME_ID });
+    const rewardsView = await mount(
+      createElement(RewardsPopover, {
+        id: 'rewards-retry-test',
+        triggerRef: createRef<HTMLButtonElement | null>(),
+        onClose: vi.fn(),
+        onOpenCheckIn: vi.fn(),
+      }),
+    );
+    try {
+      const retryButtons = [...document.querySelectorAll<HTMLButtonElement>('button')].filter(
+        (b) => b.textContent?.trim() === 'Retry',
+      );
+      expect(retryButtons).toHaveLength(2);
+      for (const btn of retryButtons) {
+        expect(btn.className).toContain('min-h-11');
+      }
+    } finally {
+      await rewardsView.unmount();
     }
   });
 });

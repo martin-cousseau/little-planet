@@ -115,7 +115,7 @@ function StationPill() {
       key={station}
       type="button"
       onClick={() => open(panel, tab)}
-      className="lp-glass-pill lp-arrive pointer-events-auto absolute left-1/2 z-10 flex h-10 -translate-x-1/2 items-center rounded-full px-4 text-[13px] font-semibold hover:bg-[var(--lp-glass-bg-hover)]"
+      className="lp-glass-pill lp-arrive pointer-events-auto absolute left-1/2 z-10 flex h-11 -translate-x-1/2 items-center rounded-full px-4 text-[13px] font-semibold hover:bg-[var(--lp-glass-bg-hover)] sm:h-10"
       // Above the chat bar and the status line on its left.
       style={{ bottom: 'calc(var(--safe-bottom) + 108px)' }}
     >
@@ -225,7 +225,7 @@ export function Phase23Layer({ rendererRef, grid }: Phase23LayerProps) {
               aria-expanded={panel === target}
               aria-label={label}
               title={label}
-              className="flex h-10 w-10 items-center justify-center rounded-full text-[var(--lp-glass-muted)] transition-colors hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)] aria-expanded:bg-[var(--lp-cream)] aria-expanded:text-[var(--lp-espresso)]"
+              className="flex h-11 w-11 items-center justify-center rounded-full text-[var(--lp-glass-muted)] transition-colors hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)] aria-expanded:bg-[var(--lp-cream)] aria-expanded:text-[var(--lp-espresso)] sm:h-10 sm:w-10"
             >
               <Icon />
             </button>
@@ -236,7 +236,7 @@ export function Phase23Layer({ rendererRef, grid }: Phase23LayerProps) {
             aria-expanded={gymOpen}
             aria-label="Gym"
             title="Gym"
-            className="flex h-10 w-10 items-center justify-center rounded-full text-[var(--lp-glass-muted)] transition-colors hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)] aria-expanded:bg-[var(--lp-cream)] aria-expanded:text-[var(--lp-espresso)]"
+            className="flex h-11 w-11 items-center justify-center rounded-full text-[var(--lp-glass-muted)] transition-colors hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)] aria-expanded:bg-[var(--lp-cream)] aria-expanded:text-[var(--lp-espresso)] sm:h-10 sm:w-10"
           >
             <DumbbellIcon />
           </button>

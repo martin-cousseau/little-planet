@@ -29,6 +29,7 @@ import type { WorldView } from '@/features/shared/worldView';
 import {
   buildPinsChannelName,
   clampPinComposerPosition,
+  clampPinEditCardShift,
   createInitialExpansionSnapshot,
   createPinStore,
   type PinStoreApi,
@@ -57,6 +58,7 @@ import {
   PIN_COMPOSER_EDGE_MARGIN_PX,
   PIN_COMPOSER_EST_HEIGHT_CSS,
   PIN_COMPOSER_TOP_CLEARANCE_PX,
+  PIN_EDIT_CARD_EST_HEIGHT_CSS,
   PIN_EDIT_CARD_WIDTH_CSS,
   PIN_EXPAND_RADIUS,
   PIN_PREVIEW_DIAMETER_WORLD,
@@ -1438,6 +1440,237 @@ describe('zoom-scaled pin sizing relative to mood emojis (LIT-137)', () => {
         '';
       expect(cardScaledClampBlock).toContain('--lp-pin-bubble-scale');
       expect(cardScaledClampBlock).toContain('--pin-sx');
+    } finally {
+      await mounted.unmount();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 8. Responsive pin banner, safe-top composer, keyboard-aware edit & tap targets (LIT-132)
+// ---------------------------------------------------------------------------
+
+describe('pin banner, safe-top composer measurement, keyboard-aware inline edit, and tap targets (LIT-132)', () => {
+  afterEach(() => {
+    document.documentElement.style.removeProperty('--safe-top');
+    document.documentElement.style.removeProperty('--vv-inset-bottom');
+    document.documentElement.removeAttribute('data-keyboard-open');
+    vi.unstubAllGlobals();
+  });
+
+  it('uses short non-truncated banner copy at --lp-hud-floating-top with >=44px Cancel button (QA-06, QA-10, QA-14)', async () => {
+    const viewRef = createRef<WorldView | null>();
+    viewRef.current = makeStubView();
+    const grid = makeStubGrid();
+
+    usePinStore.getState().enterPlacementMode();
+    const mounted = await mount(createElement(PinPlacementUi, { view: viewRef, grid }));
+    try {
+      const banner = document.querySelector<HTMLElement>('[data-testid="pin-placement-banner"]')!;
+      expect(banner).not.toBeNull();
+      expect(banner.style.top).toBe('var(--lp-hud-floating-top)');
+
+      const label = banner.querySelector('span')!;
+      expect(label.textContent).toBe('Tap the map to pin a note');
+      expect(label.className).toContain('min-w-0');
+      expect(label.className).not.toContain('truncate');
+
+      const cancelBtn = byLabel('Cancel pin placement')!;
+      expect(cancelBtn.className).toContain('min-h-11');
+    } finally {
+      await mounted.unmount();
+    }
+  });
+
+  it('clears notched iPhone --safe-top and dynamically measures composer height via ResizeObserver (QA-11, QA-14)', async () => {
+    // Pure helper verification across notched iPhone 390×844 (safeTop 47) and 402×874 (safeTop 59).
+    const notched390 = clampPinComposerPosition({
+      anchorScreen: { x: 195, y: 120 },
+      zoom: 1,
+      viewportWidth: 390,
+      viewportHeight: 844,
+      safeTop: 47,
+      keyboardInset: 336,
+      composerHeight: 212,
+    });
+    expect(notched390.top).toBeGreaterThanOrEqual(47 + PIN_COMPOSER_TOP_CLEARANCE_PX);
+    expect(notched390.top + 212).toBeLessThanOrEqual(844 - 336 - 12);
+
+    const notched402 = clampPinComposerPosition({
+      anchorScreen: { x: 201, y: 90 },
+      zoom: 1,
+      viewportWidth: 402,
+      viewportHeight: 874,
+      safeTop: 59,
+      keyboardInset: 336,
+      composerHeight: 220,
+    });
+    expect(notched402.top).toBeGreaterThanOrEqual(59 + PIN_COMPOSER_TOP_CLEARANCE_PX);
+
+    // Component integration: safe-top + ResizeObserver dynamic height update + >=44px composer buttons.
+    const callbacks: ResizeObserverCallback[] = [];
+    class StubResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        callbacks.push(cb);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', StubResizeObserver);
+    document.documentElement.style.setProperty('--safe-top', '59px');
+    Object.defineProperty(window, 'innerWidth', { value: 402, configurable: true });
+    Object.defineProperty(window, 'innerHeight', { value: 874, configurable: true });
+
+    const camera: CameraState = { originX: 201, originY: 160, zoom: 1 };
+    const viewRef = createRef<WorldView | null>();
+    viewRef.current = {
+      screenToWorld: (screen, z = 0) => screenToWorld(screen, camera, z),
+      pickTile: () => ({ x: 0, y: 0, z: 0 }),
+      pickPet: () => null,
+    };
+    const grid = makeStubGrid();
+
+    usePinStore.getState().enterPlacementMode();
+    usePinStore.getState().setPendingPoint({ x: 0, y: 0 });
+    const mounted = await mount(createElement(PinPlacementUi, { view: viewRef, grid }));
+    try {
+      const composer = document.querySelector<HTMLElement>('[data-testid="pin-composer"]')!;
+      expect(composer).not.toBeNull();
+      expect(Number.parseFloat(composer.style.top)).toBeGreaterThanOrEqual(
+        59 + PIN_COMPOSER_TOP_CLEARANCE_PX,
+      );
+
+      // Simulate measured card height growing via ResizeObserver when anchored mid-screen.
+      let cardHeight = 200;
+      vi.spyOn(composer, 'getBoundingClientRect').mockImplementation(() => ({
+        width: 296,
+        height: cardHeight,
+        top: 0,
+        left: 0,
+        right: 296,
+        bottom: cardHeight,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }));
+      camera.originY = 480;
+      await act(async () => {
+        for (const cb of callbacks) cb([], {} as ResizeObserver);
+      });
+      const topAt200 = Number.parseFloat(composer.style.top);
+
+      cardHeight = 248;
+      await act(async () => {
+        for (const cb of callbacks) cb([], {} as ResizeObserver);
+      });
+      const topAt248 = Number.parseFloat(composer.style.top);
+      expect(topAt248).toBe(topAt200 - 48);
+
+      // QA-14 composer tap targets: close uses ICON_BUTTON (after:-inset-1), Cancel & Validate use min-h-11.
+      const closeBtn = byLabel('Close note composer')!;
+      expect(closeBtn.className).toContain('after:-inset-1');
+      const cancelBtn = [...composer.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent?.trim() === 'Cancel',
+      )!;
+      const submitBtn = composer.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+      expect(cancelBtn.className).toContain('min-h-11');
+      expect(submitBtn.className).toContain('min-h-11');
+    } finally {
+      await mounted.unmount();
+    }
+  });
+
+  it('lifts inline map pin editing above the iOS keyboard and below safe-top while preserving LIT-137 scaling (QA-12, QA-14)', async () => {
+    // Pure helper: low pin lifts above keyboard; high pin clamps below safeTop + 68.
+    const lowPin = clampPinEditCardShift({
+      anchorScreen: { x: 195, y: 740 },
+      viewportHeight: 844,
+      keyboardInset: 336,
+      safeTop: 47,
+      cardHeight: PIN_EDIT_CARD_EST_HEIGHT_CSS,
+    });
+    expect(lowPin.shiftY).toBeLessThan(0);
+    expect(lowPin.detached).toBe(true);
+    expect(lowPin.top! + PIN_EDIT_CARD_EST_HEIGHT_CSS).toBeLessThanOrEqual(844 - 336 - 12);
+    expect(lowPin.top!).toBeGreaterThanOrEqual(47 + PIN_COMPOSER_TOP_CLEARANCE_PX);
+
+    const topPin = clampPinEditCardShift({
+      anchorScreen: { x: 195, y: 140 },
+      viewportHeight: 844,
+      keyboardInset: 0,
+      safeTop: 59,
+      cardHeight: 180,
+    });
+    expect(topPin.shiftY).toBeGreaterThan(0);
+    expect(topPin.top!).toBe(59 + PIN_COMPOSER_TOP_CLEARANCE_PX);
+
+    // Component integration in MapPinsOverlay: live visualViewport resize lifts the inline edit card.
+    const vv = new EventTarget() as EventTarget & { height: number; offsetTop: number; scale: number };
+    vv.height = 844;
+    vv.offsetTop = 0;
+    vv.scale = 1;
+    Object.defineProperty(window, 'visualViewport', { value: vv, configurable: true });
+    Object.defineProperty(window, 'innerHeight', { value: 844, configurable: true });
+    document.documentElement.style.setProperty('--safe-top', '47px');
+
+    const camera: CameraState = { originX: 195, originY: 740, zoom: 1 };
+    const viewRef = createRef<WorldView | null>();
+    viewRef.current = {
+      screenToWorld: (screen, z = 0) => screenToWorld(screen, camera, z),
+      pickTile: () => ({ x: 0, y: 0, z: 0 }),
+      pickPet: () => null,
+    };
+    const grid = makeStubGrid();
+    const expires_at = new Date(Date.now() + PIN_TTL_MS).toISOString();
+
+    useWorldStore.setState({ userId: 'user-me' });
+    useWorldStore.getState().setLocalPosition({ x: 0, y: 0, z: 0 });
+    usePinStore.setState({
+      mode: 'local',
+      userId: 'user-me',
+      pins: [makePin({ id: 'low-pin', user_id: 'user-me', world_x: 0, world_y: 0, expires_at })],
+      hydratedEpoch: 1,
+    });
+
+    const mounted = await mount(createElement(MapPinsOverlay, { view: viewRef, grid }));
+    try {
+      const card = document.querySelector<HTMLElement>(
+        '[data-testid="map-pin-expanded"][data-pin-id="low-pin"]',
+      )!;
+      const editBtn = card.querySelector<HTMLElement>('[data-testid="map-pin-edit-button"]')!;
+      const deleteBtn = card.querySelector<HTMLElement>('[data-testid="map-pin-delete-button"]')!;
+      // Directional non-overlapping expanded hit areas preserve LIT-137 h-6 w-6 visual buttons.
+      expect(editBtn.className).toContain('lp-pin-action-btn-left');
+      expect(deleteBtn.className).toContain('lp-pin-action-btn-right');
+
+      await click(editBtn);
+      expect(card.dataset.pinScaleMode).toBe('editing-unzoomed');
+
+      // Inline edit Cancel & Save have >=44px mobile touch targets.
+      const cancelBtn = [...card.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent?.trim() === 'Cancel',
+      )!;
+      const saveBtn = card.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+      expect(cancelBtn.className).toContain('min-h-11');
+      expect(saveBtn.className).toContain('min-h-11');
+
+      // Keyboard opens -> card lifts up via --pin-edit-lift-y and hides detached pointer tail.
+      vv.height = 508;
+      await act(async () => {
+        vv.dispatchEvent(new Event('resize'));
+      });
+      const liftValue = Number(card.getAttribute('data-keyboard-lift'));
+      expect(liftValue).toBeLessThan(0);
+      expect(card.style.getPropertyValue('--pin-edit-lift-y')).toBe(`${liftValue}px`);
+      expect(card.querySelector('.lp-pin-card-tail')?.className).toContain('opacity-0');
+
+      // Keyboard closes -> lift clears cleanly.
+      vv.height = 844;
+      await act(async () => {
+        vv.dispatchEvent(new Event('resize'));
+      });
+      expect(card.hasAttribute('data-keyboard-lift')).toBe(false);
     } finally {
       await mounted.unmount();
     }

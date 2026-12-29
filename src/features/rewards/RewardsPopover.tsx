@@ -206,7 +206,7 @@ export function RewardsPopover({
               <button
                 type="button"
                 onClick={handleRetryBalance}
-                className={`${QUIET_BUTTON} min-h-8 px-3 text-xs`}
+                className={`${QUIET_BUTTON} min-h-11 px-3 text-xs sm:min-h-8`}
               >
                 Retry
               </button>
@@ -277,7 +277,7 @@ export function RewardsPopover({
                   <button
                     type="button"
                     onClick={() => void refreshDailyStatus()}
-                    className={`${QUIET_BUTTON} min-h-8 px-2.5 text-xs`}
+                    className={`${QUIET_BUTTON} min-h-11 px-3 text-xs sm:min-h-8`}
                   >
                     Retry
                   </button>

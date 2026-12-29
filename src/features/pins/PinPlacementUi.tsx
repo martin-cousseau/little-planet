@@ -13,9 +13,16 @@ import {
 import { worldToScreen } from '@/engine/isoMath';
 import { getElevationAt, type WalkGrid } from '@/engine/pathfinding';
 import { CloseIcon, PinIcon } from '@/hud/icons';
-import { useVisualViewportInset } from '@/hud/useVisualViewportInset';
+import { readSafeAreaInsets, useVisualViewportInset } from '@/hud/useVisualViewportInset';
+import { ICON_BUTTON } from '../shared/ui';
 import { deriveCamera, type WorldView } from '../shared/worldView';
-import { clampPinComposerPosition, PIN_MAX_LENGTH, sanitizePinText } from './pinHelpers';
+import {
+  clampPinComposerPosition,
+  PIN_COMPOSER_EST_HEIGHT_CSS,
+  PIN_COMPOSER_WIDTH_CSS,
+  PIN_MAX_LENGTH,
+  sanitizePinText,
+} from './pinHelpers';
 import { usePinStore } from './pinStore';
 
 const COUNTER_FROM = PIN_MAX_LENGTH - 40;
@@ -41,8 +48,10 @@ export function PinPlacementUi({ view, grid }: PinPlacementUiProps) {
 
   const [draft, setDraft] = useState('');
   const [anchorPos, setAnchorPos] = useState<{ left: number; top: number } | null>(null);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+  const composerRef = useRef<HTMLElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
-  const keyboardInset = useVisualViewportInset();
+  const keyboardInset = useVisualViewportInset(Boolean(pendingPoint));
 
   // Escape cancels placement mode or composer.
   useEffect(() => {
@@ -103,19 +112,55 @@ export function PinPlacementUi({ view, grid }: PinPlacementUiProps) {
         }
       }
 
+      const safeInsets = readSafeAreaInsets(overlayRef.current);
+      const cardEl = composerRef.current;
+      const cardRect = cardEl?.getBoundingClientRect();
+      const measuredWidth =
+        cardEl && cardEl.offsetWidth > 0
+          ? cardEl.offsetWidth
+          : cardRect && cardRect.width > 0
+            ? cardRect.width
+            : PIN_COMPOSER_WIDTH_CSS;
+      const measuredHeight =
+        cardEl && cardEl.offsetHeight > 0
+          ? cardEl.offsetHeight
+          : cardRect && cardRect.height > 0
+            ? cardRect.height
+            : PIN_COMPOSER_EST_HEIGHT_CSS;
+
       const { left, top } = clampPinComposerPosition({
         anchorScreen,
         zoom,
         viewportWidth: window.innerWidth,
         viewportHeight: window.innerHeight,
         keyboardInset,
+        safeTop: safeInsets.top,
+        safeBottom: safeInsets.bottom,
+        safeLeft: safeInsets.left,
+        safeRight: safeInsets.right,
+        composerWidth: measuredWidth,
+        composerHeight: measuredHeight,
       });
-      setAnchorPos({ left, top });
+      setAnchorPos((prev) =>
+        prev && prev.left === left && prev.top === top ? prev : { left, top },
+      );
     };
 
     computePosition();
     window.addEventListener('resize', computePosition);
-    return () => window.removeEventListener('resize', computePosition);
+    window.addEventListener('orientationchange', computePosition);
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && composerRef.current) {
+      observer = new ResizeObserver(computePosition);
+      observer.observe(composerRef.current);
+    }
+
+    return () => {
+      window.removeEventListener('resize', computePosition);
+      window.removeEventListener('orientationchange', computePosition);
+      observer?.disconnect();
+    };
   }, [pendingPoint, keyboardInset, view, grid]);
 
   const cleanDraft = sanitizePinText(draft);
@@ -155,16 +200,16 @@ export function PinPlacementUi({ view, grid }: PinPlacementUiProps) {
           onTouchStart={stopWorldEvent}
           onTouchEnd={stopWorldEvent}
           onClick={stopWorldEvent}
-          className="lp-glass-panel lp-arrive pointer-events-auto fixed left-1/2 z-30 flex w-max max-w-[calc(100vw-var(--safe-left)-var(--safe-right)-28px)] -translate-x-1/2 items-center gap-2.5 rounded-full py-1.5 pl-3.5 pr-1.5 text-[13px] font-medium text-[var(--lp-glass-ink)]"
-          style={{ top: 'var(--lp-hud-overlay-top)' }}
+          className="lp-glass-panel lp-arrive pointer-events-auto fixed left-1/2 z-30 flex w-max max-w-[calc(100vw-var(--safe-left)-var(--safe-right)-28px)] -translate-x-1/2 items-center gap-2.5 rounded-full py-1 pl-3.5 pr-1 text-[13px] font-medium text-[var(--lp-glass-ink)]"
+          style={{ top: 'var(--lp-hud-floating-top)' }}
         >
           <PinIcon size={15} />
-          <span className="truncate">Tap anywhere on the map to pin a 24h note</span>
+          <span className="min-w-0 leading-snug">Tap the map to pin a note</span>
           <button
             type="button"
             onClick={() => usePinStore.getState().exitPlacementMode()}
             aria-label="Cancel pin placement"
-            className="rounded-full bg-[var(--lp-glass-wash)] px-3 py-1 text-xs font-semibold text-[var(--lp-glass-ink)] transition-colors hover:bg-[var(--lp-glass-bg-hover)]"
+            className="flex min-h-11 shrink-0 items-center justify-center rounded-full bg-[var(--lp-glass-wash)] px-3.5 text-xs font-semibold text-[var(--lp-glass-ink)] transition-colors hover:bg-[var(--lp-glass-bg-hover)] sm:min-h-8"
           >
             Cancel
           </button>
@@ -173,7 +218,14 @@ export function PinPlacementUi({ view, grid }: PinPlacementUiProps) {
 
       {pendingPoint && (
         <div
+          ref={overlayRef}
           className="pointer-events-auto fixed inset-0 z-30"
+          style={{
+            paddingTop: 'var(--safe-top)',
+            paddingRight: 'var(--safe-right)',
+            paddingBottom: 'var(--safe-bottom)',
+            paddingLeft: 'var(--safe-left)',
+          }}
           onPointerDown={stopWorldEvent}
           onPointerUp={stopWorldEvent}
           onTouchStart={stopWorldEvent}
@@ -188,6 +240,7 @@ export function PinPlacementUi({ view, grid }: PinPlacementUiProps) {
             className="fixed inset-0 cursor-default bg-[#120d0b]/25"
           />
           <section
+            ref={composerRef}
             role="dialog"
             aria-label="Pin a 24h note"
             data-testid="pin-composer"
@@ -217,7 +270,7 @@ export function PinPlacementUi({ view, grid }: PinPlacementUiProps) {
                 type="button"
                 onClick={() => usePinStore.getState().cancelComposer()}
                 aria-label="Close note composer"
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--lp-glass-muted)] transition-colors hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)]"
+                className={ICON_BUTTON}
               >
                 <CloseIcon size={14} />
               </button>
@@ -245,14 +298,14 @@ export function PinPlacementUi({ view, grid }: PinPlacementUiProps) {
                   <button
                     type="button"
                     onClick={() => usePinStore.getState().cancelComposer()}
-                    className="rounded-full px-3 py-1.5 text-xs font-medium text-[var(--lp-glass-muted)] transition-colors hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)]"
+                    className="inline-flex min-h-11 items-center justify-center rounded-full px-3.5 py-1.5 text-xs font-medium text-[var(--lp-glass-muted)] transition-colors hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)] sm:min-h-9"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={!canValidate}
-                    className="rounded-full bg-[var(--lp-cream)] px-3.5 py-1.5 text-xs font-semibold text-[var(--lp-espresso)] transition-opacity hover:opacity-95 disabled:opacity-45"
+                    className="inline-flex min-h-11 items-center justify-center rounded-full bg-[var(--lp-cream)] px-4 py-1.5 text-xs font-semibold text-[var(--lp-espresso)] transition-opacity hover:opacity-95 disabled:opacity-45 sm:min-h-9"
                   >
                     {saving ? 'Pinning…' : 'Validate'}
                   </button>
@@ -266,7 +319,7 @@ export function PinPlacementUi({ view, grid }: PinPlacementUiProps) {
       {notice && (
         <p
           role="status"
-          className="lp-glass-panel lp-arrive pointer-events-none fixed left-1/2 z-50 max-w-[calc(100vw-28px)] -translate-x-1/2 rounded-full px-3.5 py-1.5 text-xs font-medium text-[var(--lp-glass-ink)]"
+          className="lp-glass-panel lp-arrive pointer-events-none fixed left-1/2 z-50 max-w-[calc(100vw-var(--safe-left)-var(--safe-right)-152px)] -translate-x-1/2 rounded-[18px] px-3.5 py-1.5 text-xs font-medium text-[var(--lp-glass-ink)]"
           style={{ bottom: 'calc(var(--safe-bottom) + 76px)' }}
         >
           {notice}

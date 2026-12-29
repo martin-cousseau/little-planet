@@ -1035,7 +1035,7 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
         <p
           role="status"
           // A notice stays above an open sheet, the preview label goes under it.
-          className={`lp-glass-pill pointer-events-none fixed ${notice ? 'z-50' : 'z-10'} max-w-[calc(100vw-28px)] rounded-full px-3 py-1.5 text-[11px] font-medium`}
+          className={`lp-glass-pill pointer-events-none fixed ${notice ? 'z-50' : 'z-10'} max-w-[calc(100vw-var(--safe-left)-var(--safe-right)-90px)] rounded-[18px] px-3 py-1.5 text-[11px] font-medium`}
           style={{
             left: 'calc(var(--safe-left) + 14px)',
             // Above the action pills, which a long notice would run into.

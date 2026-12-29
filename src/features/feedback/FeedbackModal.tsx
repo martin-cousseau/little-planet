@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useVisualViewportInset } from '@/hud/useVisualViewportInset';
+import { ICON_BUTTON } from '../shared/ui';
 import {
   collectBrowserContext,
   submitFeedback,
@@ -187,6 +189,7 @@ export function FeedbackModal({
   const titleInputId = useId();
   const detailsInputId = useId();
   const titleRef = useRef<HTMLInputElement | null>(null);
+  const keyboardInset = useVisualViewportInset(open);
 
   const [category, setCategory] = useState<FeedbackCategory>(initialCategory);
   const [title, setTitle] = useState('');
@@ -309,9 +312,10 @@ export function FeedbackModal({
   return (
     <div
       className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center p-4"
+      data-keyboard-inset={keyboardInset > 0 ? keyboardInset : undefined}
       style={{
         paddingTop: 'calc(var(--safe-top) + 16px)',
-        paddingBottom: 'calc(var(--safe-bottom) + 16px)',
+        paddingBottom: 'calc(max(var(--safe-bottom), var(--vv-inset-bottom, 0px)) + 16px)',
         paddingLeft: 'calc(var(--safe-left) + 16px)',
         paddingRight: 'calc(var(--safe-right) + 16px)',
       }}
@@ -330,6 +334,10 @@ export function FeedbackModal({
         aria-modal="true"
         aria-labelledby={headingId}
         className="lp-glass-panel lp-arrive relative z-10 max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto overscroll-contain rounded-2xl p-5 select-text"
+        style={{
+          maxHeight:
+            'min(100%, calc(100dvh - var(--safe-top) - max(var(--safe-bottom), var(--vv-inset-bottom, 0px)) - 32px))',
+        }}
       >
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -348,7 +356,7 @@ export function FeedbackModal({
             onClick={onClose}
             disabled={submitting}
             aria-label="Close feedback dialog"
-            className="lp-glass-pill inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--lp-glass-muted)] hover:bg-[var(--lp-glass-bg-hover)] hover:text-[var(--lp-glass-ink)] disabled:opacity-50"
+            className={ICON_BUTTON}
           >
             <CloseIcon />
           </button>
@@ -372,7 +380,7 @@ export function FeedbackModal({
                 href={createdIssue.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="lp-glass-pill mt-3 inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium text-[var(--lp-glass-ink)] hover:bg-[var(--lp-glass-bg-hover)]"
+                className="lp-glass-pill mt-3 inline-flex min-h-11 items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium text-[var(--lp-glass-ink)] hover:bg-[var(--lp-glass-bg-hover)] sm:min-h-9"
               >
                 <span>Open {createdIssue.identifier} in Linear</span>
                 <ExternalLinkIcon />
@@ -383,7 +391,7 @@ export function FeedbackModal({
               <button
                 type="button"
                 onClick={resetDraft}
-                className="lp-glass-pill rounded-full px-3.5 py-2 text-xs font-medium text-[var(--lp-glass-muted)] hover:bg-[var(--lp-glass-bg-hover)] hover:text-[var(--lp-glass-ink)]"
+                className="lp-glass-pill inline-flex min-h-11 items-center justify-center rounded-full px-4 py-2 text-xs font-medium text-[var(--lp-glass-muted)] hover:bg-[var(--lp-glass-bg-hover)] hover:text-[var(--lp-glass-ink)] sm:min-h-9"
               >
                 Send another
               </button>
@@ -393,7 +401,7 @@ export function FeedbackModal({
                   resetDraft();
                   onClose();
                 }}
-                className="rounded-full bg-[var(--lp-accent-honey)] px-4 py-2 text-xs font-semibold text-[var(--lp-espresso)] transition-opacity hover:opacity-95"
+                className="inline-flex min-h-11 items-center justify-center rounded-full bg-[var(--lp-accent-honey)] px-4 py-2 text-xs font-semibold text-[var(--lp-espresso)] transition-opacity hover:opacity-95 sm:min-h-9"
               >
                 Done
               </button>
@@ -417,7 +425,7 @@ export function FeedbackModal({
                     disabled={submitting || notConfigured}
                     onClick={() => setCategory(option.id)}
                     className={[
-                      'inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors',
+                      'inline-flex min-h-11 items-center justify-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors sm:min-h-9',
                       selected
                         ? 'bg-[var(--lp-accent-honey)] text-[var(--lp-espresso)] shadow-xs'
                         : 'text-[var(--lp-glass-muted)] hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)]',
@@ -532,14 +540,14 @@ export function FeedbackModal({
                 type="button"
                 onClick={onClose}
                 disabled={submitting}
-                className="lp-glass-pill rounded-full px-3.5 py-2 text-xs font-medium text-[var(--lp-glass-muted)] hover:bg-[var(--lp-glass-bg-hover)] hover:text-[var(--lp-glass-ink)] disabled:opacity-50"
+                className="lp-glass-pill inline-flex min-h-11 items-center justify-center rounded-full px-4 py-2 text-xs font-medium text-[var(--lp-glass-muted)] hover:bg-[var(--lp-glass-bg-hover)] hover:text-[var(--lp-glass-ink)] disabled:opacity-50 sm:min-h-9"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={!canSubmit}
-                className="inline-flex items-center gap-2 rounded-full bg-[var(--lp-accent-honey)] px-4 py-2 text-xs font-semibold text-[var(--lp-espresso)] transition-opacity hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-45"
+                className="inline-flex min-h-11 items-center justify-center gap-2 rounded-full bg-[var(--lp-accent-honey)] px-4 py-2 text-xs font-semibold text-[var(--lp-espresso)] transition-opacity hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-45 sm:min-h-9"
               >
                 {submitting ? (
                   <>

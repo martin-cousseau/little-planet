@@ -6,6 +6,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { CloseIcon } from '@/hud/icons';
+import { useVisualViewportInset } from '@/hud/useVisualViewportInset';
 import type { IconProps } from './icons';
 
 export const QUIET = 'text-[var(--lp-glass-muted)]';
@@ -43,6 +44,7 @@ export function GlassDrawer({
 }: DrawerProps) {
   const ref = useRef<HTMLElement>(null);
   const titleId = useId();
+  const keyboardInset = useVisualViewportInset();
 
   // The keyboard goes in with the player, and back to the button they came from.
   useEffect(() => {
@@ -68,12 +70,13 @@ export function GlassDrawer({
       aria-labelledby={titleId}
       tabIndex={-1}
       data-drawer-width={placement === 'side' ? width : undefined}
+      data-keyboard-inset={keyboardInset > 0 ? keyboardInset : undefined}
       className={`lp-glass-panel lp-arrive fixed z-40 flex flex-col overflow-hidden outline-none ${
         placement === 'side'
           ? width === 'wide'
-            ? 'inset-x-0 bottom-0 h-[min(82dvh,720px,max(240px,calc(100dvh-var(--safe-top)-108px)))] rounded-t-[26px] sm:inset-x-auto sm:right-[calc(var(--safe-right)+14px)] sm:top-[calc(var(--safe-top)+64px)] sm:bottom-[calc(var(--safe-bottom)+14px)] sm:h-auto sm:w-[min(920px,calc(100vw-var(--safe-left)-var(--safe-right)-88px))] sm:rounded-[26px]'
-            : 'inset-x-0 bottom-0 h-[min(78dvh,680px,max(240px,calc(100dvh-var(--safe-top)-116px)))] rounded-t-[26px] md:inset-x-auto md:right-[calc(var(--safe-right)+14px)] md:top-[calc(var(--safe-top)+64px)] md:bottom-[calc(var(--safe-bottom)+14px)] md:h-auto md:w-[400px] md:rounded-[26px]'
-          : 'inset-x-0 bottom-0 mx-auto max-w-[720px] rounded-t-[26px] md:bottom-[calc(var(--safe-bottom)+14px)] md:rounded-[26px]'
+            ? 'inset-x-0 bottom-[var(--vv-inset-bottom,0px)] h-[min(82dvh,720px,max(240px,calc(100dvh-var(--safe-top)-108px)))] max-h-[calc(100dvh-var(--safe-top)-var(--vv-inset-bottom,0px)-16px)] rounded-t-[26px] sm:inset-x-auto sm:right-[calc(var(--safe-right)+14px)] sm:top-[calc(var(--safe-top)+64px)] sm:bottom-[max(calc(var(--safe-bottom)+14px),calc(var(--vv-inset-bottom,0px)+8px))] sm:h-auto sm:max-h-none sm:w-[min(920px,calc(100vw-var(--safe-left)-var(--safe-right)-88px))] sm:rounded-[26px]'
+            : 'inset-x-0 bottom-[var(--vv-inset-bottom,0px)] h-[min(78dvh,680px,max(240px,calc(100dvh-var(--safe-top)-116px)))] max-h-[calc(100dvh-var(--safe-top)-var(--vv-inset-bottom,0px)-16px)] rounded-t-[26px] md:inset-x-auto md:right-[calc(var(--safe-right)+14px)] md:top-[calc(var(--safe-top)+64px)] md:bottom-[max(calc(var(--safe-bottom)+14px),calc(var(--vv-inset-bottom,0px)+8px))] md:h-auto md:max-h-none md:w-[400px] md:rounded-[26px]'
+          : 'inset-x-0 bottom-[var(--vv-inset-bottom,0px)] mx-auto max-h-[calc(100dvh-var(--safe-top)-var(--vv-inset-bottom,0px)-16px)] max-w-[720px] rounded-t-[26px] md:bottom-[max(calc(var(--safe-bottom)+14px),calc(var(--vv-inset-bottom,0px)+8px))] md:rounded-[26px]'
       }`}
     >
       <div className="flex shrink-0 items-center gap-1 pb-1 pl-5 pr-3 pt-3">
@@ -99,8 +102,7 @@ export function DrawerBody({ children, labelledBy }: { children: ReactNode; labe
     <div
       role={labelledBy ? 'tabpanel' : undefined}
       aria-labelledby={labelledBy}
-      className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pt-4"
-      style={{ paddingBottom: 'calc(var(--safe-bottom) + 20px)' }}
+      className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pt-4 pb-[calc(var(--safe-bottom)+20px)] [[data-keyboard-inset]_&]:pb-5"
     >
       {children}
     </div>

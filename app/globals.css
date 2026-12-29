@@ -36,11 +36,12 @@
   /* Motion */
   --lp-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
 
-  /* Safe-area insets (iOS PWA standalone) */
+  /* Safe-area insets (iOS PWA standalone) & live soft-keyboard inset */
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
+  --vv-inset-bottom: 0px;
 
   /* Sunlit Coin & Rewards HUD */
   --lp-coin-highlight: #fff3ba;
@@ -54,6 +55,15 @@
   --lp-hud-offset: 12px;
   --lp-hud-edge: 14px;
   --lp-hud-overlay-top: calc(var(--safe-top) + 64px);
+  /* Floating banners/toasts sit below the 44px Daily Tasks button (safe-top + 58px). */
+  --lp-hud-floating-top: calc(var(--safe-top) + 110px);
+}
+
+/* On short landscape screens Daily Tasks shifts inline into the top bar, freeing the upper lane. */
+@media (max-height: 520px) {
+  :root {
+    --lp-hud-floating-top: var(--lp-hud-overlay-top);
+  }
 }
 
 @media (prefers-color-scheme: dark) {
@@ -442,7 +452,7 @@ body {
   }
 
   .lp-reward-toast-wrap {
-    top: var(--lp-hud-overlay-top);
+    top: var(--lp-hud-floating-top);
     left: calc(var(--safe-left) + var(--lp-hud-edge));
   }
 

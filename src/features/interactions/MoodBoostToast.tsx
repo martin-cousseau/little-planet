@@ -32,7 +32,7 @@ export function MoodBoostToast({ toast, onDismiss }: MoodBoostToastProps) {
       data-testid="mood-boost-toast"
       className="lp-glass-panel lp-arrive pointer-events-none fixed left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-[#f5a7b3]/40 px-3.5 py-2 shadow-[0_8px_24px_rgba(0,0,0,0.34)]"
       style={{
-        top: 'calc(var(--safe-top) + 64px)',
+        top: 'var(--lp-hud-floating-top)',
         maxWidth: 'calc(100vw - var(--safe-left) - var(--safe-right) - 28px)',
       }}
     >

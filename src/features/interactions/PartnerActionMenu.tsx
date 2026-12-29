@@ -249,7 +249,7 @@ export function PartnerActionMenu({
           disabled={kissBusy}
           onClick={onKiss}
           aria-label={`Kiss ${partnerName}`}
-          className="flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--lp-cream)] px-3.5 text-[13px] font-semibold text-[var(--lp-espresso)] transition-[transform,opacity,background-color] hover:bg-[#fff6eb] active:scale-95 disabled:cursor-not-allowed disabled:opacity-60"
+          className="flex min-h-11 items-center gap-1.5 rounded-full bg-[var(--lp-cream)] px-3.5 text-[13px] font-semibold text-[var(--lp-espresso)] transition-[transform,opacity,background-color] hover:bg-[#fff6eb] active:scale-95 disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-10"
         >
           <KissHeartIcon size={15} className="text-[#d4576b]" />
           <span>{kissLabel}</span>
@@ -259,7 +259,7 @@ export function PartnerActionMenu({
           role="menuitem"
           onClick={onOpenProfile}
           aria-label={`View ${partnerName} profile`}
-          className="flex min-h-10 items-center gap-1.5 rounded-full border border-[var(--lp-glass-border)] px-3 text-[13px] font-semibold text-[var(--lp-glass-ink)] transition-[transform,background-color] hover:bg-[var(--lp-glass-wash)] active:scale-95"
+          className="flex min-h-11 items-center gap-1.5 rounded-full border border-[var(--lp-glass-border)] px-3 text-[13px] font-semibold text-[var(--lp-glass-ink)] transition-[transform,background-color] hover:bg-[var(--lp-glass-wash)] active:scale-95 sm:min-h-10"
         >
           <ProfileUserIcon size={14} className="text-[var(--lp-glass-muted)]" />
           <span>Profile</span>

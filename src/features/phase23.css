@@ -189,7 +189,7 @@
 
   .lp-pin-card {
     --pin-shift: -50%;
-    translate: var(--pin-shift) 0;
+    translate: var(--pin-shift) var(--pin-edit-lift-y, 0px);
     background: linear-gradient(180deg, #fffbf2 0%, #f8ebd4 100%);
     border: 1px solid rgba(182, 128, 78, 0.48);
     box-shadow:
@@ -251,7 +251,7 @@
     border-bottom: 1px solid rgba(182, 128, 78, 0.48);
   }
 
-  /* Slight vertical hit-area forgiveness for compact edit/delete buttons without bloating layout. */
+  /* Expanded non-overlapping >=44px touch hit areas for compact scaled edit/delete icons. */
   .lp-pin-action-btn {
     position: relative;
   }
@@ -259,8 +259,18 @@
   .lp-pin-action-btn::after {
     content: '';
     position: absolute;
-    inset: -4px -1px;
+    inset: -14px -3px;
     border-radius: 9999px;
+  }
+
+  .lp-pin-action-btn-left::after {
+    left: -18px;
+    right: -3px;
+  }
+
+  .lp-pin-action-btn-right::after {
+    left: -3px;
+    right: -18px;
   }
 
   .lp-pin-unwrap {

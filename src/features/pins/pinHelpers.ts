@@ -48,12 +48,13 @@ export const PIN_VIEWPORT_EDGE_MARGIN_PX = 12;
 
 /** Unzoomed 1:1 CSS dimensions used only while actively editing so iOS 16px textareas stay zoom-free. */
 export const PIN_EDIT_CARD_WIDTH_CSS = 216;
+export const PIN_EDIT_CARD_EST_HEIGHT_CSS = 168;
 export const PIN_EDIT_CARD_ANCHOR_OFFSET_CSS = 12;
 export const PIN_EDIT_CARD_TAIL_INSET_CSS = 16;
 
 /** Keyboard-safe placement composer dimensions & margins (CSS px). */
 export const PIN_COMPOSER_WIDTH_CSS = 296;
-export const PIN_COMPOSER_EST_HEIGHT_CSS = 176;
+export const PIN_COMPOSER_EST_HEIGHT_CSS = 208;
 export const PIN_COMPOSER_EDGE_MARGIN_PX = 14;
 export const PIN_COMPOSER_TOP_CLEARANCE_PX = 68;
 
@@ -408,6 +409,10 @@ export interface PinComposerPositionInput {
   viewportWidth: number;
   viewportHeight: number;
   keyboardInset?: number;
+  safeTop?: number;
+  safeBottom?: number;
+  safeLeft?: number;
+  safeRight?: number;
   composerWidth?: number;
   composerHeight?: number;
 }
@@ -418,9 +423,24 @@ export interface ClampedPinComposerPosition {
   placement: 'above' | 'below';
 }
 
+function resolvePinVerticalBounds(
+  viewportHeight: number,
+  cardHeight: number,
+  keyboardInset: number,
+  safeTop: number,
+  safeBottom: number,
+): { minTop: number; availableBottom: number } {
+  const minTop = Math.max(0, Number.isFinite(safeTop) ? safeTop : 0) + PIN_COMPOSER_TOP_CLEARANCE_PX;
+  const safeInsetBottom = Math.max(0, Number.isFinite(safeBottom) ? safeBottom : 0);
+  const safeKeyboard = Math.max(0, Number.isFinite(keyboardInset) ? keyboardInset : 0);
+  const bottomClearance = safeKeyboard > 0 ? safeKeyboard + 12 : safeInsetBottom + 12;
+  const availableBottom = Math.max(minTop + cardHeight, viewportHeight - bottomClearance);
+  return { minTop, availableBottom };
+}
+
 /**
  * Anchors and clamps the keyboard-safe note composer above (or below near the top HUD)
- * the zoom-scaled placement preview marker so it never covers the marker or overflows the viewport.
+ * the zoom-scaled placement preview marker so it never covers the marker, top bar, or keyboard.
  */
 export function clampPinComposerPosition(
   input: PinComposerPositionInput,
@@ -431,17 +451,28 @@ export function clampPinComposerPosition(
     viewportWidth,
     viewportHeight,
     keyboardInset = 0,
+    safeTop = 0,
+    safeBottom = 0,
+    safeLeft = 0,
+    safeRight = 0,
     composerWidth = PIN_COMPOSER_WIDTH_CSS,
     composerHeight = PIN_COMPOSER_EST_HEIGHT_CSS,
   } = input;
 
+  const minLeft = Math.max(0, Number.isFinite(safeLeft) ? safeLeft : 0) + PIN_COMPOSER_EDGE_MARGIN_PX;
+  const rightMargin =
+    Math.max(0, Number.isFinite(safeRight) ? safeRight : 0) + PIN_COMPOSER_EDGE_MARGIN_PX;
+
   const cardWidth = Math.min(
     composerWidth,
-    Math.max(220, viewportWidth - PIN_COMPOSER_EDGE_MARGIN_PX * 2),
+    Math.max(220, viewportWidth - minLeft - rightMargin),
   );
-  const availableBottom = Math.max(
-    PIN_COMPOSER_TOP_CLEARANCE_PX + composerHeight,
-    viewportHeight - keyboardInset - 12,
+  const { minTop, availableBottom } = resolvePinVerticalBounds(
+    viewportHeight,
+    composerHeight,
+    keyboardInset,
+    safeTop,
+    safeBottom,
   );
 
   let targetX = viewportWidth / 2;
@@ -459,7 +490,7 @@ export function clampPinComposerPosition(
     const previewBounds = getPinMarkerScreenBounds(anchorScreen, zoom, 'preview');
     const shadowHalfHeight = scaleWorldPx(PIN_SHADOW_HEIGHT_WORLD / 2, zoom);
     const aboveTop = previewBounds.top - composerHeight - 10;
-    if (aboveTop >= PIN_COMPOSER_TOP_CLEARANCE_PX) {
+    if (aboveTop >= minTop) {
       targetY = aboveTop;
       placement = 'above';
     } else {
@@ -469,16 +500,75 @@ export function clampPinComposerPosition(
   }
 
   const left = Math.round(
-    Math.max(
-      PIN_COMPOSER_EDGE_MARGIN_PX,
-      Math.min(targetX - cardWidth / 2, viewportWidth - cardWidth - PIN_COMPOSER_EDGE_MARGIN_PX),
-    ),
+    Math.max(minLeft, Math.min(targetX - cardWidth / 2, viewportWidth - cardWidth - rightMargin)),
   );
   const top = Math.round(
-    Math.max(
-      PIN_COMPOSER_TOP_CLEARANCE_PX,
-      Math.min(targetY, availableBottom - composerHeight),
-    ),
+    Math.max(minTop, Math.min(targetY, availableBottom - composerHeight)),
   );
   return { left, top, placement };
+}
+
+export interface PinEditCardShiftInput {
+  /** Screen-space anchor of the pin `(0, 0)` origin. */
+  anchorScreen: ScreenPoint | null;
+  viewportHeight: number;
+  keyboardInset?: number;
+  safeTop?: number;
+  safeBottom?: number;
+  cardHeight?: number;
+  anchorOffsetPx?: number;
+}
+
+export interface ClampedPinEditCardShift {
+  /** Vertical translate delta in CSS px applied to `.lp-pin-card-editing` (negative lifts up). */
+  shiftY: number;
+  /** Resulting top edge of the edit card in viewport CSS px, or null when anchor is missing. */
+  top: number | null;
+  /** True when the card shifted away from its natural pin anchor (pointer tail hides). */
+  detached: boolean;
+}
+
+/**
+ * Shares the same safe-top & soft-keyboard vertical clamping band as `clampPinComposerPosition`
+ * for the unzoomed 1:1 inline pin edit card rendered inside `MapPinsOverlay`.
+ */
+export function clampPinEditCardShift(
+  input: PinEditCardShiftInput,
+): ClampedPinEditCardShift {
+  const {
+    anchorScreen,
+    viewportHeight,
+    keyboardInset = 0,
+    safeTop = 0,
+    safeBottom = 0,
+    cardHeight = PIN_EDIT_CARD_EST_HEIGHT_CSS,
+    anchorOffsetPx = PIN_EDIT_CARD_ANCHOR_OFFSET_CSS,
+  } = input;
+
+  if (
+    !anchorScreen ||
+    !Number.isFinite(anchorScreen.y) ||
+    !Number.isFinite(viewportHeight) ||
+    viewportHeight <= 0
+  ) {
+    return { shiftY: 0, top: null, detached: false };
+  }
+
+  const { minTop, availableBottom } = resolvePinVerticalBounds(
+    viewportHeight,
+    cardHeight,
+    keyboardInset,
+    safeTop,
+    safeBottom,
+  );
+  const maxTop = availableBottom - cardHeight;
+  const naturalBottom = anchorScreen.y - anchorOffsetPx;
+  const naturalTop = naturalBottom - cardHeight;
+  const clampedTop = Math.round(Math.max(minTop, Math.min(naturalTop, maxTop)));
+  const shiftY = Math.round(clampedTop - naturalTop);
+  return {
+    shiftY,
+    top: clampedTop,
+    detached: Math.abs(shiftY) > 4,
+  };
 }

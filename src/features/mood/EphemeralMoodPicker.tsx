@@ -257,7 +257,7 @@ export function EphemeralMoodPicker({ onClose }: EphemeralMoodPickerProps) {
               type="button"
               disabled={saving || activeEmoji === null}
               onClick={() => void handleClear()}
-              className={`${QUIET_BUTTON} min-h-9 px-3 text-[12px]`}
+              className={`${QUIET_BUTTON} min-h-11 px-3 text-[12px] sm:min-h-9`}
             >
               Clear
             </button>

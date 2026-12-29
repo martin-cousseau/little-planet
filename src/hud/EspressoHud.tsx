@@ -89,7 +89,7 @@ const CORNER_BUTTON =
   'lp-glass-pill pointer-events-auto relative flex h-12 w-12 items-center justify-center rounded-full transition-colors hover:bg-[var(--lp-glass-bg-hover)]';
 
 const BAR_BUTTON =
-  'flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--lp-glass-muted)] transition-colors hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)] aria-expanded:text-[var(--lp-glass-ink)]';
+  'relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[var(--lp-glass-muted)] transition-colors after:absolute after:-inset-[2px] after:rounded-full hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)] aria-expanded:text-[var(--lp-glass-ink)]';
 
 function PresenceDot({ state }: { state: 'here' | 'connecting' | 'waiting' | 'offline' }) {
   const look = {
@@ -150,7 +150,7 @@ function EmotePicker({ onPick, onPointerDown, className }: EmotePickerProps) {
             onClick={() => onPick(emoteId)}
             title={meta.label}
             aria-label={`Emote: ${meta.label}`}
-            className="flex h-10 w-10 items-center justify-center rounded-full text-xl leading-none transition-[background-color,scale] hover:bg-[var(--lp-glass-wash)] active:scale-90"
+            className="flex h-11 w-11 items-center justify-center rounded-full text-xl leading-none transition-[background-color,scale] hover:bg-[var(--lp-glass-wash)] active:scale-90 sm:h-10 sm:w-10"
           >
             <span aria-hidden="true">{meta.emoji}</span>
           </button>
@@ -701,7 +701,7 @@ export function EspressoHud({
             )}
             <form
               onSubmit={handleSubmitChat}
-              className="lp-glass-pill flex h-[46px] items-center rounded-full px-1 focus-within:border-[var(--lp-glass-border-focus)] focus-within:bg-[var(--lp-glass-bg-dense)]"
+              className="lp-glass-pill flex h-[46px] items-center gap-1 rounded-full px-1 focus-within:border-[var(--lp-glass-border-focus)] focus-within:bg-[var(--lp-glass-bg-dense)]"
             >
               <button
                 type="button"
@@ -759,7 +759,7 @@ export function EspressoHud({
                 title="Send"
                 className={
                   hasDraft
-                    ? 'flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--lp-cream)] text-[var(--lp-espresso)] transition-colors'
+                    ? 'relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--lp-cream)] text-[var(--lp-espresso)] transition-colors after:absolute after:-inset-[2px] after:rounded-full'
                     : BAR_BUTTON
                 }
               >

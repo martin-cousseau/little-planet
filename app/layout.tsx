@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from 'next';
 import { JetBrains_Mono, Plus_Jakarta_Sans } from 'next/font/google';
 import type { ReactNode } from 'react';
+import { VisualViewportInsetSync } from '@/hud/useVisualViewportInset';
 import './globals.css';
 
 const plusJakartaSans = Plus_Jakarta_Sans({
@@ -61,6 +62,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       className={`${plusJakartaSans.variable} ${jetBrainsMono.variable} fixed inset-0 m-0 h-full w-full overflow-hidden bg-[#1D1613] p-0`}
     >
       <body className="fixed inset-0 m-0 h-full w-full overflow-hidden bg-[#1D1613] p-0 font-sans text-[#FAF5EE] antialiased">
+        <VisualViewportInsetSync />
         {children}
       </body>
     </html>

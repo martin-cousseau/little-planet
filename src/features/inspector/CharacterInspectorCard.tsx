@@ -177,7 +177,7 @@ function RightNowSection({
               <button
                 type="button"
                 onClick={onChangeMood}
-                className={`${QUIET_BUTTON} min-h-9 px-3 text-[12px]`}
+                className={`${QUIET_BUTTON} min-h-11 px-3 text-[12px] sm:min-h-9`}
               >
                 {emoji ? 'Change' : 'Set'}
               </button>
@@ -186,7 +186,7 @@ function RightNowSection({
               <button
                 type="button"
                 onClick={onClearMood}
-                className={`${QUIET_BUTTON} min-h-9 px-2.5 text-[12px]`}
+                className={`${QUIET_BUTTON} min-h-11 px-2.5 text-[12px] sm:min-h-9`}
               >
                 Clear
               </button>
