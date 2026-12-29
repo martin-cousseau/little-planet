@@ -1,10 +1,43 @@
 # Little Planet
 
+![Little Planet: a cozy pixel-art island floating beneath a starry sky](./docs/images/hero-banner.webp)
+
 An open-source isometric pixel-art world and life companion for two players, built with Next.js 16, React 19, HTML5 Canvas2D, Tailwind CSS 4, and Supabase. You can self-host it on Supabase Free and Vercel Hobby.
 
-![Sunlit Conservatory & Coffee Loft](./public/assets/hubs/sunlit-hub.webp)
+## Screenshots
 
-*The Sunlit Conservatory & Coffee Loft, a two-level isometric hub generated with Gemini / Nano Banana 3.*
+<table>
+  <tr>
+      <td align="center" valign="middle">
+        <a href="./docs/images/world-desktop.webp"><img src="./docs/images/world-desktop.webp" width="640" alt="Desktop view of the Sunlit Conservatory with two characters, pets, and pinned notes"></a><br>
+        <sub><b>The shared world</b> · Desktop</sub>
+      </td>
+      <td align="center" valign="middle">
+        <a href="./docs/images/life-hub-mobile.webp"><img src="./docs/images/life-hub-mobile.webp" width="196" alt="iPhone view of Life Hub showing a daily mood, energy, and sleep check-in"></a><br>
+        <sub><b>Life Hub</b> · iPhone</sub>
+      </td>
+  </tr>
+  <tr>
+      <td align="center" valign="middle">
+        <a href="./docs/images/goals-desktop.webp"><img src="./docs/images/goals-desktop.webp" width="640" alt="Desktop view of Goals and Tasks with daily tasks and shared goals"></a><br>
+        <sub><b>Goals &amp; Daily Tasks</b> · Desktop</sub>
+      </td>
+      <td align="center" valign="middle">
+        <a href="./docs/images/tasks-mobile.webp"><img src="./docs/images/tasks-mobile.webp" width="196" alt="iPhone view of the quick daily tasks panel"></a><br>
+        <sub><b>Daily Tasks</b> · iPhone</sub>
+      </td>
+  </tr>
+</table>
+
+**Analytics & Focus**
+
+[![Desktop Analytics dashboard showing completed solo and shared tasks over 30 days](./docs/images/analytics-desktop.webp)](./docs/images/analytics-desktop.webp)
+
+**Travel Planet**
+
+[![Travel Planet globe with visited countries, trip markers, and routes between cities](./docs/images/travel-desktop.webp)](./docs/images/travel-desktop.webp)
+
+*Captured from the local app using sample data. Select an image to view it at full size.*
 
 ## Demo
 
@@ -18,33 +51,6 @@ There is no hosted public demo yet. Follow the [self-host guide](#self-hosting-g
 - **Life Hub & Analytics:** Daily check-ins (with shared Sunlit Coin rewards), collaborative Goals & Daily Tasks, shared Trips planner, a private-by-default Journal with optional per-entry space sharing and calendar dashboards, an owner-only Cycle Tracker (with optional period-date-only partner summary), and a fullscreen Multi-Horizon Analytics dashboard.
 - **Dedicated Destinations:** Standalone **Gym Tracker** at `/gym` (programs, workout runner, set logs, milestones) and **Travel Planet** at `/travel` (pure Canvas2D orthographic Earth globe, personal stay history, stats, and Schengen 90/180 estimates).
 - **iOS-First Standalone PWA & Passkey Auth:** Safe-area edge-to-edge layout, **Face ID / platform passkeys** as primary sign-in, and **email magic link + 6-digit OTP** fallback.
-
-## Architecture Overview
-
-```text
-Browser (Next.js App Router PWA + Zustand 5 + Pure-TS Canvas2D Engines)
-  ├── Isometric Engine (src/engine/)      -> Sunlit Conservatory, depth sort, A*, pets, paper-doll
-  ├── Orthographic Globe (src/engine/globe/) -> Travel Planet (/travel) using vendored world-atlas
-  └── Same-Origin HttpOnly API Proxy (app/api/)
-        ├── /api/supabase                 -> Allowlisted PostgREST/RPC proxy + Auth + Realtime token
-        ├── /api/passkey/*                -> WebAuthn (ES256 P-256) register, login, unlock, manage
-        ├── /api/travel                   -> Tier 3 owner-private Travel Planet CRUD & keyset paging
-        ├── /api/gym                      -> Tier 3 owner-private Gym programs, logs & coin rewards
-        ├── /api/analytics                -> Read-only owner-scoped analytics & weekly room digest
-        ├── /api/cron/daily               -> Daily Supabase Free keep-alive heartbeat (vercel.json)
-        └── /api/feedback                 -> Optional Linear issue triage (503 when unconfigured)
-              │
-              ▼
-        Supabase (PostgreSQL + 3-Tier RLS + Auth + Realtime)
-```
-
-- **User data:** Accounts, profiles, avatar presentations (`male`/`female`), wardrobes, nicknames, and couple pairings are stored in Supabase.
-- **3-Tier Row-Level Security (RLS):**
-  - **Tier 1 (Shared Space):** Worlds, furniture placements, pets, shared trips planner, map pins, ephemeral moods, shared Sunlit Coin ledger & gifts.
-  - **Tier 2 (Opt-In Shared):** Daily check-ins, goals & tasks (`shared_with_partner`), and journal entries only when explicitly shared (`is_shared = true`).
-  - **Tier 3 (Owner-Only Private):** Private journal entries (`is_shared = false` by default), raw `cycle_logs`, Gym Tracker programs/logs, Travel Planet `travel_trips` & `travel_sync_versions`, `passkey_credentials`, and `coin_ledger`.
-
-For more detail, see [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) and [`docs/TRAVEL.md`](./docs/TRAVEL.md).
 
 ## Prerequisites
 
@@ -88,6 +94,52 @@ Set these variables in `.env.local` for local development and in your Vercel pro
 | `LINEAR_PROJECT_ID` | Optional | Server | Optional Linear project ID for created feedback issues. |
 | `LINEAR_FEEDBACK_LABEL_ID` | Optional | Server | Optional Linear label ID attached to created feedback issues. |
 | `GEMINI_API_KEY` | Optional | Local CLI | Local art-pipeline Mode A only. Set it in your shell; unused by the web app. |
+
+## Architecture Overview
+
+```mermaid
+flowchart TB
+    subgraph Client["Browser · React PWA"]
+        World["Sunlit Conservatory (/)<br/>Isometric Canvas2D engine"]
+        Life["Life Hub, Analytics and Gym Tracker"]
+        Travel["Travel Planet (/travel)<br/>Orthographic globe"]
+    end
+
+    subgraph Vercel["Vercel · Next.js 16"]
+        Proxy["/api/supabase<br/>Auth, data, RPC, and Realtime tokens"]
+        Passkeys["/api/passkey/*<br/>WebAuthn passkey verification"]
+        APIs["/api/travel · /api/gym · /api/analytics<br/>Feature APIs"]
+        Cron["/api/cron/daily<br/>Database keep-alive"]
+    end
+
+    subgraph Supabase["Supabase"]
+        Auth["Supabase Auth"]
+        DB[("PostgreSQL<br/>Three-tier row-level security")]
+        Realtime["Supabase Realtime<br/>Presence, movement, and data changes"]
+    end
+
+    Client -->|"HttpOnly session cookies"| Proxy
+    Client -->|"Face ID / platform passkeys"| Passkeys
+    Client -->|"Feature requests"| APIs
+
+    Proxy -->|"Email magic link and 6-digit OTP"| Auth
+    Passkeys -->|"Admin API: issue a session"| Auth
+    Proxy -->|"Player access token"| DB
+    APIs -->|"Player access token"| DB
+    Cron --> DB
+    Passkeys -->|"Passkey credentials"| DB
+
+    DB -->|"Database changes"| Realtime
+    Client <-->|"WebSocket"| Realtime
+```
+
+- **User data:** Accounts, profiles, avatar presentations (`male`/`female`), wardrobes, nicknames, and couple pairings are stored in Supabase.
+- **3-Tier Row-Level Security (RLS):**
+  - **Tier 1 (Shared Space):** Worlds, furniture placements, pets, shared trips planner, map pins, ephemeral moods, shared Sunlit Coin ledger & gifts.
+  - **Tier 2 (Opt-In Shared):** Daily check-ins, goals & tasks (`shared_with_partner`), and journal entries only when explicitly shared (`is_shared = true`).
+  - **Tier 3 (Owner-Only Private):** Private journal entries (`is_shared = false` by default), raw `cycle_logs`, Gym Tracker programs/logs, Travel Planet `travel_trips` & `travel_sync_versions`, `passkey_credentials`, and `coin_ledger`.
+
+For more detail, see [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) and [`docs/TRAVEL.md`](./docs/TRAVEL.md).
 
 ## Self-Hosting Guide (Supabase Free + Vercel Hobby)
 
