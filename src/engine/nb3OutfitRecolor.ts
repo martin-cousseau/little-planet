@@ -762,6 +762,16 @@ export function compositeHairFrontMatte(
     if (ma === 0) continue;
     const ha = recoloredHairBase[i + 3]!;
     if (ha === 0) continue;
+    // Nothing was erased or painted over this hair pixel: restoring it would only
+    // re-blend a soft edge onto itself and change its alpha.
+    if (
+      dst[i] === recoloredHairBase[i] &&
+      dst[i + 1] === recoloredHairBase[i + 1] &&
+      dst[i + 2] === recoloredHairBase[i + 2] &&
+      dst[i + 3] === ha
+    ) {
+      continue;
+    }
     const sa = ma === 255 ? ha : Math.round((ha * ma) / 255);
     if (sa === 0) continue;
     const sr = recoloredHairBase[i]!;
