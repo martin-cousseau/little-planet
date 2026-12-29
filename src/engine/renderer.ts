@@ -12,7 +12,8 @@ import {
 import { sortRenderables } from './depthSort';
 import { EMOJI_FONT_STACK, EmojiGlyphCache } from './emojiGlyphCache';
 import {
-  buildFurnitureDrawable, paintFurniture, paintFurnitureSprite, sameFurnitureVisualProps, unionBounds,
+  buildFurnitureDrawable, furnitureSpritePending, paintFurniture, paintFurnitureSprite,
+  resolveFurnitureSpriteUrl, sameFurnitureVisualProps, unionBounds,
   type FurnitureDrawable, type FurnitureTintEntry,
 } from './furnitureArt';
 import { drawHeldFootprint, heldOffset, sameHeld } from './heldItem';
@@ -43,13 +44,12 @@ import {
   NB3_CELL_WIDTH, NB3_FEMALE_SHEET_URL, NB3_FOOT_X, NB3_FOOT_Y,
   NB3_MALE_SHEET_URL, NB3_RENDER_SCALE, nb3SheetCell, nb3SheetUrl,
   PaperDollCache, sheetCell, SPRITE_FOOT, SPRITE_HEIGHT, SPRITE_WIDTH,
-  type ImageLoader, type PixelContext, type SpriteImage,
+  type ImageLoader, type ImageLoadInit, type PixelContext, type SpriteImage,
 } from './paperDoll';
 import { advanceWalkCycle, sampleLivingMotion, type WalkCycle } from './pathfinding';
 import {
   isValidPetNb3Sheet, PET_NB3_CELL_HEIGHT, PET_NB3_CELL_WIDTH, PET_NB3_FOOT_X, PET_NB3_FOOT_Y,
-  PET_NB3_PRELOAD_URLS, PET_SHADOW_ELLIPSE_RATIO, PET_SPRITE_MANIFEST, petNb3SheetCell,
-  resolvePetSheetUrl,
+  PET_SHADOW_ELLIPSE_RATIO, PET_SPRITE_MANIFEST, petNb3SheetCell, resolvePetSheetUrl,
 } from './petSprites';
 import { block, logical } from './pixelBlock';
 import type { RoomAnimationFrame } from './roomAnimation';
@@ -59,6 +59,13 @@ import type {
   HeldItem, ModularWorldLayout, PetAnchor, PetEntity, PlayerEntity, RenderableItem, ScreenBounds,
   SpeechAnchor, WorldSceneState,
 } from './types';
+
+/**
+ * Maximum default device pixel ratio for the main canvas backing store.
+ * At DPR 3, drawing the same view costs 2.25 times as many pixels as at DPR 2.
+ * Callers can still request a specific backing resolution.
+ */
+export const MAX_RENDER_DPR = 2;
 
 /** Behind a plain grid, and behind everything until the room is there and brings its own. */
 const FALLBACK_BACKDROP = '#201815';
@@ -93,6 +100,27 @@ const MOOD_BADGE_BOB_AMP = 2.6;
 const MOOD_BADGE_BOB_SPEED = 2.1;
 const MOOD_BADGE_POP_MS = 260;
 const MOOD_BADGE_TUCK_MS = 180;
+
+/**
+ * Remaining pet sheets (all default and variant sheets reachable via `resolvePetSheetUrl`)
+ * and all NB3 furniture sprites warmed lazily in the background once the room is shown.
+ */
+const BACKGROUND_WARMUP_URLS = [...new Set([
+  ...Object.values(PET_SPRITE_MANIFEST).flatMap(spec => [spec.defaultSheetUrl, ...Object.values(spec.sheets)]),
+  ...FURNITURE_NB3_PRELOAD_URLS,
+].filter((url): url is string => Boolean(url)))];
+/** Max sprites requested per idle slice during background warm-up so slow links stay responsive. */
+const WARMUP_BATCH_SIZE = 2;
+/** Ceiling for requestIdleCallback so continuous animation frames cannot starve warm-up. */
+const WARMUP_IDLE_TIMEOUT_MS = 2000;
+/** Initial fallback delay (ms) when requestIdleCallback is unavailable (e.g. Safari). */
+const WARMUP_INITIAL_DELAY_MS = 1000;
+/** Pause (ms) between fallback warm-up batches so active frames keep priority. */
+const WARMUP_STEP_DELAY_MS = 32;
+
+type WarmupHandle =
+  | { kind: 'idle'; id: number }
+  | { kind: 'timeout'; id: ReturnType<typeof setTimeout> };
 
 interface MoodBadgeTransitionState {
   emoji: string;
@@ -187,7 +215,7 @@ type Drawable =
   | FurnitureDrawable
   | MapDrawable
   | PlayerDrawable
-  | (RenderableItem & { kind: 'pet'; entity: PetEntity });
+  | (RenderableItem & { kind: 'pet'; entity: PetEntity; sheet: SpriteImage | null });
 
 type ActorDrawable = Extract<Drawable, { kind: 'player' | 'pet' }>;
 
@@ -223,7 +251,7 @@ function liveActorBounds(item: ActorDrawable): ScreenBounds {
   return bounds;
 }
 
-function actorItem(entity: PlayerEntity | PetEntity): ActorDrawable {
+function actorItem(entity: PlayerEntity | PetEntity, sheet: SpriteImage | null): ActorDrawable {
   const { x, y, z } = entity.position;
   const p = worldToScreen(entity.position, logical);
   if ('species' in entity) {
@@ -244,7 +272,7 @@ function actorItem(entity: PlayerEntity | PetEntity): ActorDrawable {
       right: left + PET_NB3_CELL_WIDTH * spec.renderScale,
       bottom: top + PET_NB3_CELL_HEIGHT * spec.renderScale,
     };
-    return { kind: 'pet', id: 'pet/' + entity.id, entity, aabb, screenBounds };
+    return { kind: 'pet', id: 'pet/' + entity.id, entity, sheet, aabb, screenBounds };
   }
   // Same footprint as slideMove. A wider box would overlap furniture the actor
   // is leaning on, which leaves the depth sort without an answer.
@@ -325,6 +353,8 @@ export class IsoRenderer {
   private readonly moodTransitions = new Map<string, MoodBadgeTransitionState>();
   /** Undefined while an image loads, null once that has failed. */
   private readonly images = new Map<string, SpriteImage | null | undefined>();
+  /** Requests still in flight in this hub, including the current warm-up batch. */
+  private pendingImages = 0;
   private readonly gestures: HTMLElement;
   private anchors: SpeechAnchor[] = [];
   private petAnchors: PetAnchor[] = [];
@@ -367,6 +397,13 @@ export class IsoRenderer {
   private imageLoadGeneration = 0;
   /** Incremented whenever any entry in `this.images` transitions state (loading -> ready/failed). */
   private imageVersion = 0;
+  /** Background warm-up state for remaining pet sheets and furniture sprites after roomReady. */
+  private warmupGeneration = 0;
+  private warmupStarted = false;
+  private warmupIndex = 0;
+  private warmupHandle?: WarmupHandle;
+  /** Snapshot keys because the simulation may mutate its pet list in place. */
+  private requestedPets: Pick<PetEntity, 'species' | 'variant'>[] = [];
   /** Last reconciled static furniture drawables, reused across steady frames. */
   private preparedFurniture: FurnitureDrawable[] = [];
   private preparedFurnitureById = new Map<string, FurnitureDrawable>();
@@ -433,6 +470,8 @@ export class IsoRenderer {
    */
   setScene(scene: WorldSceneState) {
     const changedHub = this.scene.hubId !== scene.hubId;
+    const prevFurniture = this.scene.furniture;
+    const prevPets = this.scene.pets;
     this.scene = scene;
     if (!changedHub) {
       const layout = scene.modularLayout;
@@ -441,11 +480,16 @@ export class IsoRenderer {
         else this.loadRoom();
       }
       this.modular?.setFaded(scene.faded);
+      if (scene.furniture !== prevFurniture) {
+        this.requestFurnitureSprites();
+      }
+      if (scene.pets !== prevPets) this.requestPetSprites();
       return;
     }
     this.imageLoadGeneration++;
     this.imageVersion++;
     this.images.clear();
+    this.pendingImages = 0;
     this.furnitureTints.clear();
     this.preparedFurniture = [];
     this.preparedFurnitureById.clear();
@@ -455,6 +499,7 @@ export class IsoRenderer {
     this.nb3Cache.clear();
     this.petNb3Cache.clear();
     this.floor = undefined;
+    this.requestedPets = [];
     this.walkCycles.clear();
     this.moodTransitions.clear();
     this.deckFadeProgress.clear();
@@ -469,25 +514,42 @@ export class IsoRenderer {
     this.resize(this.width, this.height, this.dpr);
   }
 
+  private requestPetSprites() {
+    const { pets } = this.scene;
+    for (let i = 0; i < pets.length; i++) {
+      const { species, variant } = pets[i]!;
+      const prev = this.requestedPets[i];
+      if (prev?.species === species && prev.variant === variant) continue;
+      this.image(resolvePetSheetUrl(species, variant) ?? undefined);
+      this.requestedPets[i] = { species, variant };
+    }
+    this.requestedPets.length = pets.length;
+  }
+
+  private requestFurnitureSprites(furniture: HeldItem['furniture'] = this.scene.furniture) {
+    for (const prop of furniture) {
+      this.image(resolveFurnitureSpriteUrl(prop));
+    }
+  }
+
   private loadScene() {
-    for (const url of [
-      NB3_MALE_SHEET_URL,
-      NB3_FEMALE_SHEET_URL,
-      ...PET_NB3_PRELOAD_URLS,
-      ...FURNITURE_NB3_PRELOAD_URLS,
-    ]) {
+    for (const url of [NB3_MALE_SHEET_URL, NB3_FEMALE_SHEET_URL]) {
       this.image(url);
     }
+    this.requestPetSprites();
+    this.requestFurnitureSprites();
     this.loadRoom();
   }
 
   private loadRoom() {
     const layout = this.scene.modularLayout;
+    this.cancelWarmup();
     this.roomImages?.dispose();
     this.modular?.clear();
     this.modularShown = false;
     this.syncedModular = undefined;
     this.lastSyncedFurniture = undefined;
+    this.heldFrame = undefined;
     this.deckFadeProgress.clear();
     this.deckFadeInitialized = false;
     this.activeFadingDeckLevels = new Set();
@@ -497,6 +559,49 @@ export class IsoRenderer {
     this.roomImages = images;
     this.modular = layout && new ModularHubArt(layout, url => images?.get(url), this.options.canvasFactory);
     this.modular?.setFaded(this.scene.faded);
+  }
+
+  /** Only the first shown frame and the last request to settle can queue another batch. */
+  private scheduleWarmupStep() {
+    if (this.destroyed || !this.warmupStarted || this.warmupHandle || this.pendingImages > 0 ||
+        this.warmupIndex >= BACKGROUND_WARMUP_URLS.length) return;
+    const generation = this.warmupGeneration;
+    const run = () => {
+      if (generation !== this.warmupGeneration) return;
+      this.warmupHandle = undefined;
+      // A foreground request may have started since the callback was scheduled.
+      if (this.pendingImages > 0) return;
+      let requested = 0;
+      while (this.warmupIndex < BACKGROUND_WARMUP_URLS.length && requested < WARMUP_BATCH_SIZE) {
+        const url = BACKGROUND_WARMUP_URLS[this.warmupIndex++]!;
+        if (this.images.has(url)) continue;
+        this.image(url, { fetchPriority: 'low' });
+        requested++;
+      }
+    };
+    if (typeof globalThis.requestIdleCallback === 'function') {
+      const id = globalThis.requestIdleCallback(run, { timeout: WARMUP_IDLE_TIMEOUT_MS });
+      this.warmupHandle = { kind: 'idle', id };
+    } else {
+      const delay = this.warmupIndex === 0 ? WARMUP_INITIAL_DELAY_MS : WARMUP_STEP_DELAY_MS;
+      this.warmupHandle = { kind: 'timeout', id: setTimeout(run, delay) };
+    }
+  }
+
+  private cancelWarmup() {
+    this.warmupGeneration++;
+    this.warmupStarted = false;
+    this.warmupIndex = 0;
+    const handle = this.warmupHandle;
+    this.warmupHandle = undefined;
+    if (!handle) return;
+    if (handle.kind === 'idle') {
+      if (typeof globalThis.cancelIdleCallback === 'function') {
+        globalThis.cancelIdleCallback(handle.id);
+      }
+    } else {
+      clearTimeout(handle.id);
+    }
   }
 
   /** The next frame shows the new layout. A sprite that was not needed before appears once it has loaded. */
@@ -636,10 +741,12 @@ export class IsoRenderer {
     return this.nb3Cache.getSheet(baseSheet, player.outfit, layers);
   }
 
-  private petNb3Sheet(pet: PetEntity): SpriteImage | null {
+  /** Undefined defers the whole actor. Only missing or unusable art gets a procedural body. */
+  private petNb3Sheet(pet: PetEntity): SpriteImage | null | undefined {
     const url = resolvePetSheetUrl(pet.species, pet.variant);
     if (!url) return null;
     const sheet = this.image(url);
+    if (sheet === undefined) return undefined;
     if (!isValidPetNb3Sheet(sheet)) return null;
     return this.petNb3Cache.getSheet(sheet, pet.species, pet.variant);
   }
@@ -647,7 +754,7 @@ export class IsoRenderer {
   resize(
     width = this.canvas.clientWidth || this.canvas.width / this.dpr,
     height = this.canvas.clientHeight || this.canvas.height / this.dpr,
-    dpr = globalThis.devicePixelRatio || 1,
+    dpr = Math.min(MAX_RENDER_DPR, globalThis.devicePixelRatio || 1),
   ) {
     // There is nothing to fit the room into while the canvas is hidden.
     if (!width || !height) return;
@@ -817,7 +924,7 @@ export class IsoRenderer {
       const closest = {
         x: clamp(screen.x, tight.left, tight.right), y: clamp(screen.y, tight.top, tight.bottom),
       };
-      if (!this.isCovered(item, closest)) return id;
+      if (!this.isCovered(item, closest, screen)) return id;
     }
 
     return null;
@@ -828,15 +935,26 @@ export class IsoRenderer {
    * only what was drawn in front of it there, and only one pixel, so ask on input and not on
    * every frame. Faded mezzanine deck objects are treated as non-solid while the deck is faded.
    */
-  private isCovered(actor: Drawable, { x, y }: ScreenPoint): boolean {
+  private isCovered(actor: Drawable, { x, y }: ScreenPoint, tap?: ScreenPoint): boolean {
     const { view, dpr } = this;
     const { scale, originX, originY } = this.deviceOrigin();
     const point = { x: (x - view.originX) / view.zoom, y: (y - view.originY) / view.zoom };
+    const tapPoint = tap && { x: (tap.x - view.originX) / view.zoom, y: (tap.y - view.originY) / view.zoom };
     const ignoreFadedDeck = this.activeDeckAlpha < DECK_PICK_SOLID_ALPHA;
-    const inFront = this.drawn.slice(this.drawn.indexOf(actor) + 1).filter(item =>
-      (item.kind === 'map_object' || item.kind === 'furniture') &&
-      !(ignoreFadedDeck && this.activeDeckStaticIds.has(item.id)) &&
-      pointInBounds(item.screenBounds!, point));
+    const inFront: (MapDrawable | FurnitureDrawable)[] = [];
+    for (let i = this.drawn.indexOf(actor) + 1; i < this.drawn.length; i++) {
+      const item = this.drawn[i]!;
+      if (item.kind !== 'map_object' && item.kind !== 'furniture') continue;
+      if (ignoreFadedDeck && this.activeDeckStaticIds.has(item.id)) continue;
+      const overlaps = pointInBounds(item.screenBounds!, point);
+      // Until there are pixels to probe, protect the projected sprite at both the
+      // actual tap and the closest point used for a padded mobile hit.
+      if (item.kind === 'furniture' && furnitureSpritePending(item)) {
+        if (overlaps || (tapPoint && pointInBounds(item.screenBounds, tapPoint))) return true;
+      } else if (overlaps) {
+        inFront.push(item);
+      }
+    }
     if (inFront.length === 0) return false;
     const probe = this.probe ??= getPixelContext((this.options.canvasFactory ?? createCanvas)(1, 1));
     if (!probe) return false;
@@ -856,19 +974,21 @@ export class IsoRenderer {
     return probe.getImageData(0, 0, 1, 1).data[3]! >= SOLID_ALPHA;
   }
 
-  private image(url?: string) {
-    if (!url) return null;
+  private image(url?: string, init?: ImageLoadInit) {
+    if (!url || this.destroyed) return null;
     if (!this.images.has(url)) {
       this.images.set(url, undefined);
+      this.pendingImages++;
       const gen = this.imageLoadGeneration;
       const settle = (image: SpriteImage | null) => {
         if (this.destroyed || this.imageLoadGeneration !== gen || !this.images.has(url)) return;
-        if (this.images.get(url) !== image) {
-          this.images.set(url, image);
-          this.imageVersion++;
-        }
+        this.images.set(url, image);
+        this.imageVersion++;
+        this.pendingImages--;
+        if (this.pendingImages === 0) this.scheduleWarmupStep();
       };
-      (this.options.imageLoader ?? loadImage)(url).then(settle, () => settle(null));
+      const loader = this.options.imageLoader ?? loadImage;
+      (init ? loader(url, init) : loader(url)).then(settle, () => settle(null));
     }
     return this.images.get(url);
   }
@@ -965,6 +1085,7 @@ export class IsoRenderer {
   private drawPetSprite(
     targetCtx: PixelContext,
     pet: PetEntity,
+    nb3: SpriteImage | null,
     x: number,
     y: number,
     scale: number,
@@ -991,7 +1112,6 @@ export class IsoRenderer {
       targetCtx.translate(-pivotX, -pivotY);
     }
 
-    const nb3 = this.petNb3Sheet(pet);
     if (nb3) {
       const cell = petNb3SheetCell(pet.facing, pet.routineState, motion.walkFrameIndex, pet.subAnimPhase);
       targetCtx.imageSmoothingEnabled = true;
@@ -1464,7 +1584,7 @@ export class IsoRenderer {
       const shadowY = this.snap(shadowPt.y);
 
       this.drawPetShadow(targetCtx, shadowX, shadowY, pet, strideLiftWorldPx);
-      this.drawPetSprite(targetCtx, pet, bodyX, bodyY, spec.renderScale, motion, deathVisual);
+      this.drawPetSprite(targetCtx, pet, item.sheet, bodyX, bodyY, spec.renderScale, motion, deathVisual);
 
       if (!isDying) {
         if (pet.action === 'sleep') {
@@ -1604,6 +1724,8 @@ export class IsoRenderer {
     }
     const reducedMotion = prefersReducedMotion();
     this.advanceDeckFade(dtMs, reducedMotion);
+    // drawWorld normally handles in-place mutations, but is skipped until the room opens.
+    if (!this.roomReady) this.requestPetSprites();
     const { ctx, scene } = this;
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
@@ -1630,6 +1752,10 @@ export class IsoRenderer {
     this.options.onSpeechAnchors?.(this.anchors);
     this.options.onPetAnchors?.(this.petAnchors);
     this.reportRoom();
+    if (this.roomReady && !this.warmupStarted) {
+      this.warmupStarted = true;
+      this.scheduleWarmupStep();
+    }
   }
 
   /** Updates per-mezzanine fade progress when the local player enters or leaves beneath a deck. */
@@ -1876,7 +2002,9 @@ export class IsoRenderer {
 
     const actors: ActorDrawable[] = [];
     for (const actor of [...scene.players, ...scene.pets]) {
-      const item = actorItem(actor);
+      const sheet = 'species' in actor ? this.petNb3Sheet(actor) : null;
+      if (sheet === undefined) continue;
+      const item = actorItem(actor, sheet);
       if (modular) {
         const { x, y, z } = actor.position;
         item.parentId = stairUnder(modular.layout, x, y, z, (item.aabb.xMax - item.aabb.xMin) / 2);
@@ -2815,7 +2943,11 @@ export class IsoRenderer {
    * Call it after every frame. The canvas is painted only if something has changed.
    */
   drawHeld(canvas: HTMLCanvasElement, held: HeldItem, nowMs: number) {
-    if (this.destroyed || !this.roomReady) return;
+    if (this.destroyed) return;
+    if (!this.roomReady) {
+      this.requestFurnitureSprites(held.furniture);
+      return;
+    }
     const old = this.heldFrame?.canvas === canvas ? this.heldFrame : undefined;
     const origin = this.deviceOrigin();
     const gap = held.lift - (old?.lift ?? held.lift);
@@ -2854,7 +2986,7 @@ export class IsoRenderer {
     for (const item of sortRenderables<FurnitureDrawable | MapDrawable>(
       [...objects, ...held.furniture.map(prop => buildFurnitureDrawable(prop, url => this.image(url), this.furnitureTints, this.options.canvasFactory ?? createCanvas))])) {
       if (item.kind === 'furniture') {
-        complete &&= Boolean(item.sprite);
+        complete &&= !furnitureSpritePending(item);
         this.drawFurnitureSprite(ctx, item);
       } else if (item.placement) {
         complete &&= this.roomImages?.get(item.placement.spriteUrl) !== undefined;
@@ -2882,6 +3014,7 @@ export class IsoRenderer {
 
   destroy() {
     this.stop();
+    this.cancelWarmup();
     this.destroyed = true;
     this.gestures.removeEventListener('wheel', this.wheel);
     for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const) {
@@ -2890,12 +3023,14 @@ export class IsoRenderer {
     this.imageLoadGeneration++;
     this.imageVersion++;
     this.images.clear();
+    this.pendingImages = 0;
     this.furnitureTints.clear();
     this.preparedFurniture = [];
     this.preparedFurnitureById.clear();
     this.lastFurnitureImageVersion = -1;
     this.syncedModular = undefined;
     this.lastSyncedFurniture = undefined;
+    this.requestedPets = [];
     this.cache.clear();
     this.nb3Cache.clear();
     this.petNb3Cache.clear();

@@ -22,15 +22,21 @@ export function sheetCell(facing: Direction8, action: CharacterAction, walkFrame
 export type Sheet = HTMLCanvasElement | OffscreenCanvas;
 export type PixelContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 export type SpriteImage = HTMLImageElement | ImageBitmap | Sheet;
-export type ImageLoader = (url: string) => Promise<SpriteImage>;
+export interface ImageLoadInit {
+  fetchPriority?: 'high' | 'low' | 'auto';
+}
+export type ImageLoader = (url: string, init?: ImageLoadInit) => Promise<SpriteImage>;
 
 /**
  * Resolves once the image is decoded, not merely loaded: sprites are copied to a canvas
  * once and cached, so a copy taken before the pixels are ready would stay empty.
  */
-export const loadImage: ImageLoader = (url) => new Promise((resolve, reject) => {
+export const loadImage: ImageLoader = (url, init) => new Promise((resolve, reject) => {
   if (typeof Image === 'undefined') return reject(new Error('No image decoder'));
   const image = new Image();
+  if (init?.fetchPriority) {
+    image.fetchPriority = init.fetchPriority;
+  }
   const settle = () => resolve(image);
   // The bytes did arrive, so a failed decode is left to whoever reads the pixels.
   image.onload = () => { image.decode().then(settle, settle); };
@@ -214,7 +220,8 @@ export class PaperDollCache {
     const ctx = getPixelContext(sheet);
     if (!sheet || !ctx) return null;
     const urls = [base, ...layers.slice(1).map(k => outfit[k]).filter(isImage)];
-    const images = await Promise.all(urls.map(this.options.imageLoader ?? loadImage));
+    const loader = this.options.imageLoader ?? loadImage;
+    const images = await Promise.all(urls.map((url) => loader(url)));
     ctx.imageSmoothingEnabled = false;
     for (const image of images) ctx.drawImage(image, 0, 0, SHEET_WIDTH, SHEET_HEIGHT);
     return sheet;

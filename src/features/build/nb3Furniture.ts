@@ -396,7 +396,7 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-/** All Gemini NB3 furniture sprite URLs (including any rear views) to preload on scene load. */
+/** All Gemini NB3 furniture sprite URLs (including any rear views) for background warm-up and manifest coverage. */
 export const FURNITURE_NB3_PRELOAD_URLS: readonly string[] = Object.values(FURNITURE_SPRITE_SPECS).flatMap(
   (spec) => (spec.rearSrc ? [spec.src, spec.rearSrc] : [spec.src]),
 );

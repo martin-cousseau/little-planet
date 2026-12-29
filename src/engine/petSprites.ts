@@ -35,11 +35,6 @@ export const PET_SPRITE_MANIFEST: Record<PetSpecies, PetSpriteSpec> = {
   owl:   { species: 'owl',   renderScale: 0.51, shadowRadiusX: 17, sheets: {}, defaultSheetUrl: '/assets/pets/owl_nb3_4x4.png' },
 };
 
-/** All default Gemini NB3 pet sprite sheet URLs to preload on scene load. */
-export const PET_NB3_PRELOAD_URLS: readonly string[] = Object.values(PET_SPRITE_MANIFEST)
-  .map((spec) => spec.defaultSheetUrl)
-  .filter((url): url is string => url !== null);
-
 /** Default base-art coat palettes derived from `PET_PALETTES` (single source of truth). */
 export const PET_DEFAULT_PALETTES: Record<PetSpecies, PetPalette> = {
   cat: defaultPetCoat('cat').procedural,

@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  FURNITURE_NB3_PRELOAD_URLS,
   FURNITURE_SPRITE_SPECS,
   toEngineFurniture,
 } from '@/features/build/nb3Furniture';
@@ -96,7 +95,7 @@ function makeFakeImageLoader() {
 }
 
 describe('LIT-86: engine-native placed furniture floor pass and Y-sorting', () => {
-  it('preloads all 24 NB3 furniture PNGs and draws layer "floor" rugs strictly BEFORE shadows, players, pets, and world furniture', async () => {
+  it('loads only the placed furniture and pet PNGs and draws layer "floor" rugs strictly BEFORE shadows, players, pets, and world furniture', async () => {
     const events: Array<{ kind: string; src?: string; id?: number }> = [];
     const ctx = makeDirectContext(events);
     const canvas = {
@@ -127,9 +126,11 @@ describe('LIT-86: engine-native placed furniture floor pass and Y-sorting', () =
 
     const renderer = new IsoRenderer(canvas, scene, { imageLoader });
     const loadedUrls = imageLoader.mock.calls.map(([u]) => u);
-    for (const url of FURNITURE_NB3_PRELOAD_URLS) {
-      expect(loadedUrls).toContain(url);
-    }
+    expect(loadedUrls.filter((u) => u.startsWith('/assets/furniture/')).sort()).toEqual([
+      '/assets/furniture/lp2_linen_sofa.png',
+      '/assets/furniture/lp2_round_rug.png',
+    ]);
+    expect(loadedUrls.filter((u) => u.startsWith('/assets/pets/'))).toEqual(['/assets/pets/cat_nb3_4x4.png']);
 
     await Promise.resolve();
     events.length = 0;

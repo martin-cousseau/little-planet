@@ -175,22 +175,25 @@ describe('Tapping a pet behind something', () => {
     const tap = above(renderer, HIDDEN_TILE, 6);
     expect(renderer.pickPet(tap)).toBe('cat');
 
-    // Place furniture in front of pet -> immediately blocks tap on next frame
+    // The projected table blocks taps immediately, then its actual pixels take over.
     renderer.setScene(roomScene([], { pets, furniture: inFront }));
     renderer.renderFrame(200);
+    expect(renderer.pickPet(tap)).toBeNull();
+    await arrive();
+    renderer.renderFrame(216);
     expect(renderer.pickPet(tap)).toBeNull();
 
     // Move furniture away -> immediately pickable again
     renderer.setScene(roomScene([], { pets, furniture: movedAway }));
-    renderer.renderFrame(216);
+    renderer.renderFrame(232);
     expect(renderer.pickPet(tap)).toBe('cat');
 
-    // Place back and remove -> pickable again
+    // Place back and remove -> immediately blocks/unblocks with the already-cached sprite
     renderer.setScene(roomScene([], { pets, furniture: inFront }));
-    renderer.renderFrame(232);
+    renderer.renderFrame(248);
     expect(renderer.pickPet(tap)).toBeNull();
     renderer.setScene(roomScene([], { pets, furniture: [] }));
-    renderer.renderFrame(248);
+    renderer.renderFrame(264);
     expect(renderer.pickPet(tap)).toBe('cat');
     renderer.destroy();
   });

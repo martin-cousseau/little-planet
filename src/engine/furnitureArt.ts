@@ -1,6 +1,6 @@
 import { findCatalogItem, findVariant, type CatalogItem, type Rotation } from '@/features/build/catalog';
 import {
-  FURNITURE_SPRITE_SPECS, furnitureSpriteLayout, variantColorAdjust, variantFilter,
+  FURNITURE_SPRITE_SPECS, furnitureSpriteLayout, furnitureSpriteUrl, variantColorAdjust, variantFilter,
   type FurnitureSpriteLayout, type VariantColorAdjust,
 } from '@/features/build/nb3Furniture';
 import { COVER_ALPHA } from './covering';
@@ -283,6 +283,28 @@ export function sameFurnitureDrawable(a: FurnitureDrawable, b: FurnitureDrawable
   );
 }
 
+/**
+ * Resolves the sprite URL for a furniture placement, preferring an explicit
+ * custom `spriteUrl` over the rotation-aware catalog/spec default.
+ */
+export function resolveFurnitureSpriteUrl(
+  entity: Pick<FurniturePlacement, 'catalogId' | 'spriteUrl'> & Partial<Pick<FurniturePlacement, 'rotation'>>,
+  catalogItem?: CatalogItem,
+  layout?: Pick<FurnitureSpriteLayout, 'src'>,
+): string | undefined {
+  if (entity.spriteUrl != null) return entity.spriteUrl;
+  if (layout) return layout.src;
+  const resolvedCatalog = catalogItem ?? findCatalogItem(entity.catalogId);
+  return resolvedCatalog
+    ? furnitureSpriteUrl(resolvedCatalog.id, degreesToRotation(entity.rotation ?? 0))
+    : FURNITURE_SPRITE_SPECS[entity.catalogId]?.src;
+}
+
+/** A missing URL or a failed request (null) has already reached its fallback. */
+export function furnitureSpritePending(item: FurnitureDrawable): boolean {
+  return Boolean(item.spriteUrl) && item.rawSprite === undefined;
+}
+
 export function buildFurnitureDrawable(
   sourceEntity: FurniturePlacement,
   lookupImage: (url?: string) => SpriteImage | null | undefined,
@@ -296,7 +318,7 @@ export function buildFurnitureDrawable(
   const spec = catalogItem ? FURNITURE_SPRITE_SPECS[catalogItem.id] : FURNITURE_SPRITE_SPECS[entity.catalogId];
   const rotation = degreesToRotation(entity.rotation);
   const layout = catalogItem && spec ? furnitureSpriteLayout(catalogItem, rotation) : undefined;
-  const spriteUrl = entity.spriteUrl ?? layout?.src ?? spec?.src;
+  const spriteUrl = resolveFurnitureSpriteUrl(entity, catalogItem, layout);
   const rawSprite = lookupImage(spriteUrl);
 
   let sprite: SpriteImage | null | undefined = rawSprite;
@@ -398,8 +420,7 @@ export function paintFurnitureSprite(
 ): void {
   const { layout, sprite, cssFilter, entity, aabb, screenBounds } = item;
   if (!sprite) {
-    // A plain grid has no art to go with. In a real room nothing shows until the sprite is there.
-    if (!layout && plainGrid) block(ctx, aabb, entity.color ?? '#cc9268');
+    if (!layout && plainGrid && !furnitureSpritePending(item)) block(ctx, aabb, entity.color ?? '#cc9268');
     return;
   }
   ctx.save();

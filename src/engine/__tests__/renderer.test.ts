@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { IsoRenderer } from '../renderer';
-import { footprintToAABB, MAX_ZOOM, MIN_ZOOM, projectAABBToScreenBounds, tileToWorldCenter, worldToScreen } from '../isoMath';
+import { IsoRenderer, MAX_RENDER_DPR } from '../renderer';
+import { fitZoom, footprintToAABB, MAX_ZOOM, MIN_ZOOM, projectAABBToScreenBounds, tileToWorldCenter, worldToScreen } from '../isoMath';
 import { CHUNK_SIZE, ModularHubArt } from '../modularHubArt';
 import { NB3_CELL_HEIGHT, NB3_CELL_WIDTH, NB3_SHEET_COLS, NB3_SHEET_ROWS, type ImageLoader, type SpriteImage } from '../paperDoll';
 import { OFFLINE_PARTNER_SPEED_TILES_PER_SEC } from '../offlinePartnerAi';
@@ -173,6 +173,98 @@ describe('IsoRenderer', () => {
     expect(changes.local).toBe(Math.floor(seconds * PLAYER_WALK_SPEED_TILES_PER_SEC / WALK_STRIDE_TILES_PER_FRAME));
     expect(changes.partner).toBe(Math.floor(seconds * OFFLINE_PARTNER_SPEED_TILES_PER_SEC / WALK_STRIDE_TILES_PER_FRAME));
     expect(draw(seconds + 1 / 60, 'idle')).toEqual({ local: 0, partner: 0 });
+    renderer.destroy();
+  });
+
+  it.each([
+    [1, 1],
+    [1.8, 1.8],
+    [2, 2],
+    [2.625, 2],
+    [3, 2],
+  ])('caps default DPR %s to %s and rounds backing store sizes', (deviceDpr, expectedDpr) => {
+    expect(MAX_RENDER_DPR).toBe(2);
+    vi.stubGlobal('devicePixelRatio', deviceDpr);
+    const { canvas, scene } = fixture();
+    Object.assign(canvas, { clientWidth: 412, clientHeight: 915 });
+
+    const renderer = new IsoRenderer(canvas, scene);
+    expect([canvas.width, canvas.height]).toEqual([
+      Math.round(412 * expectedDpr),
+      Math.round(915 * expectedDpr),
+    ]);
+
+    // Fractional CSS dimensions round cleanly against the capped DPR.
+    renderer.resize(390.4, 844.6);
+    expect([canvas.width, canvas.height]).toEqual([
+      Math.round(390.4 * expectedDpr),
+      Math.round(844.6 * expectedDpr),
+    ]);
+    renderer.destroy();
+  });
+
+  it('falls back to DPR 1 when devicePixelRatio is missing or zero, and respects explicit dpr overrides', () => {
+    vi.stubGlobal('devicePixelRatio', 0);
+    const { canvas, scene } = fixture();
+    const renderer = new IsoRenderer(canvas, scene);
+    expect([canvas.width, canvas.height]).toEqual([400, 300]);
+
+    // Explicit dpr above MAX_RENDER_DPR is respected unchanged (including fractional rounding).
+    vi.stubGlobal('devicePixelRatio', 3);
+    renderer.resize(412, 915, 2.625);
+    expect([canvas.width, canvas.height]).toEqual([Math.round(412 * 2.625), Math.round(915 * 2.625)]);
+
+    renderer.resize(400, 300, 3);
+    expect([canvas.width, canvas.height]).toEqual([1200, 900]);
+
+    // Omitting dpr returns to the capped default (2 when devicePixelRatio is 3).
+    renderer.resize(400, 300);
+    expect([canvas.width, canvas.height]).toEqual([800, 600]);
+    renderer.destroy();
+  });
+
+  it('applies the opening-zoom crisp snap threshold, hub swap, and zoom pivot using the effective DPR', () => {
+    vi.stubGlobal('devicePixelRatio', 3);
+    const { canvas, scene } = fixture();
+    const renderer = new IsoRenderer(canvas, scene);
+
+    // At 292x1000, zoom = fitZoom * 0.92 ≈ 1.399:
+    // - Capped default DPR 2: floor(zoom * 2) / 2 = 1.0 <= zoom * 0.87 (stays unsnapped).
+    // - Explicit DPR 3: floor(zoom * 3) / 3 = 4/3 > zoom * 0.87 (snaps to 4/3).
+    const roomBounds = projectAABBToScreenBounds(
+      { xMin: 0, xMax: 3, yMin: 0, yMax: 3, zMin: 0, zMax: 4 },
+      logical,
+    );
+    const unsnappedZoom = fitZoom(roomBounds, 292, 1000) * 0.92;
+    expect(Math.floor(unsnappedZoom * 2) / 2).toBeLessThanOrEqual(unsnappedZoom * 0.87);
+    expect(Math.floor(unsnappedZoom * 3) / 3).toBeGreaterThan(unsnappedZoom * 0.87);
+
+    renderer.resize(292, 1000);
+    expect([canvas.width, canvas.height]).toEqual([584, 2000]);
+    expect(renderer.camera.zoom).toBeCloseTo(unsnappedZoom, 6);
+
+    // Hub swap preserves the capped effective DPR (2) and backing size.
+    renderer.setScene({ ...scene, hubId: 'other-hub' });
+    expect([canvas.width, canvas.height]).toEqual([584, 2000]);
+    expect(renderer.camera.zoom).toBeCloseTo(unsnappedZoom, 6);
+
+    // Explicit DPR 3 uses the DPR 3 snap grid and survives a hub swap.
+    renderer.resize(292, 1000, 3);
+    expect([canvas.width, canvas.height]).toEqual([876, 3000]);
+    expect(renderer.camera.zoom).toBeCloseTo(Math.floor(unsnappedZoom * 3) / 3, 6);
+    renderer.setScene({ ...scene, hubId: 'third-hub' });
+    expect([canvas.width, canvas.height]).toEqual([876, 3000]);
+    expect(renderer.camera.zoom).toBeCloseTo(Math.floor(unsnappedZoom * 3) / 3, 6);
+
+    // Zoom pivot remains stable in CSS pixels under capped default DPR 2.
+    renderer.resize(400, 300);
+    const pivot = { x: 260, y: 175 };
+    const worldUnderPivot = renderer.screenToWorld(pivot, 0);
+    renderer.setZoom(2.2, pivot);
+    for (let t = 16; t <= 1200; t += 16) renderer.renderFrame(t);
+    const projectedAfterZoom = worldToScreen(worldUnderPivot, renderer.camera);
+    expect(Math.abs(projectedAfterZoom.x - pivot.x)).toBeLessThanOrEqual(1 / MAX_RENDER_DPR + 1e-6);
+    expect(Math.abs(projectedAfterZoom.y - pivot.y)).toBeLessThanOrEqual(1 / MAX_RENDER_DPR + 1e-6);
     renderer.destroy();
   });
 });

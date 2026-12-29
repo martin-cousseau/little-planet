@@ -91,7 +91,7 @@ function makePixelCanvasFactory() {
   };
 }
 
-function makeRenderer(scene: Partial<WorldSceneState> = {}, onPetAnchors?: (anchors: PetAnchor[]) => void) {
+async function makeRenderer(scene: Partial<WorldSceneState> = {}, onPetAnchors?: (anchors: PetAnchor[]) => void) {
   const ctx = {
     imageSmoothingEnabled: true,
     setTransform: vi.fn(),
@@ -134,16 +134,18 @@ function makeRenderer(scene: Partial<WorldSceneState> = {}, onPetAnchors?: (anch
 
   const renderer = new IsoRenderer(canvas, fullScene, {
     onPetAnchors,
-    imageLoader: async (src) => ({ src, width: 256, height: 256 }) as HTMLImageElement,
+    imageLoader: async (src) => ({ src, width: 512, height: 512 }) as HTMLImageElement,
     canvasFactory: makePixelCanvasFactory(),
   });
+  // The initial pet sheets must be available before testing their hit targets.
+  await Promise.resolve();
   return { renderer, canvas, ctx };
 }
 
 describe('IsoRenderer.pickPet & PetAnchor emission', () => {
-  it('returns null when there are 0 pets', () => {
+  it('returns null when there are 0 pets', async () => {
     const onPetAnchors = vi.fn();
-    const { renderer } = makeRenderer({ pets: [] }, onPetAnchors);
+    const { renderer } = await makeRenderer({ pets: [] }, onPetAnchors);
     renderer.renderFrame(16);
     expect(renderer.pickPet({ x: 400, y: 300 })).toBeNull();
     expect(renderer.getPetAnchors()).toEqual([]);
@@ -151,10 +153,10 @@ describe('IsoRenderer.pickPet & PetAnchor emission', () => {
     renderer.destroy();
   });
 
-  it('picks a pet on direct hit and returns the frontmost pet when overlapping in painter order', () => {
+  it('picks a pet on direct hit and returns the frontmost pet when overlapping in painter order', async () => {
     const backCat = makePet('back-cat', 'cat', 4.5, 4.5);
     const frontDog = makePet('front-dog', 'dog', 4.9, 4.9);
-    const { renderer } = makeRenderer({ pets: [frontDog, backCat] });
+    const { renderer } = await makeRenderer({ pets: [frontDog, backCat] });
     renderer.renderFrame(16);
 
     const frontScreen = worldToScreen(frontDog.position, renderer.camera);
@@ -163,7 +165,7 @@ describe('IsoRenderer.pickPet & PetAnchor emission', () => {
     // Point near frontDog's body hits frontDog even though backCat is nearby.
     expect(renderer.pickPet({ x: frontScreen.x, y: frontScreen.y - 16 * renderer.camera.zoom })).toBe('front-dog');
     // Point clearly on backCat away from frontDog's tight box hits backCat.
-    const solo = makeRenderer({ pets: [backCat] });
+    const solo = await makeRenderer({ pets: [backCat] });
     solo.renderer.renderFrame(16);
     const soloScreen = worldToScreen(backCat.position, solo.renderer.camera);
     expect(solo.renderer.pickPet({ x: soloScreen.x, y: soloScreen.y - 16 * solo.renderer.camera.zoom })).toBe('back-cat');
@@ -174,10 +176,10 @@ describe('IsoRenderer.pickPet & PetAnchor emission', () => {
     renderer.destroy();
   });
 
-  it('blocks taps onto a pet when a player stands directly in front of it', () => {
+  it('blocks taps onto a pet when a player stands directly in front of it', async () => {
     const petBehind = makePet('hidden-cat', 'cat', 5.0, 5.0);
     const playerInFront = makePlayer('local', 5.4, 5.4, true);
-    const { renderer } = makeRenderer({ players: [playerInFront], pets: [petBehind] });
+    const { renderer } = await makeRenderer({ players: [playerInFront], pets: [petBehind] });
     renderer.renderFrame(16);
 
     const petScreen = worldToScreen(petBehind.position, renderer.camera);
@@ -201,9 +203,9 @@ describe('IsoRenderer.pickPet & PetAnchor emission', () => {
     renderer.destroy();
   });
 
-  it('provides at least a 44x44 CSS-px mobile touch target even at low zoom (0.6)', () => {
+  it('provides at least a 44x44 CSS-px mobile touch target even at low zoom (0.6)', async () => {
     const bunny = makePet('tiny-bunny', 'bunny', 6.0, 6.0);
-    const { renderer } = makeRenderer({ pets: [bunny] });
+    const { renderer } = await makeRenderer({ pets: [bunny] });
     renderer.setZoom(0.6);
     for (let t = 0; t <= 1200; t += 16) renderer.renderFrame(t);
     expect(renderer.camera.zoom).toBeCloseTo(0.6, 1);
@@ -219,27 +221,28 @@ describe('IsoRenderer.pickPet & PetAnchor emission', () => {
     renderer.destroy();
   });
 
-  it('ignores dying pets', () => {
+  it('ignores dying pets', async () => {
     const dyingCat = makePet('dying-cat', 'cat', 5.5, 5.5, {
       routineState: 'dying',
       deathStage: 'lightning',
       deathElapsedMs: 200,
     });
-    const { renderer } = makeRenderer({ pets: [dyingCat] });
+    const { renderer } = await makeRenderer({ pets: [dyingCat] });
     renderer.renderFrame(16);
+    expect(renderer.getPetAnchors()[0]?.petId).toBe(dyingCat.id);
     const pt = worldToScreen(dyingCat.position, renderer.camera);
     expect(renderer.pickPet({ x: pt.x, y: pt.y - 16 * renderer.camera.zoom })).toBeNull();
     renderer.destroy();
   });
 
-  it('emits DPR-independent CSS-pixel PetAnchor coordinates across DPR 1, 2, 3 and zoom changes', () => {
+  it('emits DPR-independent CSS-pixel PetAnchor coordinates across DPR 1, 2, 3 and zoom changes', async () => {
     const hoppingBunny = makePet('hop-bunny', 'bunny', 5.5, 5.5, {
       groundZ: 1.0,
       arcOffsetZ: 0.35,
       routineState: 'hop',
     });
     const emitted: PetAnchor[][] = [];
-    const { renderer } = makeRenderer({ pets: [hoppingBunny] }, (list) => emitted.push([...list]));
+    const { renderer } = await makeRenderer({ pets: [hoppingBunny] }, (list) => emitted.push([...list]));
 
     const anchorsByDpr: PetAnchor[] = [];
     for (const dpr of [1, 2, 3]) {

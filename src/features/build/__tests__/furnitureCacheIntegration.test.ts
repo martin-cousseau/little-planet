@@ -57,11 +57,12 @@ function pixelDiffs(a: Uint8ClampedArray, b: Uint8ClampedArray): number {
 describe('Build Mode + ModularHubArt furniture chunk cache integration', () => {
   let world = createAtriumWorld();
   let database: FakeDatabase;
+  let backend: ReturnType<typeof mockLayoutBackend>;
 
   beforeEach(() => {
     world = createAtriumWorld();
     database = new FakeDatabase();
-    mockLayoutBackend(database);
+    backend = mockLayoutBackend(database);
     // Keep ambient room sway stationary across timestamps so exact furniture-cache pixel diffs remain deterministic.
     vi.stubGlobal('window', { matchMedia: () => ({ matches: true }) });
     store().reset();
@@ -121,17 +122,35 @@ describe('Build Mode + ModularHubArt furniture chunk cache integration', () => {
     const emptyPixels = render(2);
     const setFurnitureSpy = vi.spyOn(ModularHubArt.prototype, 'setFurniture');
 
-    // 1. Place a sofa on open ground floor -> bakes into cache
+    // 1. Place a sofa on open ground floor -> requests sprite on demand, bakes into cache on arrival.
+    // Gate commit acknowledgement separately so image arrival and revision ack are verified independently.
+    let releaseCommit = () => {};
+    const commitGate = new Promise<void>((resolve) => { releaseCommit = resolve; });
+    backend.intercept = async (route) => {
+      await commitGate;
+      return route();
+    };
+
     store().selectCatalogItem('lp2_linen_sofa');
     const created = store().placeAt(20, 24)!;
     expect(created).toBeTruthy();
+    render(1);
+    expect(setFurnitureSpy).toHaveBeenCalledTimes(1);
+
+    // Sofa image arrives while commit acknowledgement is still pending -> exactly one visual refresh.
+    setFurnitureSpy.mockClear();
+    await arrive();
+    expect(store().placements.find((p) => p.id === created.id)?.layout_revision).toBe(0);
     const afterPlace = render(1);
     expect(setFurnitureSpy).toHaveBeenCalledTimes(1);
     expect(pixelDiffs(emptyPixels, afterPlace)).toBeGreaterThan(20);
 
-    // Wait for optimistic commit acknowledgement (revision changes, visual fields unchanged -> 0 dirties!)
-    await arrive();
+    // Release optimistic commit acknowledgement (revision changes, visual fields unchanged -> 0 dirties!).
     setFurnitureSpy.mockClear();
+    backend.intercept = (route) => route();
+    releaseCommit();
+    await arrive();
+    expect(store().placements.find((p) => p.id === created.id)?.layout_revision).toBe(1);
     render(2);
     expect(setFurnitureSpy).not.toHaveBeenCalled();
 
@@ -238,7 +257,13 @@ describe('Build Mode + ModularHubArt furniture chunk cache integration', () => {
     ]);
     database.moveObject('blue_planter', 24, 17);
     await store().refresh();
+    // Before the cold chair sprite settles, the map planter move already updates pixels.
+    const afterPlanterMove = render(1);
+    expect(pixelDiffs(afterPlanterMove, afterRemoteDelete)).toBeGreaterThan(20);
+    // Once the remote chair sprite arrives, it paints into the room independently of the planter move.
+    await arrive();
     const afterCombined = render(2);
+    expect(pixelDiffs(afterCombined, afterPlanterMove)).toBeGreaterThan(20);
     expect(pixelDiffs(afterCombined, afterRemoteDelete)).toBeGreaterThan(20);
 
     renderer.destroy();

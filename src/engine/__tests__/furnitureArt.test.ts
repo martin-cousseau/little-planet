@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { toEngineFurniture } from '@/features/build/nb3Furniture';
+import { FURNITURE_SPRITE_SPECS, toEngineFurniture } from '@/features/build/nb3Furniture';
 import {
   buildFurnitureDrawable, furnitureShadowGeometry, paintFurniture, paintFurnitureSprite,
-  type FurnitureTintEntry,
+  resolveFurnitureSpriteUrl, type FurnitureTintEntry,
 } from '../furnitureArt';
 import { worldToScreen } from '../isoMath';
 import type { PixelContext, SpriteImage } from '../paperDoll';
@@ -192,5 +192,36 @@ describe('furnitureArt', () => {
     const sampleX = Math.round(80 + rawDraw.screenBounds.left + 10);
     const sampleY = Math.round(80 + rawDraw.screenBounds.top + 10);
     expect(rawCanvas.at(sampleX, sampleY)).toEqual([12, 34, 56, 255]);
+  });
+
+  it('resolves furniture sprite URLs preferring explicit overrides over catalog specs', () => {
+    expect(resolveFurnitureSpriteUrl({ catalogId: 'lp2_linen_sofa' })).toBe('/assets/furniture/lp2_linen_sofa.png');
+    expect(resolveFurnitureSpriteUrl({ catalogId: 'lp2_linen_sofa', spriteUrl: '/custom/sofa.png' })).toBe('/custom/sofa.png');
+    expect(resolveFurnitureSpriteUrl({ catalogId: 'unknown_custom', spriteUrl: '/custom/prop.png' })).toBe('/custom/prop.png');
+    expect(resolveFurnitureSpriteUrl({ catalogId: 'unknown_custom' })).toBeUndefined();
+    expect(resolveFurnitureSpriteUrl({ catalogId: 'lp2_linen_sofa', spriteUrl: '' })).toBe('');
+  });
+
+  it('requests the same rear view for a rotated placement as its drawable when no URL is supplied', () => {
+    const catalogId = 'lp2_linen_sofa';
+    const original = FURNITURE_SPRITE_SPECS[catalogId]!;
+    const rearSrc = '/assets/furniture/test_rear.webp';
+    const [sofa] = toEngineFurniture([{
+      id: 'sofa', catalog_item_id: catalogId, tile_x: 0, tile_y: 0, elevation: 0, rotation: 0, variant: 'oat',
+    }]);
+    // The catalog supports rear views even when the current asset set has none.
+    Object.assign(FURNITURE_SPRITE_SPECS, { [catalogId]: { ...original, rearSrc } });
+    try {
+      for (const rotation of [0, 90, 180, 270] as const) {
+        const prop = { ...sofa!, rotation, spriteUrl: undefined };
+        const expected = rotation >= 180 ? rearSrc : original.src;
+        expect(resolveFurnitureSpriteUrl(prop)).toBe(expected);
+        const item = buildFurnitureDrawable(prop, () => undefined, new Map());
+        expect(item.spriteUrl).toBe(expected);
+        expect(item.layout?.flipped).toBe(rotation === 90 || rotation === 270);
+      }
+    } finally {
+      Object.assign(FURNITURE_SPRITE_SPECS, { [catalogId]: original });
+    }
   });
 });

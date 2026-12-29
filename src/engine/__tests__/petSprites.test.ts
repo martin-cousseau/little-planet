@@ -9,7 +9,6 @@ import {
   PET_NB3_CELL_WIDTH,
   PET_NB3_FOOT_X,
   PET_NB3_FOOT_Y,
-  PET_NB3_PRELOAD_URLS,
   PET_NB3_SHEET_COLS,
   PET_NB3_SHEET_ROWS,
   PET_SPRITE_MANIFEST,
@@ -39,7 +38,7 @@ describe('NB3 128px 4x4 pet sprite manifest & cell mapping', () => {
   it('defines 128x128 cell geometry, halved renderScales, default palettes, and verified sheet URLs for all 6 species', () => {
     expect([PET_NB3_CELL_WIDTH, PET_NB3_CELL_HEIGHT, PET_NB3_SHEET_COLS, PET_NB3_SHEET_ROWS]).toEqual([128, 128, 4, 4]);
     expect([PET_NB3_FOOT_X, PET_NB3_FOOT_Y]).toEqual([64, 116]);
-    expect(PET_NB3_PRELOAD_URLS).toHaveLength(ALL_SPECIES.length);
+    expect(Object.keys(PET_SPRITE_MANIFEST)).toHaveLength(ALL_SPECIES.length);
 
     for (const species of ALL_SPECIES) {
       const spec = PET_SPRITE_MANIFEST[species];
@@ -54,7 +53,6 @@ describe('NB3 128px 4x4 pet sprite manifest & cell mapping', () => {
       expect(spec.defaultSheetUrl).toBe(expectedUrl);
       expect(resolvePetSheetUrl(species, 'classic')).toBe(expectedUrl);
       expect(resolvePetSheetUrl(species, 'unknown-variant')).toBe(expectedUrl);
-      expect(PET_NB3_PRELOAD_URLS).toContain(expectedUrl);
 
       const palette = PET_DEFAULT_PALETTES[species];
       expect(palette.fur).toMatch(/^#[0-9a-f]{6}$/i);
@@ -145,7 +143,7 @@ describe('NB3 128px 4x4 pet sprite manifest & cell mapping', () => {
     }
   });
 
-  it('preloads all 6 pet sheets on IsoRenderer load and uses smooth high-quality downscaling for NB3 pets', async () => {
+  it('loads only the active pet sheet on IsoRenderer load and uses smooth high-quality downscaling for NB3 pets', async () => {
     const smoothingStates: Array<{ enabled: boolean; quality?: ImageSmoothingQuality }> = [];
     const ctx = {
       imageSmoothingEnabled: false,
@@ -212,11 +210,9 @@ describe('NB3 128px 4x4 pet sprite manifest & cell mapping', () => {
     const imageLoader = vi.fn(async (src: string) => ({ src, width: 512, height: 512 }) as HTMLImageElement);
     const renderer = new IsoRenderer(canvas, scene, { imageLoader });
 
-    // Every species' NB3 sheet is preloaded immediately during loadScene().
+    // Only the species present in the scene is requested during loadScene().
     const loadedUrls = imageLoader.mock.calls.map(([url]) => url);
-    for (const species of ALL_SPECIES) {
-      expect(loadedUrls).toContain(`/assets/pets/${species}_nb3_4x4.png`);
-    }
+    expect(loadedUrls.filter((url) => url.startsWith('/assets/pets/'))).toEqual(['/assets/pets/cat_nb3_4x4.png']);
 
     await Promise.resolve();
     renderer.renderFrame(16);
