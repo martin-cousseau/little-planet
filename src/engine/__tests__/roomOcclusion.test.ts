@@ -1,12 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { toEngineFurniture } from '@/features/build/nb3Furniture';
+import { createAtriumWorld } from '../atriumWorld';
 import { footprintToAABB, projectAABBToScreenBounds, worldToScreen, type WorldPoint } from '../isoMath';
+import { ModularHubArt } from '../modularHubArt';
+import type { ImageLoader, SpriteImage } from '../paperDoll';
 import { logical } from '../pixelBlock';
-import type { IsoRenderer } from '../renderer';
-import type { MapObjectPlacement, WorldSceneState } from '../types';
-import type { PixelCanvas } from './pixelCanvas';
+import { IsoRenderer } from '../renderer';
+import type { FurniturePlacement, MapObjectPlacement, WorldSceneState } from '../types';
+import { createPixelCanvas, PixelCanvas, pixelImage } from './pixelCanvas';
 import {
-  FURNITURE_COLORS, HALF_WALL_URL, HIDDEN_TILE, makePet, makePlayer, PET_COLOR, renderRoom, roomScene, WALL_COLOR, wallInFront,
+  arrive, FURNITURE_COLORS, HALF_WALL_URL, HIDDEN_TILE, loadPixelImage, makePet, makePlayer, PET_COLOR, renderRoom,
+  roomScene, WALL_COLOR, wallInFront,
 } from './tileRoom';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -158,5 +162,284 @@ describe('Tapping a pet behind something', () => {
     expect(readAny).not.toHaveBeenCalled();
     readAny.mockRestore();
     renderer.destroy();
+  });
+
+  it('updates pet picking immediately after furniture is placed, moved, or removed', async () => {
+    const inFront = toEngineFurniture([{
+      id: 'table', catalog_item_id: 'lp2_round_coffee_table', tile_x: 3, tile_y: 3, elevation: 0, rotation: 0, variant: 'oak',
+    }]);
+    const movedAway = toEngineFurniture([{
+      id: 'table', catalog_item_id: 'lp2_round_coffee_table', tile_x: 0, tile_y: 0, elevation: 0, rotation: 0, variant: 'oak',
+    }]);
+    const { renderer } = await renderRoom(roomScene([], { pets }));
+    const tap = above(renderer, HIDDEN_TILE, 6);
+    expect(renderer.pickPet(tap)).toBe('cat');
+
+    // Place furniture in front of pet -> immediately blocks tap on next frame
+    renderer.setScene(roomScene([], { pets, furniture: inFront }));
+    renderer.renderFrame(200);
+    expect(renderer.pickPet(tap)).toBeNull();
+
+    // Move furniture away -> immediately pickable again
+    renderer.setScene(roomScene([], { pets, furniture: movedAway }));
+    renderer.renderFrame(216);
+    expect(renderer.pickPet(tap)).toBe('cat');
+
+    // Place back and remove -> pickable again
+    renderer.setScene(roomScene([], { pets, furniture: inFront }));
+    renderer.renderFrame(232);
+    expect(renderer.pickPet(tap)).toBeNull();
+    renderer.setScene(roomScene([], { pets, furniture: [] }));
+    renderer.renderFrame(248);
+    expect(renderer.pickPet(tap)).toBe('cat');
+    renderer.destroy();
+  });
+});
+
+describe('Cached furniture vs forced direct rendering parity', () => {
+  async function compareCachedVsDirect(
+    scene: WorldSceneState,
+    options: { width?: number; height?: number; imageLoader?: ImageLoader; frameMs?: number } = {},
+  ) {
+    const width = options.width ?? 360;
+    const height = options.height ?? 320;
+    const imageLoader = options.imageLoader ?? loadPixelImage;
+    const frameMs = options.frameMs ?? 160;
+
+    // 1. Settled cached render (all visible chunks built)
+    vi.stubGlobal('matchMedia', undefined);
+    const cachedScreen = new PixelCanvas(width, height);
+    const cachedRenderer = new IsoRenderer(cachedScreen.asCanvas(), scene, {
+      imageLoader, canvasFactory: createPixelCanvas,
+    });
+    cachedRenderer.resize(width, height, 1);
+    await arrive();
+    for (let f = 0; f < 10; f++) cachedRenderer.renderFrame(f * 16);
+    cachedRenderer.renderFrame(frameMs);
+
+    // 2. Forced direct render (drawStill bypassed while keeping identical sprites/tints/floors/silhouette)
+    const spy = vi.spyOn(ModularHubArt.prototype, 'drawStill').mockReturnValue(false);
+    const directScreen = new PixelCanvas(width, height);
+    const directRenderer = new IsoRenderer(directScreen.asCanvas(), scene, {
+      imageLoader, canvasFactory: createPixelCanvas,
+    });
+    directRenderer.resize(width, height, 1);
+    await arrive();
+    for (let f = 0; f < 10; f++) directRenderer.renderFrame(f * 16);
+    directRenderer.renderFrame(frameMs);
+    spy.mockRestore();
+
+    const diffCount = differences(cachedScreen, directScreen);
+    cachedRenderer.destroy();
+    directRenderer.destroy();
+    return { diffCount, cachedScreen, directScreen };
+  }
+
+  it('produces identical pixels to direct rendering with actors on both sides of furniture, rugs, stacked props, and overlays', async () => {
+    const overlaySprite = pixelImage('overlay.png', 48, 48, () => [80, 190, 220, 140]);
+    const loader: ImageLoader = async (src) => (src === 'overlay.png' ? overlaySprite : loadPixelImage(src));
+
+    const overlay: FurniturePlacement = {
+      id: 'canopy',
+      catalogId: 'custom_overlay',
+      x: 3,
+      y: 3,
+      z: 2,
+      width: 1,
+      depth: 1,
+      height: 1,
+      rotation: 0,
+      spriteUrl: 'overlay.png',
+      layer: 'overlay',
+    };
+    const furniture: FurniturePlacement[] = [
+      ...toEngineFurniture([
+        { id: 'rug-1', catalog_item_id: 'lp2_round_rug', tile_x: 1, tile_y: 1, elevation: 0, rotation: 0, variant: 'oat' },
+        { id: 'table-1', catalog_item_id: 'lp2_round_coffee_table', tile_x: 2, tile_y: 2, elevation: 0, rotation: 0, variant: 'walnut' },
+        { id: 'lamp-1', catalog_item_id: 'lp2_table_lamp', tile_x: 2, tile_y: 2, elevation: 0.95, rotation: 0, variant: 'sage' },
+        { id: 'stool-front', catalog_item_id: 'lp2_rattan_stool', tile_x: 5, tile_y: 5, elevation: 0, rotation: 1, variant: 'clay' },
+      ]),
+      overlay,
+    ];
+    const scene = roomScene([wallInFront(HALF_WALL_URL)], {
+      furniture,
+      players: [
+        makePlayer(true, { position: { x: 1.6, y: 1.6, z: 0 } }),
+        makePlayer(false, { position: { x: 4.5, y: 4.5, z: 0 } }),
+      ],
+      pets: [
+        makePet('cat', { position: { x: 3.4, y: 3.4, z: 0 } }),
+        makePet('owl', { position: { x: 2.5, y: 2.5, z: 1.5 }, groundZ: 0, arcOffsetZ: 1.5, isPerched: false }),
+      ],
+    });
+
+    const { diffCount } = await compareCachedVsDirect(scene, { imageLoader: loader });
+    expect(diffCount).toBe(0);
+  });
+
+  it('never darkens translucent furniture crossing a repaint box edge', async () => {
+    const translucentImg = pixelImage('/assets/furniture/lp2_round_coffee_table.png', 256, 256, () => [220, 120, 40, 110]);
+    const loader: ImageLoader = async (src) =>
+      src === '/assets/furniture/lp2_round_coffee_table.png' ? translucentImg : loadPixelImage(src);
+
+    // Place translucent table so its sprite straddles the edge of the cat's repaint box
+    const furniture = toEngineFurniture([
+      { id: 'glass-table', catalog_item_id: 'lp2_round_coffee_table', tile_x: 2, tile_y: 2, elevation: 0, rotation: 0, variant: 'oak' },
+    ]);
+    const scene = roomScene([], {
+      furniture,
+      pets: [makePet('cat', { position: { x: 4.3, y: 2.1, z: 0 } })],
+    });
+
+    const { diffCount } = await compareCachedVsDirect(scene, { imageLoader: loader });
+    expect(diffCount).toBe(0);
+  });
+
+  it('keeps local silhouette restricted to map walls and never silhouettes behind furniture', async () => {
+    const sofa = toEngineFurniture([
+      { id: 'sofa', catalog_item_id: 'lp2_linen_sofa', tile_x: 3, tile_y: 3, elevation: 0, rotation: 0, variant: 'oat' },
+    ]);
+    const withoutPlayer = await renderRoom(roomScene([], { furniture: sofa }));
+    const withLocalBehindSofa = await renderRoom(
+      roomScene([], { furniture: sofa, players: [makePlayer(true, { position: { x: 2.4, y: 2.4, z: 0 } })] }),
+    );
+    // Point solidly covered by the sofa shows pure sofa color (no silhouette bleed)
+    const onSofa = above(withLocalBehindSofa.renderer, { x: 4.5, y: 4.0, z: 0 }, 24);
+    expect(withLocalBehindSofa.screen.at(onSofa.x, onSofa.y)).toEqual(
+      withoutPlayer.screen.at(onSofa.x, onSofa.y),
+    );
+    withoutPlayer.renderer.destroy();
+    withLocalBehindSofa.renderer.destroy();
+  });
+
+  it('paints a late-arriving furniture sprite into the cached room without full room reload', async () => {
+    let deliver = () => {};
+    const late = new Promise<void>((resolve) => { deliver = resolve; });
+    const tableUrl = '/assets/furniture/lp2_round_coffee_table.png';
+    const imageLoader: ImageLoader = async (src) => {
+      if (src === tableUrl) await late;
+      return loadPixelImage(src);
+    };
+    const scene = roomScene([], { furniture: table });
+    const screen = new PixelCanvas(360, 320);
+    const renderer = new IsoRenderer(screen.asCanvas(), scene, {
+      imageLoader, canvasFactory: createPixelCanvas,
+    });
+    renderer.resize(360, 320, 1);
+    await arrive();
+    for (let f = 0; f < 6; f++) renderer.renderFrame(f * 16);
+    expect(renderer.roomReady).toBe(true);
+    const beforeColor = colorAt(renderer, screen, -6);
+    expect(beforeColor).not.toEqual([...FURNITURE_COLORS.left]);
+
+    deliver();
+    await arrive();
+    renderer.renderFrame(200);
+    const afterColor = colorAt(renderer, screen, -6);
+    expect(afterColor).toEqual([...FURNITURE_COLORS.left]);
+    renderer.destroy();
+  });
+
+  it('matches cached vs direct pixels in the production Sunlit Hub with actors above/below mezzanine and on stairs', async () => {
+    const world = createAtriumWorld();
+    const images = new Map<string, SpriteImage>();
+    const hubLoader: ImageLoader = async (src) => {
+      let img = images.get(src);
+      if (!img) {
+        const hash = [...src].reduce((sum, ch) => (sum * 31 + ch.charCodeAt(0)) >>> 0, 13);
+        const edge = /floor_tile|_tile|inset/.test(src) ? -1 : 2;
+        img = pixelImage(src, 32, 32, (x, y) =>
+          x < edge || y < edge || x > 31 - edge || y > 31 - edge
+            ? null
+            : [(hash & 127) + 90, ((hash >> 7) & 127) + 70, ((hash >> 14) & 127) + 60, 255],
+        );
+        images.set(src, img);
+      }
+      return img;
+    };
+
+    const stairTile = world.scene.stairs[0]!;
+    const mezzSlab = world.scene.modularLayout!.slabs.find((s) => s.id === 'slab/mezzanine')!;
+    const stairPt = worldToScreen(
+      { x: stairTile.tileX + 0.5, y: stairTile.tileY + 0.5, z: (stairTile.zStart + stairTile.zEnd) / 2 },
+      logical,
+    );
+    // Focus software PixelCanvas on the stairs + mezzanine edge so it runs fast while exercising real hub slabs.
+    const focusBounds = {
+      left: stairPt.x - 160,
+      right: stairPt.x + 160,
+      top: stairPt.y - 140,
+      bottom: stairPt.y + 120,
+    };
+    const mezzTileX = Math.floor(mezzSlab.x + mezzSlab.width / 2);
+    const mezzTileY = Math.floor(mezzSlab.y + mezzSlab.depth - 2);
+    const mezzZ = world.grid.tiles[mezzTileY]![mezzTileX]!.elevation;
+    const furniture = toEngineFurniture([
+      { id: 'f-ground', catalog_item_id: 'lp2_round_coffee_table', tile_x: stairTile.tileX + 1, tile_y: stairTile.tileY + 2, elevation: 0, rotation: 0, variant: 'oak' },
+      { id: 'f-rug', catalog_item_id: 'lp2_round_rug', tile_x: stairTile.tileX, tile_y: stairTile.tileY + 1, elevation: 0, rotation: 0, variant: 'oat' },
+      { id: 'f-mezz', catalog_item_id: 'lp2_rattan_stool', tile_x: mezzTileX, tile_y: mezzTileY, elevation: mezzZ, rotation: 1, variant: 'sage' },
+    ]);
+    const scene: WorldSceneState = {
+      ...world.scene,
+      modularLayout: { ...world.scene.modularLayout!, bounds: focusBounds },
+      furniture,
+      players: [
+        makePlayer(true, { position: { x: stairTile.tileX + 0.5, y: stairTile.tileY + 0.5, z: (stairTile.zStart + stairTile.zEnd) / 2 } }),
+        makePlayer(false, { position: { x: mezzTileX + 0.5, y: mezzTileY + 0.5, z: 0 } }),
+      ],
+      pets: [
+        makePet('cat', { position: { x: mezzTileX + 0.5, y: mezzTileY + 0.5, z: mezzZ }, groundZ: mezzZ }),
+      ],
+    };
+
+    const { diffCount } = await compareCachedVsDirect(scene, { width: 200, height: 160, imageLoader: hubLoader });
+    expect(diffCount).toBe(0);
+  }, 20_000);
+
+  it('produces zero visible furniture draws on a warm no-actor frame and matches direct output with kiss effects + overlays', async () => {
+    const overlaySprite = pixelImage('overlay-kiss.png', 48, 48, () => [60, 140, 210, 180]);
+    const loader: ImageLoader = async (src) => (src === 'overlay-kiss.png' ? overlaySprite : loadPixelImage(src));
+    const overlay: FurniturePlacement = {
+      id: 'kiss-canopy',
+      catalogId: 'custom_overlay',
+      x: 2,
+      y: 2,
+      z: 3,
+      width: 1,
+      depth: 1,
+      height: 1,
+      rotation: 0,
+      spriteUrl: 'overlay-kiss.png',
+      layer: 'overlay',
+    };
+    const furniture: FurniturePlacement[] = [...table, ...rug, overlay];
+
+    // 1. Warm no-actor frame dispatches zero furniture sprite draws on screen canvas
+    const { renderer, screen } = await renderRoom(roomScene([], { furniture }), { imageLoader: loader });
+    const drawSpy = vi.spyOn(screen.getContext(), 'drawImage');
+    renderer.renderFrame(400);
+    const drawnImages = drawSpy.mock.calls.map(([img]) => (img as { src?: string }).src);
+    expect(drawnImages.some((src) => src?.includes('/assets/furniture/') || src === 'overlay-kiss.png')).toBe(false);
+    renderer.destroy();
+
+    // 2. Active kiss effect + actors + overlay matches forced direct pixels identically
+    const kissScene: WorldSceneState = {
+      ...roomScene([wallInFront(HALF_WALL_URL)], {
+        furniture,
+        players: [
+          makePlayer(true, { position: { x: 2.0, y: 2.0, z: 0 } }),
+          makePlayer(false, { position: { x: 2.8, y: 2.0, z: 0 } }),
+        ],
+      }),
+      kissEffect: {
+        id: 'kiss-1',
+        midPoint: { x: 2.4, y: 2.0, z: 0 },
+        progress: 0.45,
+        fromFacing: 'SE',
+        toFacing: 'SW',
+      },
+    };
+    const { diffCount } = await compareCachedVsDirect(kissScene, { imageLoader: loader });
+    expect(diffCount).toBe(0);
   });
 });

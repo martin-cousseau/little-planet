@@ -1,9 +1,5 @@
 import type { WardrobeCatalog } from '@/data/wardrobeCatalog';
-import { findCatalogItem, findVariant, type CatalogItem, type Rotation } from '@/features/build/catalog';
-import {
-  FURNITURE_NB3_PRELOAD_URLS, FURNITURE_SPRITE_SPECS, furnitureSpriteLayout,
-  variantColorAdjust, variantFilter, type FurnitureSpriteLayout, type VariantColorAdjust,
-} from '@/features/build/nb3Furniture';
+import { FURNITURE_NB3_PRELOAD_URLS } from '@/features/build/nb3Furniture';
 import {
   drawKissBlush, drawKissGlowBehind, drawKissParticles, sampleKissAnimation,
 } from '@/features/interactions/kissCanvasFx';
@@ -13,9 +9,12 @@ import {
   MOOD_BADGE_RADIUS,
   MOOD_BADGE_TUCK_SCALE,
 } from '@/features/mood/moodBadgeMetrics';
-import { COVER_ALPHA } from './covering';
 import { sortRenderables } from './depthSort';
 import { EMOJI_FONT_STACK, EmojiGlyphCache } from './emojiGlyphCache';
+import {
+  buildFurnitureDrawable, paintFurniture, paintFurnitureSprite, sameFurnitureVisualProps, unionBounds,
+  type FurnitureDrawable, type FurnitureTintEntry,
+} from './furnitureArt';
 import { drawHeldFootprint, heldOffset, sameHeld } from './heldItem';
 import { RetryingImageSet, type LoadStatus } from './imageRetry';
 import {
@@ -24,7 +23,7 @@ import {
   type CameraState, type ScreenPoint, type WorldPoint,
 } from './isoMath';
 import { furnitureSpriteId } from './layout/resolve';
-import { ModularHubArt, overlaps, type DeviceOrigin, type MapDrawable } from './modularHubArt';
+import { CHANGE_MARGIN, ModularHubArt, overlaps, type DeviceOrigin, type MapDrawable } from './modularHubArt';
 import {
   Nb3OutfitSheetCache,
   resolveNb3OutfitLayerUrls,
@@ -46,10 +45,11 @@ import {
   resolvePetSheetUrl,
 } from './petSprites';
 import { block, logical } from './pixelBlock';
+import { paintBoundsOf, swappedAreas, type StillDrawable } from './stillRoom';
 import { stairUnder } from './sunlitHubLevel';
 import type {
-  FurniturePlacement, HeldItem, ModularWorldLayout, PetAnchor, PetEntity, PlayerEntity, RenderableItem,
-  RenderLayer, ScreenBounds, SpeechAnchor, WorldSceneState,
+  HeldItem, ModularWorldLayout, PetAnchor, PetEntity, PlayerEntity, RenderableItem, ScreenBounds,
+  SpeechAnchor, WorldSceneState,
 } from './types';
 
 /** Behind a plain grid, and behind everything until the room is there and brings its own. */
@@ -165,21 +165,11 @@ interface RendererOptions {
   onRoomStatus?: (status: LoadStatus) => void;
 }
 
-type FurnitureDrawable = RenderableItem & {
-  kind: 'furniture';
-  entity: FurniturePlacement;
-  /** One can see through it, because it hides what is being arranged. */
-  faded?: boolean;
-  layer: RenderLayer;
-  catalogItem?: CatalogItem;
-  layout?: FurnitureSpriteLayout;
-  sprite?: SpriteImage | null;
-  cssFilter?: string;
-};
-
 /** World pixels around an actor or a kiss in which their shadows and effects stay. */
 const REPAINT_MARGIN = 20;
 const KISS_REPAINT_RADIUS = 80;
+/** Vertical reach above kiss ground midpoint covering the glow halo and rising particles. */
+const KISS_REPAINT_TOP = 215;
 
 type PlayerDrawable = RenderableItem & { kind: 'player'; entity: PlayerEntity };
 
@@ -191,51 +181,36 @@ type Drawable =
 
 type ActorDrawable = Extract<Drawable, { kind: 'player' | 'pet' }>;
 
-function degreesToRotation(rotation: 0 | 90 | 180 | 270): Rotation {
-  return (((Math.round(rotation / 90) % 4) + 4) % 4) as Rotation;
-}
-
-function furnitureItem(
-  entity: FurniturePlacement,
-  sprite?: SpriteImage | null,
-  catalogItem?: CatalogItem,
-  layout?: FurnitureSpriteLayout,
-  cssFilter?: string,
-): FurnitureDrawable {
-  const aabb = footprintToAABB(entity.x, entity.y, entity.z, entity, entity.rotation);
-  const layer: RenderLayer = entity.layer ?? (catalogItem?.layer === 'floor' ? 'floor_decal' : 'world');
-  let screenBounds: ScreenBounds;
-  if (layout) {
-    const origin = worldToScreen({ x: entity.x, y: entity.y, z: entity.z }, logical);
-    screenBounds = {
-      left: origin.x + layout.left,
-      top: origin.y + layout.top,
-      right: origin.x + layout.left + layout.width,
-      bottom: origin.y + layout.top + layout.height,
-    };
-  } else {
-    screenBounds = projectAABBToScreenBounds(aabb, logical);
-    if (sprite) {
-      const center = (screenBounds.left + screenBounds.right) / 2;
-      screenBounds.left = Math.round(center - sprite.width / 2);
-      screenBounds.right = screenBounds.left + sprite.width;
-      screenBounds.bottom = Math.round(screenBounds.bottom);
-      screenBounds.top = screenBounds.bottom - sprite.height;
-    }
+/** Conservative logical repaint bounds for a live actor, including pet flight shadow and effects. */
+function liveActorBounds(item: ActorDrawable): ScreenBounds {
+  const base = item.screenBounds!;
+  if (item.kind !== 'pet') return base;
+  const pet = item.entity;
+  const spec = PET_SPRITE_MANIFEST[pet.species];
+  const groundZ = pet.groundZ ?? pet.position.z;
+  const shadowPt = worldToScreen({ x: pet.position.x, y: pet.position.y, z: groundZ }, logical);
+  const rx = spec.shadowRadiusX;
+  const ry = rx * PET_SHADOW_ELLIPSE_RATIO;
+  let bounds = unionBounds(base, {
+    left: shadowPt.x - rx,
+    right: shadowPt.x + rx,
+    top: shadowPt.y - ry,
+    bottom: shadowPt.y + ry,
+  });
+  if (pet.heartBurstAtMs !== undefined || pet.action === 'sleep') {
+    const unitScale = spec.renderScale * PET_LEGACY_CELL_RATIO;
+    const bodyPt = worldToScreen(
+      { x: pet.position.x, y: pet.position.y, z: groundZ + Math.max(0, pet.arcOffsetZ ?? 0) },
+      logical,
+    );
+    bounds = unionBounds(bounds, {
+      left: bodyPt.x - 24 * unitScale,
+      right: bodyPt.x + 28 * unitScale,
+      top: bodyPt.y - 44 * unitScale - 52,
+      bottom: bodyPt.y,
+    });
   }
-  return {
-    id: furnitureSpriteId(entity.id),
-    parentId: entity.parentId,
-    kind: 'furniture',
-    entity,
-    layer,
-    catalogItem,
-    layout,
-    aabb,
-    sprite,
-    cssFilter,
-    screenBounds,
-  };
+  return bounds;
 }
 
 function actorItem(entity: PlayerEntity | PetEntity): ActorDrawable {
@@ -281,72 +256,6 @@ function actorKey(entity: PlayerEntity | PetEntity): string {
 /** Only the local player shines through whatever hides them. Pets, remote partners, and furniture NEVER do. */
 function isSeeThrough(item: Drawable): item is PlayerDrawable {
   return item.kind === 'player' && item.entity.isLocal === true;
-}
-
-/**
- * Reproduces CSS `hue-rotate() saturate() brightness()` per-pixel on RGBA ImageData
- * (iOS Safari WebKit-safe; preserves the alpha channel verbatim).
- */
-function applyVariantColorAdjust(data: Uint8ClampedArray, adj: VariantColorAdjust) {
-  const rad = (adj.hueRotateDeg * Math.PI) / 180;
-  const cos = Math.cos(rad);
-  const sin = Math.sin(rad);
-  const h00 = 0.213 + 0.787 * cos - 0.213 * sin;
-  const h01 = 0.715 - 0.715 * cos - 0.715 * sin;
-  const h02 = 0.072 - 0.072 * cos + 0.928 * sin;
-  const h10 = 0.213 - 0.213 * cos + 0.143 * sin;
-  const h11 = 0.715 + 0.285 * cos + 0.14 * sin;
-  const h12 = 0.072 - 0.072 * cos - 0.283 * sin;
-  const h20 = 0.213 - 0.213 * cos - 0.787 * sin;
-  const h21 = 0.715 - 0.715 * cos + 0.715 * sin;
-  const h22 = 0.072 + 0.928 * cos + 0.072 * sin;
-
-  const s = adj.saturate;
-  const s00 = 0.213 + 0.787 * s;
-  const s01 = 0.715 - 0.715 * s;
-  const s02 = 0.072 - 0.072 * s;
-  const s10 = 0.213 - 0.213 * s;
-  const s11 = 0.715 + 0.285 * s;
-  const s12 = 0.072 - 0.072 * s;
-  const s20 = 0.213 - 0.213 * s;
-  const s21 = 0.715 - 0.715 * s;
-  const s22 = 0.072 + 0.928 * s;
-
-  const b = adj.brightness;
-  const doHue = adj.hueRotateDeg !== 0;
-  const doSat = s !== 1;
-  const doBright = b !== 1;
-
-  for (let o = 0; o < data.length; o += 4) {
-    if (data[o + 3]! === 0) continue;
-    let r = data[o]!;
-    let g = data[o + 1]!;
-    let bl = data[o + 2]!;
-    if (doHue) {
-      const nr = clamp(h00 * r + h01 * g + h02 * bl, 0, 255);
-      const ng = clamp(h10 * r + h11 * g + h12 * bl, 0, 255);
-      const nb = clamp(h20 * r + h21 * g + h22 * bl, 0, 255);
-      r = nr;
-      g = ng;
-      bl = nb;
-    }
-    if (doSat) {
-      const nr = clamp(s00 * r + s01 * g + s02 * bl, 0, 255);
-      const ng = clamp(s10 * r + s11 * g + s12 * bl, 0, 255);
-      const nb = clamp(s20 * r + s21 * g + s22 * bl, 0, 255);
-      r = nr;
-      g = ng;
-      bl = nb;
-    }
-    if (doBright) {
-      r = clamp(r * b, 0, 255);
-      g = clamp(g * b, 0, 255);
-      bl = clamp(bl * b, 0, 255);
-    }
-    data[o] = Math.round(r);
-    data[o + 1] = Math.round(g);
-    data[o + 2] = Math.round(bl);
-  }
 }
 
 /** Lowest and highest walking surface, counting the ground. */
@@ -428,7 +337,17 @@ export class IsoRenderer {
     bodyCtx: PixelContext;
   };
   /** Cached variant-tinted furniture bitmaps keyed by `${catalogId}:${variantId}`. */
-  private readonly furnitureTints = new Map<string, { source: SpriteImage; tinted: SpriteImage }>();
+  private readonly furnitureTints = new Map<string, FurnitureTintEntry>();
+  /** Incremented on hub change or destroy so stale async image loads never settle into a new room. */
+  private imageLoadGeneration = 0;
+  /** Incremented whenever any entry in `this.images` transitions state (loading -> ready/failed). */
+  private imageVersion = 0;
+  /** Last reconciled static furniture drawables, reused across steady frames. */
+  private preparedFurniture: FurnitureDrawable[] = [];
+  private preparedFurnitureById = new Map<string, FurnitureDrawable>();
+  private lastFurnitureImageVersion = -1;
+  private syncedModular?: ModularHubArt;
+  private lastSyncedFurniture?: readonly FurnitureDrawable[];
   /** The stride of every actor in the scene, by actorKey. */
   private walkCycles = new Map<string, WalkCycle>();
   private shadow?: CanvasGradient;
@@ -499,8 +418,15 @@ export class IsoRenderer {
       this.modular?.setFaded(scene.faded);
       return;
     }
+    this.imageLoadGeneration++;
+    this.imageVersion++;
     this.images.clear();
     this.furnitureTints.clear();
+    this.preparedFurniture = [];
+    this.preparedFurnitureById.clear();
+    this.lastFurnitureImageVersion = -1;
+    this.syncedModular = undefined;
+    this.lastSyncedFurniture = undefined;
     this.nb3Cache.clear();
     this.petNb3Cache.clear();
     this.floor = undefined;
@@ -530,6 +456,8 @@ export class IsoRenderer {
     this.roomImages?.dispose();
     this.modular?.clear();
     this.modularShown = false;
+    this.syncedModular = undefined;
+    this.lastSyncedFurniture = undefined;
     const images = layout && new RetryingImageSet(layout.requiredUrls, this.options.imageLoader ?? loadImage);
     this.roomImages = images;
     this.modular = layout && new ModularHubArt(layout, url => images?.get(url), this.options.canvasFactory);
@@ -560,64 +488,61 @@ export class IsoRenderer {
     this.options.onRoomStatus?.(status);
   }
 
-  private resolveFurnitureSprite(
-    catalogItem: CatalogItem,
-    variant: string | null | undefined,
-    rawSprite: SpriteImage | null | undefined,
-  ): { sprite: SpriteImage | null | undefined; cssFilter?: string } {
-    if (!rawSprite) return { sprite: rawSprite };
-    const adj = variantColorAdjust(catalogItem, variant);
-    if (!adj) return { sprite: rawSprite };
+  /**
+   * Reconciles `scene.furniture` at the frame boundary, reusing unchanged drawables and
+   * rebuilding only items whose visual properties or resolved image state changed.
+   */
+  private reconcileFurniture(): readonly FurnitureDrawable[] {
+    const incoming = this.scene.furniture;
+    const fadedSet = this.scene.faded;
+    const prev = this.preparedFurniture;
+    const imagesChanged = this.imageVersion !== this.lastFurnitureImageVersion;
 
-    const variantId = findVariant(catalogItem, variant).id;
-    const key = `${catalogItem.id}:${variantId}`;
-    const cached = this.furnitureTints.get(key);
-    if (cached && cached.source === rawSprite) {
-      return { sprite: cached.tinted };
-    }
-
-    const w = rawSprite.width;
-    const h = rawSprite.height;
-    const factory = this.options.canvasFactory ?? createCanvas;
-    const canvas = w > 0 && h > 0 ? factory(w, h) : null;
-    const tCtx = getPixelContext(canvas);
-    if (
-      canvas &&
-      tCtx &&
-      typeof tCtx.getImageData === 'function' &&
-      typeof tCtx.putImageData === 'function'
-    ) {
-      try {
-        tCtx.save();
-        tCtx.globalAlpha = 1;
-        tCtx.globalCompositeOperation = 'source-over';
-        tCtx.clearRect(0, 0, w, h);
-        tCtx.drawImage(rawSprite, 0, 0, w, h);
-        tCtx.restore();
-        const imgData = tCtx.getImageData(0, 0, w, h);
-        applyVariantColorAdjust(imgData.data, adj);
-        tCtx.putImageData(imgData, 0, 0);
-        this.furnitureTints.set(key, { source: rawSprite, tinted: canvas });
-        return { sprite: canvas };
-      } catch {
-        // Cross-origin or headless canvas readback blocked; fall back to ctx.filter.
+    if (!imagesChanged && incoming.length === prev.length) {
+      let unchanged = true;
+      for (let i = 0; i < incoming.length; i++) {
+        const prop = incoming[i]!;
+        const faded = Boolean(fadedSet?.has(furnitureSpriteId(prop.id)));
+        if (!sameFurnitureVisualProps(prev[i]!.entity, prop) || Boolean(prev[i]!.faded) !== faded) {
+          unchanged = false;
+          break;
+        }
       }
+      if (unchanged) return prev;
     }
 
-    return { sprite: rawSprite, cssFilter: variantFilter(catalogItem, variant) };
-  }
+    const factory = this.options.canvasFactory ?? createCanvas;
+    const lookupImage = (url?: string) => this.image(url);
+    const next: FurnitureDrawable[] = new Array(incoming.length);
+    const nextById = new Map<string, FurnitureDrawable>();
+    let sameList = incoming.length === prev.length;
 
-  private furnitureDrawable(prop: FurniturePlacement): FurnitureDrawable {
-    const catalogItem = findCatalogItem(prop.catalogId);
-    const spec = catalogItem ? FURNITURE_SPRITE_SPECS[catalogItem.id] : FURNITURE_SPRITE_SPECS[prop.catalogId];
-    const spriteUrl = prop.spriteUrl ?? spec?.src;
-    const rawSprite = this.image(spriteUrl);
-    if (catalogItem && spec) {
-      const layout = furnitureSpriteLayout(catalogItem, degreesToRotation(prop.rotation));
-      const resolved = this.resolveFurnitureSprite(catalogItem, prop.variant, rawSprite);
-      return furnitureItem(prop, resolved.sprite, catalogItem, layout, resolved.cssFilter);
+    for (let i = 0; i < incoming.length; i++) {
+      const prop = incoming[i]!;
+      const faded = Boolean(fadedSet?.has(furnitureSpriteId(prop.id)));
+      const existing = this.preparedFurnitureById.get(prop.id);
+      let drawable: FurnitureDrawable;
+      if (
+        existing &&
+        !nextById.has(prop.id) &&
+        sameFurnitureVisualProps(existing.entity, prop) &&
+        Boolean(existing.faded) === faded &&
+        (!imagesChanged || this.image(existing.spriteUrl) === existing.rawSprite)
+      ) {
+        drawable = existing;
+      } else {
+        drawable = buildFurnitureDrawable(prop, lookupImage, this.furnitureTints, factory, faded);
+      }
+      next[i] = drawable;
+      nextById.set(prop.id, drawable);
+      if (sameList && prev[i] !== drawable) sameList = false;
     }
-    return furnitureItem(prop, rawSprite);
+
+    this.lastFurnitureImageVersion = this.imageVersion;
+    if (sameList) return prev;
+    this.preparedFurniture = next;
+    this.preparedFurnitureById = nextById;
+    return next;
   }
 
   private resolveValidNb3Layer(url: string | null): SpriteImage | null {
@@ -886,7 +811,7 @@ export class IsoRenderer {
     probe.setTransform(scale, 0, 0, scale, origin.originX, origin.originY);
     for (const item of inFront) {
       if (item.kind === 'map_object') this.modular?.draw(probe, item, origin, [pixel]);
-      else if (item.kind === 'furniture') this.drawFurnitureSprite(probe, item);
+      else if (item.kind === 'furniture') paintFurnitureSprite(probe, item, !this.modular);
     }
     return probe.getImageData(0, 0, 1, 1).data[3]! >= SOLID_ALPHA;
   }
@@ -895,8 +820,13 @@ export class IsoRenderer {
     if (!url) return null;
     if (!this.images.has(url)) {
       this.images.set(url, undefined);
+      const gen = this.imageLoadGeneration;
       const settle = (image: SpriteImage | null) => {
-        if (this.images.has(url)) this.images.set(url, image);
+        if (this.destroyed || this.imageLoadGeneration !== gen || !this.images.has(url)) return;
+        if (this.images.get(url) !== image) {
+          this.images.set(url, image);
+          this.imageVersion++;
+        }
       };
       (this.options.imageLoader ?? loadImage)(url).then(settle, () => settle(null));
     }
@@ -989,53 +919,6 @@ export class IsoRenderer {
     ctx.beginPath();
     ctx.arc(0, 0, SHADOW_RADIUS, 0, Math.PI * 2);
     ctx.fill();
-    ctx.restore();
-  }
-
-  /** Subtle 2:1 isometric ground/tabletop contact shadow under placed world furniture. */
-  private drawFurnitureShadow(
-    origin: ScreenPoint,
-    footprintWidth: number,
-    footprintDepth: number,
-    stackable: boolean,
-  ) {
-    const { ctx } = this;
-    const inset = stackable ? 0.22 : 0.12;
-    const x0 = inset;
-    const y0 = inset;
-    const x1 = Math.max(inset, footprintWidth - inset);
-    const y1 = Math.max(inset, footprintDepth - inset);
-    const p0 = worldToScreen({ x: x0, y: y0, z: 0 }, logical);
-    const p1 = worldToScreen({ x: x1, y: y0, z: 0 }, logical);
-    const p2 = worldToScreen({ x: x1, y: y1, z: 0 }, logical);
-    const p3 = worldToScreen({ x: x0, y: y1, z: 0 }, logical);
-
-    ctx.save();
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.globalAlpha = stackable ? 0.11 : 0.14;
-    ctx.fillStyle = '#180e0a';
-    ctx.strokeStyle = '#180e0a';
-    ctx.lineWidth = stackable ? 5 : 7;
-    ctx.lineJoin = 'round';
-    ctx.beginPath();
-    if (typeof ctx.moveTo === 'function' && typeof ctx.lineTo === 'function' && typeof ctx.closePath === 'function') {
-      ctx.moveTo(origin.x + p0.x, origin.y + p0.y);
-      ctx.lineTo(origin.x + p1.x, origin.y + p1.y);
-      ctx.lineTo(origin.x + p2.x, origin.y + p2.y);
-      ctx.lineTo(origin.x + p3.x, origin.y + p3.y);
-      ctx.closePath();
-      ctx.fill();
-      if (typeof ctx.stroke === 'function') ctx.stroke();
-    } else {
-      const cx = origin.x + (p0.x + p2.x) / 2;
-      const cy = origin.y + (p0.y + p2.y) / 2;
-      const rx = ((footprintWidth + footprintDepth) * TILE_WIDTH) / 4 * 0.88;
-      const ry = rx * 0.5;
-      ctx.translate(cx, cy);
-      ctx.scale(rx / SHADOW_RADIUS, ry / SHADOW_RADIUS);
-      ctx.arc(0, 0, SHADOW_RADIUS, 0, Math.PI * 2);
-      ctx.fill();
-    }
     ctx.restore();
   }
 
@@ -1475,65 +1358,12 @@ export class IsoRenderer {
     ctx.restore();
   }
 
-  private drawFurnitureSprite(ctx: PixelContext, { layout, sprite, cssFilter, entity, aabb, screenBounds, faded }: FurnitureDrawable) {
-    if (!sprite) {
-      // A plain grid has no art to go with. In a real room nothing shows until the sprite is there.
-      if (!layout && !this.modular) block(ctx, aabb, entity.color ?? '#cc9268');
-      return;
-    }
-    ctx.save();
-    ctx.globalAlpha = faded ? COVER_ALPHA : 1;
-    ctx.globalCompositeOperation = 'source-over';
-    if (!layout) {
-      ctx.drawImage(sprite, screenBounds!.left, screenBounds!.top);
-      ctx.restore();
-      return;
-    }
-    const origin = worldToScreen({ x: entity.x, y: entity.y, z: entity.z }, logical);
-    const drawX = origin.x + layout.left;
-    const drawY = origin.y + layout.top;
-    const prevSmooth = ctx.imageSmoothingEnabled;
-    const prevQuality = ctx.imageSmoothingQuality;
-    ctx.imageSmoothingEnabled = true;
-    if ('imageSmoothingQuality' in ctx) {
-      ctx.imageSmoothingQuality = 'high';
-    }
-    if (cssFilter && 'filter' in ctx) {
-      ctx.filter = cssFilter;
-    }
-    if (layout.flipped) {
-      ctx.translate(drawX + layout.width, drawY);
-      ctx.scale(-1, 1);
-      ctx.drawImage(sprite, 0, 0, layout.width, layout.height);
-    } else {
-      ctx.drawImage(sprite, drawX, drawY, layout.width, layout.height);
-    }
-    if (cssFilter && 'filter' in ctx) {
-      ctx.filter = 'none';
-    }
-    ctx.restore();
-    ctx.imageSmoothingEnabled = prevSmooth;
-    if ('imageSmoothingQuality' in ctx && prevQuality !== undefined) {
-      ctx.imageSmoothingQuality = prevQuality;
-    }
+  private drawFurnitureSprite(ctx: PixelContext, item: FurnitureDrawable) {
+    paintFurnitureSprite(ctx, item, !this.modular);
   }
 
-  private drawItem(item: Exclude<Drawable, MapDrawable>, timeSec: number, wallNowMs: number, frameNowMs: number) {
+  private drawItem(item: ActorDrawable, timeSec: number, wallNowMs: number, frameNowMs: number) {
     const { ctx } = this;
-    if (item.kind === 'furniture') {
-      const { entity: prop, layout } = item;
-      if (layout && item.sprite && item.layer === 'world' && !item.faded) {
-        this.drawFurnitureShadow(
-          worldToScreen({ x: prop.x, y: prop.y, z: prop.z }, logical),
-          layout.footprintWidth,
-          layout.footprintDepth,
-          !!prop.stackable,
-        );
-      }
-      this.drawFurnitureSprite(ctx, item);
-      return;
-    }
-
     const { originX, originY, zoom } = this.view;
 
     if (item.kind === 'pet') {
@@ -1675,26 +1505,34 @@ export class IsoRenderer {
     this.lastFrame = nowMs;
     this.moveCamera(dt);
     this.advanceWalkCycles(dt);
-    if (this.modular && !this.modularShown && this.roomImages?.status === 'ready') {
-      this.modular.prepare();
-      this.modularShown = true;
+    const furniture = this.reconcileFurniture();
+    if (this.modular) {
+      if (this.syncedModular !== this.modular || this.lastSyncedFurniture !== furniture) {
+        this.modular.setFurniture(furniture);
+        this.syncedModular = this.modular;
+        this.lastSyncedFurniture = furniture;
+      }
+      if (!this.modularShown && this.roomImages?.status === 'ready') {
+        this.modular.prepare();
+        this.modularShown = true;
+      }
     }
-    const { ctx, scene, view, dpr } = this;
+    const { ctx, scene } = this;
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
     ctx.imageSmoothingEnabled = false;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = this.modular && this.modularShown ? this.modular.layout.backdropColor : FALLBACK_BACKDROP;
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
-    const scale = view.zoom * dpr;
-    ctx.setTransform(scale, 0, 0, scale, view.originX * dpr, view.originY * dpr);
+    const origin = this.deviceOrigin();
+    ctx.setTransform(origin.scale, 0, 0, origin.scale, origin.originX, origin.originY);
     this.anchors = [];
     this.petAnchors = [];
     this.hitBoxes = [];
     this.drawn = [];
     this.ownMoodBadgeBounds = null;
     // Nobody stands in a room that is not there yet.
-    if (this.roomReady) this.drawWorld(nowMs / 1000, nowMs);
+    if (this.roomReady) this.drawWorld(nowMs / 1000, nowMs, furniture, origin);
 
     // Tint only the world. The HUD receives untinted CSS-pixel anchors.
     if (scene.timeOfDayTint) {
@@ -1718,17 +1556,17 @@ export class IsoRenderer {
 
   /**
    * Copies the finished modular room onto the canvas. Returns the parts of it, in world
-   * pixels, that have to be painted again because something in them can move, or
+   * pixels, that have to be painted again because live actors or effects occupy them, or
    * undefined if nothing is cached and all of it has to be painted.
    */
   private drawStillRoom(
-    modular: ModularHubArt, movable: readonly Drawable[], kiss: ScreenPoint | null,
+    modular: ModularHubArt, origin: DeviceOrigin, actors: readonly ActorDrawable[], kiss: ScreenPoint | null,
   ): ScreenBounds[] | undefined {
     const { ctx, view, canvas } = this;
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     const drawn = modular.drawStill(
-      ctx, { ...this.deviceOrigin(), width: canvas.width, height: canvas.height }, view.zoom === this.targetZoom);
+      ctx, { ...origin, width: canvas.width, height: canvas.height }, view.zoom === this.targetZoom);
     ctx.restore();
     if (!drawn) return undefined;
     // On whole device pixels, or the edges of the repainted parts would show.
@@ -1736,8 +1574,15 @@ export class IsoRenderer {
       left: this.snap(left - margin), right: this.snap(right + margin),
       top: this.snap(top - margin), bottom: this.snap(bottom + margin),
     });
-    const areas = movable.map(item => area(item.screenBounds!, REPAINT_MARGIN));
-    if (kiss) areas.push(area({ left: kiss.x, right: kiss.x, top: kiss.y, bottom: kiss.y }, KISS_REPAINT_RADIUS));
+    const areas = actors.map(item => area(liveActorBounds(item), REPAINT_MARGIN));
+    if (kiss) {
+      areas.push({
+        left: this.snap(kiss.x - KISS_REPAINT_RADIUS),
+        right: this.snap(kiss.x + KISS_REPAINT_RADIUS),
+        top: this.snap(kiss.y - KISS_REPAINT_TOP),
+        bottom: this.snap(kiss.y + KISS_REPAINT_RADIUS),
+      });
+    }
     return areas;
   }
 
@@ -1751,91 +1596,191 @@ export class IsoRenderer {
     ctx.clip();
   }
 
-  private drawWorld(timeSec: number, frameNowMs: number) {
+  private drawWorld(
+    timeSec: number, frameNowMs: number, furniture: readonly FurnitureDrawable[], origin: DeviceOrigin,
+  ) {
     const { scene, modular } = this;
-    const origin = this.deviceOrigin();
     const wallNowMs = Date.now();
 
-    const floorDecals: Drawable[] = [];
-    const items: Drawable[] = [];
-    const foreground: FurnitureDrawable[] = [];
-    for (const prop of scene.furniture) {
-      const item = this.furnitureDrawable(prop);
-      item.faded = scene.faded?.has(item.id);
-      if (item.layer === 'floor_decal') floorDecals.push(item);
-      else if (item.layer === 'overlay') foreground.push(item);
-      else items.push(item);
-    }
+    const actors: ActorDrawable[] = [];
     for (const actor of [...scene.players, ...scene.pets]) {
       const item = actorItem(actor);
       if (modular) {
         const { x, y, z } = actor.position;
         item.parentId = stairUnder(modular.layout, x, y, z, (item.aabb.xMax - item.aabb.xMin) / 2);
       }
-      items.push(item);
+      actors.push(item);
     }
     const kissEffect = scene.kissEffect ?? null;
     const kissMidScreen = kissEffect ? worldToScreen(kissEffect.midPoint, logical) : null;
-
-    // 1. The room or the plain grid, followed by ground decals (rugs).
-    let repaint: ScreenBounds[] | undefined;
-    if (modular) {
-      repaint = this.drawStillRoom(modular, [...floorDecals, ...items], kissMidScreen);
-      const nearby = (item: MapDrawable) => !repaint || repaint.some(area => overlaps(area, item.screenBounds));
-      floorDecals.push(...modular.decals.filter(nearby));
-      items.push(...modular.items.filter(nearby));
-      this.clipTo(repaint);
-      if (repaint) {
-        this.ctx.fillStyle = modular.layout.backdropColor;
-        for (const { left, top, right, bottom } of repaint) this.ctx.fillRect(left, top, right - left, bottom - top);
-      }
-      modular.drawBase(this.ctx, origin, repaint);
-    } else this.drawGridFloor();
-    const paint = (item: Drawable) => {
-      if (item.kind === 'map_object') modular?.draw(this.ctx, item, origin, repaint);
-      else this.drawItem(item, timeSec, wallNowMs, frameNowMs);
-    };
-    sortRenderables(floorDecals).forEach(paint);
-
-    // 2. World geometry, placed furniture, and actors, back to front.
     const kissSample = kissEffect
       ? sampleKissAnimation(kissEffect.progress, prefersReducedMotion())
       : null;
-    let kissHaloDrawn = false;
 
-    let local: PlayerDrawable | undefined;
-    const inFront: MapDrawable[] = [];
-    // The room is repainted only where somebody is. They themselves are never cut off.
-    let clipped = !!repaint;
+    if (modular) {
+      const still = modular.stillRoom;
+      const repaint = this.drawStillRoom(modular, origin, actors, kissMidScreen);
+
+      if (repaint !== undefined) {
+        if (repaint.length === 0) {
+          // Everything static is already blitted by drawStill; preserve logical drawn order for picking.
+          this.drawn = [...still.world, ...still.overlays];
+          return;
+        }
+
+        const { items: sorted, staticOrderChanged } = still.worldGraph.sortWith(actors);
+        if (staticOrderChanged) {
+          const sortedStatic: StillDrawable[] = [];
+          for (const item of sorted) {
+            if (item.kind === 'map_object' || item.kind === 'furniture') sortedStatic.push(item);
+          }
+          for (const area of swappedAreas(still.world, sortedStatic)) {
+            repaint.push({
+              left: Math.floor(area.left * origin.scale - CHANGE_MARGIN) / origin.scale,
+              right: Math.ceil(area.right * origin.scale + CHANGE_MARGIN) / origin.scale,
+              top: Math.floor(area.top * origin.scale - CHANGE_MARGIN) / origin.scale,
+              bottom: Math.ceil(area.bottom * origin.scale + CHANGE_MARGIN) / origin.scale,
+            });
+          }
+        }
+        this.drawn = [...sorted, ...still.overlays];
+
+        // Pad query areas by CHANGE_MARGIN device pixels so filtered/rounded edges inside `repaint` are included.
+        const pad = CHANGE_MARGIN / origin.scale;
+        const queryAreas = repaint.map(r => ({
+          left: r.left - pad, right: r.right + pad, top: r.top - pad, bottom: r.bottom + pad,
+        }));
+        let queryEnvelope = queryAreas[0]!;
+        for (let i = 1; i < queryAreas.length; i++) queryEnvelope = unionBounds(queryEnvelope, queryAreas[i]!);
+        const hitsRepaint = (bounds: ScreenBounds) =>
+          overlaps(bounds, queryEnvelope) && (queryAreas.length === 1 || queryAreas.some(a => overlaps(bounds, a)));
+
+        this.clipTo(repaint);
+        this.ctx.fillStyle = modular.layout.backdropColor;
+        for (const { left, top, right, bottom } of repaint) {
+          this.ctx.fillRect(left, top, right - left, bottom - top);
+        }
+        modular.drawBase(this.ctx, origin, queryAreas);
+        for (const item of still.decals) {
+          if (hitsRepaint(paintBoundsOf(item))) modular.drawStillItem(this.ctx, item, origin, queryAreas);
+        }
+
+        let kissHaloDrawn = false;
+        let local: PlayerDrawable | undefined;
+        const inFront: MapDrawable[] = [];
+        // Static room and furniture are clipped to repaint boxes; live actors are never clipped.
+        let clipped = true;
+        for (const item of sorted) {
+          if (item.kind === 'map_object' || item.kind === 'furniture') {
+            if (local && item.kind === 'map_object' && overlaps(item.screenBounds, local.screenBounds!)) {
+              inFront.push(item);
+            }
+            if (!hitsRepaint(paintBoundsOf(item))) continue;
+            if (!clipped) {
+              this.clipTo(repaint);
+              clipped = true;
+            }
+            modular.drawStillItem(this.ctx, item, origin, queryAreas);
+            continue;
+          }
+          if (clipped) {
+            this.ctx.restore();
+            clipped = false;
+          }
+          if (!kissHaloDrawn && kissMidScreen && kissSample && item.kind === 'player') {
+            drawKissGlowBehind(this.ctx, kissMidScreen.x, kissMidScreen.y, kissSample);
+            kissHaloDrawn = true;
+          }
+          this.drawItem(item, timeSec, wallNowMs, frameNowMs);
+          if (isSeeThrough(item)) local = item;
+        }
+        if (clipped) this.ctx.restore();
+        if (local && inFront.length > 0) this.drawSilhouetteBehind(local, inFront, timeSec);
+
+        if (kissMidScreen && kissSample) {
+          if (!kissHaloDrawn) drawKissGlowBehind(this.ctx, kissMidScreen.x, kissMidScreen.y, kissSample);
+          drawKissParticles(this.ctx, kissMidScreen.x, kissMidScreen.y, kissSample);
+        }
+        let overlayClipped = false;
+        for (const item of still.overlays) {
+          if (!hitsRepaint(item.paintBounds)) continue;
+          if (!overlayClipped) {
+            this.clipTo(repaint);
+            overlayClipped = true;
+          }
+          paintFurniture(this.ctx, item, false);
+        }
+        if (overlayClipped) this.ctx.restore();
+        return;
+      }
+
+      // Direct modular painting fallback (offscreen canvas or clip unavailable).
+      modular.drawBase(this.ctx, origin);
+      for (const item of still.decals) modular.drawStillItem(this.ctx, item, origin);
+
+      const sorted = still.worldGraph.sortWith(actors).items;
+      this.drawn = [...sorted, ...still.overlays];
+      let kissHaloDrawn = false;
+      let local: PlayerDrawable | undefined;
+      const inFront: MapDrawable[] = [];
+      for (const item of sorted) {
+        if (item.kind === 'map_object' || item.kind === 'furniture') {
+          if (local && item.kind === 'map_object' && overlaps(item.screenBounds, local.screenBounds!)) {
+            inFront.push(item);
+          }
+          modular.drawStillItem(this.ctx, item, origin);
+          continue;
+        }
+        if (!kissHaloDrawn && kissMidScreen && kissSample && item.kind === 'player') {
+          drawKissGlowBehind(this.ctx, kissMidScreen.x, kissMidScreen.y, kissSample);
+          kissHaloDrawn = true;
+        }
+        this.drawItem(item, timeSec, wallNowMs, frameNowMs);
+        if (isSeeThrough(item)) local = item;
+      }
+      if (local && inFront.length > 0) this.drawSilhouetteBehind(local, inFront, timeSec);
+
+      if (kissMidScreen && kissSample) {
+        if (!kissHaloDrawn) drawKissGlowBehind(this.ctx, kissMidScreen.x, kissMidScreen.y, kissSample);
+        drawKissParticles(this.ctx, kissMidScreen.x, kissMidScreen.y, kissSample);
+      }
+      for (const item of still.overlays) paintFurniture(this.ctx, item, false);
+      return;
+    }
+
+    // Plain grid (non-modular) rendering.
+    this.drawGridFloor();
+    const floorDecals: FurnitureDrawable[] = [];
+    const items: Drawable[] = [];
+    const foreground: FurnitureDrawable[] = [];
+    for (const item of furniture) {
+      if (item.layer === 'floor_decal') floorDecals.push(item);
+      else if (item.layer === 'overlay') foreground.push(item);
+      else items.push(item);
+    }
+    items.push(...actors);
+
+    for (const item of sortRenderables(floorDecals)) paintFurniture(this.ctx, item, true);
+
     const sorted = sortRenderables(items);
     this.drawn = [...sorted, ...foreground];
+    let kissHaloDrawn = false;
     for (const item of sorted) {
-      if (repaint && clipped !== (item.kind === 'map_object')) {
-        clipped = !clipped;
-        if (clipped) this.clipTo(repaint);
-        else this.ctx.restore();
-      }
-      if (!kissHaloDrawn && kissMidScreen && kissSample && item.kind === 'player') {
-        drawKissGlowBehind(this.ctx, kissMidScreen.x, kissMidScreen.y, kissSample);
-        kissHaloDrawn = true;
-      }
-      paint(item);
-      if (modular && isSeeThrough(item)) local = item;
-      else if (local && item.kind === 'map_object' && overlaps(item.screenBounds, local.screenBounds!)) {
-        inFront.push(item);
+      if (item.kind === 'furniture') {
+        paintFurniture(this.ctx, item, true);
+      } else if (item.kind !== 'map_object') {
+        if (!kissHaloDrawn && kissMidScreen && kissSample && item.kind === 'player') {
+          drawKissGlowBehind(this.ctx, kissMidScreen.x, kissMidScreen.y, kissSample);
+          kissHaloDrawn = true;
+        }
+        this.drawItem(item, timeSec, wallNowMs, frameNowMs);
       }
     }
-    if (clipped) this.ctx.restore();
-    if (local && inFront.length > 0) this.drawSilhouetteBehind(local, inFront, timeSec);
-
-    // 3. What is always on top.
     if (kissMidScreen && kissSample) {
-      if (!kissHaloDrawn) {
-        drawKissGlowBehind(this.ctx, kissMidScreen.x, kissMidScreen.y, kissSample);
-      }
+      if (!kissHaloDrawn) drawKissGlowBehind(this.ctx, kissMidScreen.x, kissMidScreen.y, kissSample);
       drawKissParticles(this.ctx, kissMidScreen.x, kissMidScreen.y, kissSample);
     }
-    foreground.forEach(paint);
+    for (const item of foreground) paintFurniture(this.ctx, item, true);
   }
 
   /**
@@ -1880,7 +1825,7 @@ export class IsoRenderer {
       return { kind: 'map_object', id, parentId, aabb, screenBounds, placement };
     });
     for (const item of sortRenderables<FurnitureDrawable | MapDrawable>(
-      [...objects, ...held.furniture.map(prop => this.furnitureDrawable(prop))])) {
+      [...objects, ...held.furniture.map(prop => buildFurnitureDrawable(prop, url => this.image(url), this.furnitureTints, this.options.canvasFactory ?? createCanvas))])) {
       if (item.kind === 'furniture') {
         complete &&= Boolean(item.sprite);
         this.drawFurnitureSprite(ctx, item);
@@ -1915,8 +1860,15 @@ export class IsoRenderer {
     for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const) {
       this.gestures.removeEventListener(type, this.touch);
     }
+    this.imageLoadGeneration++;
+    this.imageVersion++;
     this.images.clear();
     this.furnitureTints.clear();
+    this.preparedFurniture = [];
+    this.preparedFurnitureById.clear();
+    this.lastFurnitureImageVersion = -1;
+    this.syncedModular = undefined;
+    this.lastSyncedFurniture = undefined;
     this.cache.clear();
     this.nb3Cache.clear();
     this.petNb3Cache.clear();
