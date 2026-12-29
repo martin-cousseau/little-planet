@@ -53,6 +53,8 @@ export interface WardrobeCatalogItem {
   paletteHint: string;
   sheets: PresentationSheetMap;
   hairFrontSheets?: PresentationSheetMap;
+  /** Masks of the bare skin painted in `sheets`, tinted with the selected skin tone. */
+  skinMaskSheets?: PresentationSheetMap;
 }
 
 export interface WardrobeCatalogSet {
@@ -155,7 +157,13 @@ const ITEM_REQUIRED_KEYS = new Set([
   'paletteHint',
   'sheets',
 ]);
-const ITEM_ALLOWED_KEYS = new Set([...ITEM_REQUIRED_KEYS, 'hairFrontSheets']);
+const ITEM_ALLOWED_KEYS = new Set([
+  ...ITEM_REQUIRED_KEYS,
+  'hairFrontSheets',
+  'skinMaskSheets',
+]);
+/** Slots whose patches can show bare skin that has to be tinted. */
+const SKIN_MASK_SLOTS: readonly WardrobeSlot[] = ['top', 'bottom'];
 const SET_REQUIRED_KEYS = new Set([
   'id',
   'label',
@@ -338,6 +346,22 @@ export function validateWardrobeCatalog(
           errors.push(`${ctx}.hairFrontSheets is only allowed when slot == 'hair'`);
         }
         validateSheetMap(item.hairFrontSheets, `${ctx}.hairFrontSheets`, presentations, errors);
+      }
+
+      if (Object.hasOwn(item, 'skinMaskSheets')) {
+        if (!SKIN_MASK_SLOTS.includes(slot as WardrobeSlot)) {
+          errors.push(
+            `${ctx}.skinMaskSheets is only allowed when slot is one of ${JSON.stringify(SKIN_MASK_SLOTS)}`,
+          );
+        }
+        validateSheetMap(item.skinMaskSheets, `${ctx}.skinMaskSheets`, presentations, errors);
+        if (isPlainObject(item.sheets) && isPlainObject(item.skinMaskSheets)) {
+          for (const presentation of Object.keys(item.skinMaskSheets).sort()) {
+            if (!Object.hasOwn(item.sheets, presentation)) {
+              errors.push(`${ctx}.skinMaskSheets['${presentation}'] has no matching sheet`);
+            }
+          }
+        }
       }
     });
   }
@@ -525,6 +549,22 @@ export function getHairFrontSheetUrl(
   const url = Object.hasOwn(item.hairFrontSheets, presentation)
     ? item.hairFrontSheets[presentation]
     : undefined;
+  return typeof url === 'string' && url.trim().length > 0 ? url : null;
+}
+
+/**
+ * Resolves the skin mask that belongs to a garment's layer sheet, or `null` when the
+ * garment shows no bare skin or has no sheet for the presentation.
+ */
+export function getSkinMaskSheetUrl(
+  slot: 'top' | 'bottom',
+  id: string | null | undefined,
+  presentation: WardrobePresentation,
+  catalog: WardrobeCatalog = DEFAULT_WARDROBE_CATALOG,
+): string | null {
+  if (!getLayerSheetUrl(slot, id, presentation, catalog)) return null;
+  const masks = getCatalogItem(slot, id, catalog)?.skinMaskSheets;
+  const url = masks && Object.hasOwn(masks, presentation) ? masks[presentation] : undefined;
   return typeof url === 'string' && url.trim().length > 0 ? url : null;
 }
 

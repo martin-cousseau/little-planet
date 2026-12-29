@@ -9,6 +9,7 @@ import {
   getCatalogItem,
   getHairFrontSheetUrl,
   getLayerSheetUrl,
+  getSkinMaskSheetUrl,
   getWardrobeCatalog,
   WARDROBE_COMPOSITE_ORDER,
   type CompositeLayer,
@@ -16,7 +17,9 @@ import {
 } from '@/data/wardrobeCatalog';
 import {
   getWardrobeCellRegion,
+  getWardrobeHeadMask,
   getWardrobeSheetRegionMask,
+  type WardrobeCellRegion,
   type WardrobeRegionSlot,
 } from '@/engine/wardrobeRegionMask';
 import {
@@ -103,7 +106,9 @@ export interface Nb3RecolorPalette {
 
 export interface Nb3LoadedLayerKey {
   bottom?: string | null;
+  bottomSkin?: string | null;
   top?: string | null;
+  topSkin?: string | null;
   shoes?: string | null;
   hairFront?: string | null;
   accessory?: string | null;
@@ -113,7 +118,11 @@ export interface Nb3OutfitLayerUrls {
   presentation: AvatarPresentation;
   hairBase: string;
   bottom: string | null;
+  /** Mask of the bare skin in the bottom patch, or `null` when it shows none. */
+  bottomSkin: string | null;
   top: string | null;
+  /** Mask of the bare skin in the top patch, or `null` when it shows none. */
+  topSkin: string | null;
   shoes: string | null;
   hairFront: string | null;
   accessory: string | null;
@@ -121,7 +130,9 @@ export interface Nb3OutfitLayerUrls {
 
 export interface Nb3LayerSheets {
   bottom?: SpriteImage | null;
+  bottomSkin?: SpriteImage | null;
   top?: SpriteImage | null;
+  topSkin?: SpriteImage | null;
   shoes?: SpriteImage | null;
   hairFront?: SpriteImage | null;
   accessory?: SpriteImage | null;
@@ -130,7 +141,9 @@ export interface Nb3LayerSheets {
 export interface Nb3LayerBuffers {
   hairBase: Uint8ClampedArray;
   bottom?: Uint8ClampedArray | null;
+  bottomSkin?: Uint8ClampedArray | null;
   top?: Uint8ClampedArray | null;
+  topSkin?: Uint8ClampedArray | null;
   shoes?: Uint8ClampedArray | null;
   hairFront?: Uint8ClampedArray | null;
   accessory?: Uint8ClampedArray | null;
@@ -272,7 +285,9 @@ export function resolveNb3OutfitLayerUrls(
     presentation: pres,
     hairBase: resolveNb3BaseSheetUrl(pres, palette.hairStyle, catalog),
     bottom: getLayerSheetUrl('bottom', palette.bottomId, pres, catalog),
+    bottomSkin: getSkinMaskSheetUrl('bottom', palette.bottomId, pres, catalog),
     top: getLayerSheetUrl('top', palette.topId, pres, catalog),
+    topSkin: getSkinMaskSheetUrl('top', palette.topId, pres, catalog),
     shoes: palette.shoesId ? getLayerSheetUrl('shoes', palette.shoesId, pres, catalog) : null,
     hairFront: getHairFrontSheetUrl(palette.hairStyle, pres, catalog),
     accessory:
@@ -305,7 +320,9 @@ export function nb3OutfitCacheKey(
   if (loadedLayers) {
     const tags: string[] = [];
     if (loadedLayers.bottom) tags.push(`bottom=${loadedLayers.bottom}`);
+    if (loadedLayers.bottomSkin) tags.push(`bottomSkin=${loadedLayers.bottomSkin}`);
     if (loadedLayers.top) tags.push(`top=${loadedLayers.top}`);
+    if (loadedLayers.topSkin) tags.push(`topSkin=${loadedLayers.topSkin}`);
     if (loadedLayers.shoes) tags.push(`shoes=${loadedLayers.shoes}`);
     if (loadedLayers.hairFront) tags.push(`hairFront=${loadedLayers.hairFront}`);
     if (loadedLayers.accessory) tags.push(`accessory=${loadedLayers.accessory}`);
@@ -612,6 +629,9 @@ function classifyFemalePixel(
   return 'none';
 }
 
+/** Darker pixels are lineart, which keeps its color on every skin tone. */
+const SKIN_OUTLINE_LIGHTNESS = 0.19;
+
 interface RegionReference {
   baseL: number;
   minL: number;
@@ -667,6 +687,190 @@ function recolorSample(
   return hslToRgb(outH, outS, outL);
 }
 
+/** Rows above this line move with the head; hands and garments below keep their own place. */
+const HEAD_BOTTOM_Y = 48;
+
+/**
+ * Maps a cell position to where the idle frame shows the same part of the head. The rows
+ * and columns that tell the face from the hair are defined on that frame.
+ */
+function toIdleHead(cell: WardrobeCellRegion, lx: number, ly: number): [number, number] {
+  if (ly >= HEAD_BOTTOM_Y) return [lx, ly];
+  const [dx, dy] = cell.headShift;
+  return [lx - dx!, ly - dy!];
+}
+
+/** Counts the 8-connected neighbors of a pixel that satisfy `matches`. */
+function countNeighbors(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  matches: (pixel: number) => boolean,
+): number {
+  let count = 0;
+  for (let ny = Math.max(0, y - 1); ny <= Math.min(height - 1, y + 1); ny++) {
+    for (let nx = Math.max(0, x - 1); nx <= Math.min(width - 1, x + 1); nx++) {
+      if ((nx !== x || ny !== y) && matches(ny * width + nx)) count++;
+    }
+  }
+  return count;
+}
+
+/** First row below the locks that fall over the chest in a front view. */
+const FRONT_HAIR_BOTTOM_Y = 66;
+
+/** Largest highlight, in pixels, that can be mistaken for skin inside a mass of hair. */
+const MAX_HAIR_HIGHLIGHT_PX = 8;
+
+/**
+ * Whether a pixel of a front view lies beside the head outline, where only long hair is
+ * as brown as the face: past the far cheek, on either side of the neck or below it. Rows
+ * above the outline use the edge of the male face box, which is wider than the face.
+ */
+function isBesideHead(
+  presentation: AvatarPresentation,
+  cell: WardrobeCellRegion,
+  lx: number,
+  ly: number,
+): boolean {
+  if (ly > cell.headSpans[cell.headSpans.length - 1]![0]!) return true;
+  const spans = cell.headSpans.filter(([y]) => y === ly);
+  if (spans.length > 0) {
+    const isLeft = spans.every(([, firstX]) => lx < firstX!);
+    const isRight = spans.every(([, , lastX]) => lx > lastX!);
+    if (ly >= cell.neckY) return isLeft || isRight;
+    return cell.row === 0 ? isRight : isLeft;
+  }
+  const [headX, headY] = toIdleHead(cell, lx, ly);
+  if (presentation === 'female' || headY < 33 || ly >= cell.neckY) return false;
+  return cell.row === 0 ? headX >= 59 && headX <= 62 : headX >= 34 && headX <= 37;
+}
+
+/**
+ * Gives hair the pixels that `classifyNb3Pixel` cannot attribute by color and position.
+ *
+ * - The brightest highlights of brown hair have the color of skin. They are specks
+ *   surrounded by hair, above the forehead or below the ears.
+ * - Hair beside the far cheek and the neck lies inside the box that protects the facial
+ *   features. It is as brown as an eyebrow, but continues the mass of hair next to it.
+ */
+function completeHair(
+  data: Uint8ClampedArray,
+  regions: Nb3Region[],
+  width: number,
+  height: number,
+  presentation: AvatarPresentation,
+  cellOffsetX: number,
+  cellOffsetY: number,
+): void {
+  const isHair = (pixel: number): boolean => regions[pixel] === 'hair';
+  const seen = new Uint8Array(regions.length);
+  const besideHead: number[] = [];
+  for (let start = 0; start < regions.length; start++) {
+    const i = start * 4;
+    const mayBeHair = regions[start] === 'none' || regions[start] === 'skin';
+    if (!mayBeHair || data[i + 3] === 0) continue;
+    const sheetY = Math.floor(start / width) + cellOffsetY;
+    const row = Math.floor(sheetY / NB3_CELL_HEIGHT);
+    const ly = sheetY % NB3_CELL_HEIGHT;
+    const sheetX = (start % width) + cellOffsetX;
+    const lx = sheetX % NB3_CELL_WIDTH;
+    const cell = getWardrobeCellRegion(presentation, row, Math.floor(sheetX / NB3_CELL_WIDTH));
+    if (row < 2 && ly >= 33 && ly < FRONT_HAIR_BOTTOM_Y) {
+      const [h, s, l] = rgbToHsl(data[i]!, data[i + 1]!, data[i + 2]!);
+      const isBrown = hueIn(h, 330, 32) && s >= 0.18 && l >= 0.19 && l <= 0.42;
+      if (isBrown && isBesideHead(presentation, cell, lx, ly)) {
+        besideHead.push(start);
+        continue;
+      }
+    }
+
+    const headY = toIdleHead(cell, lx, ly)[1];
+    const awayFromFace = row < 2 ? headY < 31 : headY < 34 || headY > 52;
+    if (regions[start] !== 'skin' || seen[start] === 1 || !awayFromFace) continue;
+    const speck = [start];
+    seen[start] = 1;
+    let hairNeighbors = 0;
+    let otherNeighbors = 0;
+    for (let k = 0; k < speck.length; k++) {
+      const x = speck[k]! % width;
+      const y = Math.floor(speck[k]! / width);
+      countNeighbors(x, y, width, height, (pixel) => {
+        if (regions[pixel] === 'hair') hairNeighbors++;
+        else if (regions[pixel] !== 'skin') otherNeighbors++;
+        else if (seen[pixel] === 0) {
+          seen[pixel] = 1;
+          speck.push(pixel);
+        }
+        return false;
+      });
+    }
+    if (speck.length <= MAX_HAIR_HIGHLIGHT_PX && hairNeighbors >= 2 * otherNeighbors) {
+      for (const pixel of speck) regions[pixel] = 'hair';
+    }
+  }
+
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const pixel of besideHead) {
+      if (isHair(pixel)) continue;
+      const x = pixel % width;
+      const y = Math.floor(pixel / width);
+      // A contour of the cheek only touches the hair with its end.
+      if (countNeighbors(x, y, width, height, isHair) < 2) continue;
+      regions[pixel] = 'hair';
+      grew = true;
+    }
+  }
+}
+
+/** First row below the head in the cells that show the character from behind. */
+const BACK_HEAD_BOTTOM_Y = 56;
+
+/**
+ * Finds skin edges that `classifyNb3Pixel` takes for hair or lineart.
+ *
+ * The brown contour of an ear, jaw or nape has the same color as brown hair, so a single
+ * pixel cannot tell them apart. Its neighborhood can: a contour is a thin line along the
+ * skin, while hair forms a mass. A bright pixel where hair meets the forehead is the
+ * soft edge of the skin; as hair it would become the brightest highlight. Light, warm
+ * pixels on the silhouette of the face are skin blended with its outline. Seen from
+ * behind, the same holds next to the ear and cheek, where no eye or tooth can be meant.
+ */
+function findSkinContours(
+  data: Uint8ClampedArray,
+  regions: readonly Nb3Region[],
+  width: number,
+  height: number,
+  cellOffsetY: number,
+): number[] {
+  const contours: number[] = [];
+  for (let y = 0; y < height; y++) {
+    const sheetY = y + cellOffsetY;
+    const isBackOfHead =
+      Math.floor(sheetY / NB3_CELL_HEIGHT) >= 2 && sheetY % NB3_CELL_HEIGHT < BACK_HEAD_BOTTOM_Y;
+    for (let x = 0; x < width; x++) {
+      const own = regions[y * width + x];
+      const i = (y * width + x) * 4;
+      if ((own !== 'hair' && own !== 'none') || data[i + 3] === 0) continue;
+      const count = (matches: (pixel: number) => boolean): number =>
+        countNeighbors(x, y, width, height, matches);
+      if (count((pixel) => regions[pixel] === 'skin') < 2) continue;
+      const [h, , l] = rgbToHsl(data[i]!, data[i + 1]!, data[i + 2]!);
+      const isSkin =
+        own === 'hair'
+          ? l >= 0.44 || count((pixel) => regions[pixel] === 'hair') <= 3
+          : hueIn(h, 330, 40) &&
+            l >= 0.36 &&
+            l <= 0.92 &&
+            (isBackOfHead || count((pixel) => data[pixel * 4 + 3]! < 128) >= 1);
+      if (isSkin) contours.push(y * width + x);
+    }
+  }
+  return contours;
+}
+
 /**
  * Pure RGBA buffer recolorer. Mutates `data` in place, preserving alpha on every
  * pixel so characters stay 100% opaque. Works in Node tests and browsers alike.
@@ -692,21 +896,45 @@ export function recolorNb3Pixels(
   const skipTop = Boolean(options?.skipTop);
   const skipBottom = Boolean(options?.skipBottom);
 
+  const regions: Nb3Region[] = new Array<Nb3Region>(width * height).fill('none');
   for (let py = 0; py < height; py++) {
     const sheetY = py + cellOffsetY;
     const row = Math.floor(sheetY / NB3_CELL_HEIGHT);
     const ly = sheetY % NB3_CELL_HEIGHT;
-    const rowOffset = py * width * 4;
     for (let px = 0; px < width; px++) {
-      const idx = rowOffset + px * 4;
-      // Preserve alpha verbatim — never make opaque pixels translucent.
+      const idx = (py * width + px) * 4;
       if (data[idx + 3]! === 0) continue;
-      const lx = (px + cellOffsetX) % NB3_CELL_WIDTH;
+      const sheetX = px + cellOffsetX;
+      const lx = sheetX % NB3_CELL_WIDTH;
       const [h, s, l] = rgbToHsl(data[idx]!, data[idx + 1]!, data[idx + 2]!);
-      const region = classifyNb3Pixel(palette.presentation, lx, ly, row, h, s, l);
+      const cell = getWardrobeCellRegion(
+        palette.presentation,
+        row,
+        Math.floor(sheetX / NB3_CELL_WIDTH),
+      );
+      const [headX, headY] = toIdleHead(cell, lx, ly);
+      let region = classifyNb3Pixel(palette.presentation, headX, headY, row, h, s, l);
+      // The walk bob moves the neck below the rows the classifier expects it in.
+      if (region !== 'skin' && hueIn(h, 8, 30) && l >= 0.46 && s >= 0.4) {
+        if (ly >= cell.neckY && getWardrobeHeadMask(cell)[ly * NB3_CELL_WIDTH + lx] === 1) {
+          region = 'skin';
+        }
+      }
+      regions[py * width + px] = region;
+    }
+  }
+  completeHair(data, regions, width, height, palette.presentation, cellOffsetX, cellOffsetY);
+  for (const pixel of findSkinContours(data, regions, width, height, cellOffsetY)) regions[pixel] = 'skin';
+
+  for (let py = 0; py < height; py++) {
+    for (let px = 0; px < width; px++) {
+      const region = regions[py * width + px]!;
       if (region === 'none') continue;
       if (region === 'top' && skipTop) continue;
       if (region === 'bottom' && skipBottom) continue;
+      const idx = (py * width + px) * 4;
+      const [, s, l] = rgbToHsl(data[idx]!, data[idx + 1]!, data[idx + 2]!);
+      // Alpha is preserved verbatim — never make opaque pixels translucent.
       const [nr, ng, nb] = recolorSample(region, palette.presentation, s, l, targets[region]);
       data[idx] = nr;
       data[idx + 1] = ng;
@@ -714,6 +942,33 @@ export function recolorNb3Pixels(
     }
   }
   return data;
+}
+
+/**
+ * Returns a copy of a garment patch whose bare skin follows the selected skin tone.
+ *
+ * Patches are painted on a donor character with light skin. `skinMask` is opaque on the
+ * hands, arms and legs that belong to that character; the garment itself is untouched.
+ * Uses the same shading as the face, and leaves outlines dark like `classifyNb3Pixel`.
+ */
+export function tintPatchSkin(
+  patch: Uint8ClampedArray,
+  skinMask: Uint8ClampedArray,
+  palette: Nb3RecolorPalette,
+): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(patch);
+  const target = hexToHsl(palette.skinHex);
+  const len = Math.min(out.length, skinMask.length);
+  for (let i = 0; i < len; i += 4) {
+    if (skinMask[i + 3] === 0 || out[i + 3] === 0) continue;
+    const [, s, l] = rgbToHsl(out[i]!, out[i + 1]!, out[i + 2]!);
+    if (l < SKIN_OUTLINE_LIGHTNESS) continue;
+    const [r, g, b] = recolorSample('skin', palette.presentation, s, l, target);
+    out[i] = r;
+    out[i + 1] = g;
+    out[i + 2] = b;
+  }
+  return out;
 }
 
 /** Straight-alpha Porter-Duff `source-over` composite of `src` onto `dst` in place. */
@@ -894,21 +1149,72 @@ export function replaceLegacyTopRemnants(
   }
 }
 
+/** Rows of the top region, from its upper edge, where hair and chin still overlap it. */
+const NECKLINE_ROWS = 5;
+
 /**
- * Clears the female base skirt's flare from the outer columns reserved for hands.
- * The geometric bottom region excludes these columns so the base sleeves and hands
- * survive; the skirt flares into them during walking frames. Each outer pixel is
- * assigned by breadth-first search to its nearest sleeve/hand seed or central skirt seed.
+ * Restores the hair and jaw that the top region erased around the neckline.
+ * The region starts just above the shoulders, where strands of hair, the jaw and their
+ * outlines still belong to the selected hairstyle. The new top is pasted over them.
  */
-export function clearFemaleSkirtFlare(
+function restoreNeckline(
   dst: Uint8ClampedArray,
+  recoloredHairBase: Uint8ClampedArray,
   source: Uint8ClampedArray,
   width: number,
   height: number,
-  cellOffsetX = 0,
-  cellOffsetY = 0,
+  presentation: AvatarPresentation,
+  cellOffsetX: number,
+  cellOffsetY: number,
 ): void {
-  if (!getWardrobeSheetRegionMask('female', 'bottom', width, height)) return;
+  if (!getWardrobeSheetRegionMask(presentation, 'top', width, height)) return;
+  for (let oy = 0; oy < height; oy += NB3_CELL_HEIGHT) {
+    for (let ox = 0; ox < width; ox += NB3_CELL_WIDTH) {
+      const row = Math.floor((oy + cellOffsetY) / NB3_CELL_HEIGHT);
+      const col = Math.floor((ox + cellOffsetX) / NB3_CELL_WIDTH);
+      const cell = getWardrobeCellRegion(presentation, row, col);
+      const start = Math.max(0, cell.neckY - Math.max(0, cell.overlapPx));
+      const isHead = (x: number, y: number): boolean => {
+        const i = ((oy + y) * width + ox + x) * 4;
+        if (source[i + 3] === 0) return false;
+        const [h, s, l] = rgbToHsl(source[i]!, source[i + 1]!, source[i + 2]!);
+        const region = classifyNb3Pixel(presentation, x, y, row, h, s, l);
+        // Locks are separated by dark lineart.
+        return region === 'hair' || region === 'skin' || (region === 'none' && l < 0.35);
+      };
+      for (let y = start; y < start + NECKLINE_ROWS; y++) {
+        for (let x = 1; x < NB3_CELL_WIDTH - 1; x++) {
+          const i = ((oy + y) * width + ox + x) * 4;
+          if (source[i + 3] === 0 || dst[i + 3] !== 0) continue;
+          let head = 0;
+          for (let ny = y - 1; ny <= y + 1; ny++) {
+            for (let nx = x - 1; nx <= x + 1; nx++) if (isHead(nx, ny)) head++;
+          }
+          // The seams and outlines of the painted garment are brown too, but thin.
+          if (head < 5) continue;
+          dst.set(recoloredHairBase.subarray(i, i + 4), i);
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Finds the female base skirt's flare in the outer columns reserved for hands.
+ * The geometric bottom region excludes these columns so the base sleeves and hands
+ * survive; the skirt flares into them during walking frames. Each outer pixel is
+ * assigned by breadth-first search to its nearest sleeve/hand seed or central skirt seed.
+ * Returns the byte offsets of the skirt pixels.
+ */
+function findFemaleSkirtFlare(
+  source: Uint8ClampedArray,
+  width: number,
+  height: number,
+  cellOffsetX: number,
+  cellOffsetY: number,
+): number[] {
+  const flare: number[] = [];
+  if (!getWardrobeSheetRegionMask('female', 'bottom', width, height)) return flare;
   const w = NB3_CELL_WIDTH;
   for (let oy = 0; oy < height; oy += NB3_CELL_HEIGHT) {
     for (let ox = 0; ox < width; ox += NB3_CELL_WIDTH) {
@@ -986,12 +1292,26 @@ export function clearFemaleSkirtFlare(
       for (let y = start; y <= end; y++) {
         for (let x = 0; x < w; x++) {
           if (isOuter(x) && owner[y * w + x] === 2) {
-            const i = index(x, y);
-            dst.fill(0, i, i + 4);
+            flare.push(index(x, y));
           }
         }
       }
     }
+  }
+  return flare;
+}
+
+/** Clears the female base skirt's flare when an NB3 bottom replaces the skirt. */
+export function clearFemaleSkirtFlare(
+  dst: Uint8ClampedArray,
+  source: Uint8ClampedArray,
+  width: number,
+  height: number,
+  cellOffsetX = 0,
+  cellOffsetY = 0,
+): void {
+  for (const i of findFemaleSkirtFlare(source, width, height, cellOffsetX, cellOffsetY)) {
+    dst.fill(0, i, i + 4);
   }
 }
 
@@ -1000,7 +1320,8 @@ export function clearFemaleSkirtFlare(
  * `WARDROBE_COMPOSITE_ORDER`:
  *   1. hairBase  — skin + hair recolor; top/bottom recolor only when no NB3 patch replaces them
  *   2. bottom    — erase the bottom region, then the NB3 bottom patch, if present
- *   3. top       — erase the top region, then the NB3 top patch, if present
+ *   3. top       — erase the top region (never the chin and neck), then the NB3 top patch
+ *                  Bare skin in both patches is tinted through their skin masks
  *   4. shoes     — NB3 shoe patch, if present
  *   5. hairFront — recolored hairBase pixels masked by hairFront alpha matte
  *   6. accessory — NB3 accessory patch if present, else sets `usedProceduralAccessory`
@@ -1031,7 +1352,24 @@ export function compositeNb3LayerBuffers(
   }
   if (buffers.top) {
     eraseWardrobeRegion(out, width, height, palette.presentation, 'top');
+    restoreNeckline(
+      out,
+      recoloredHairBase,
+      buffers.hairBase,
+      width,
+      height,
+      palette.presentation,
+      cellOffsetX,
+      cellOffsetY,
+    );
     if (!buffers.bottom) {
+      if (palette.presentation === 'female') {
+        // The top region covers the hand columns, but the skirt flaring into them stays.
+        const flare = findFemaleSkirtFlare(
+          buffers.hairBase, width, height, cellOffsetX, cellOffsetY,
+        );
+        for (const i of flare) out.set(recoloredHairBase.subarray(i, i + 4), i);
+      }
       replaceLegacyTopRemnants(
         out,
         buffers.hairBase,
@@ -1053,13 +1391,21 @@ export function compositeNb3LayerBuffers(
         break;
       case 'bottom':
         if (buffers.bottom) {
-          compositeAlphaOver(out, buffers.bottom);
+          compositeAlphaOver(
+            out,
+            buffers.bottomSkin
+              ? tintPatchSkin(buffers.bottom, buffers.bottomSkin, palette)
+              : buffers.bottom,
+          );
           appliedLayers.push('bottom');
         }
         break;
       case 'top':
         if (buffers.top) {
-          compositeAlphaOver(out, buffers.top);
+          compositeAlphaOver(
+            out,
+            buffers.topSkin ? tintPatchSkin(buffers.top, buffers.topSkin, palette) : buffers.top,
+          );
           appliedLayers.push('top');
         }
         break;
@@ -1639,7 +1985,9 @@ function compositeNb3SheetsOnCanvas(
   const buffers: Nb3LayerBuffers = {
     hairBase: baseImg.data,
     bottom: readLayer(layers?.bottom, true),
+    bottomSkin: readLayer(layers?.bottomSkin, true),
     top: readLayer(layers?.top, true),
+    topSkin: readLayer(layers?.topSkin, true),
     shoes: readLayer(layers?.shoes),
     hairFront: readLayer(layers?.hairFront),
     accessory: readLayer(layers?.accessory),
@@ -1698,7 +2046,9 @@ export class Nb3OutfitSheetCache {
     if (!hasAnyLayerSheet(layers)) return undefined;
     return {
       bottom: layers?.bottom ? String(this.sourceId(layers.bottom)) : null,
+      bottomSkin: layers?.bottomSkin ? String(this.sourceId(layers.bottomSkin)) : null,
       top: layers?.top ? String(this.sourceId(layers.top)) : null,
+      topSkin: layers?.topSkin ? String(this.sourceId(layers.topSkin)) : null,
       shoes: layers?.shoes ? String(this.sourceId(layers.shoes)) : null,
       hairFront: layers?.hairFront ? String(this.sourceId(layers.hairFront)) : null,
       accessory: layers?.accessory ? String(this.sourceId(layers.accessory)) : null,
@@ -1821,7 +2171,9 @@ function declaredLayerKey(urls: Nb3OutfitLayerUrls): Nb3LoadedLayerKey | undefin
   }
   return {
     bottom: urls.bottom,
+    bottomSkin: urls.bottomSkin,
     top: urls.top,
+    topSkin: urls.topSkin,
     shoes: urls.shoes,
     hairFront: urls.hairFront,
     accessory: urls.accessory,
@@ -1857,8 +2209,20 @@ function readLoadedLayersFromCache(
     }
   };
 
-  check('bottom', urls.bottom);
-  check('top', urls.top);
+  // A garment counts as loaded only together with its skin mask, so that no preview
+  // shows the donor's skin tone while the mask is still on its way.
+  const checkGarment = (slot: 'bottom' | 'top'): void => {
+    const skinSlot = `${slot}Skin` as const;
+    const skinUrl = urls[skinSlot];
+    if (skinUrl && !(sheetLoadedCache.has(skinUrl) && sheetLoadedCache.has(urls[slot] ?? ''))) {
+      allDeclaredLoaded = false;
+      return;
+    }
+    check(slot, urls[slot]);
+    check(skinSlot, skinUrl);
+  };
+  checkGarment('bottom');
+  checkGarment('top');
   check('shoes', urls.shoes);
   check('hairFront', urls.hairFront, includeHairFront);
   check('accessory', urls.accessory);
@@ -2033,7 +2397,9 @@ export async function getNb3PreviewDataUrl(
 
   const layerEntries: ReadonlyArray<readonly [keyof Nb3LayerSheets, string | null]> = [
     ['bottom', urls.bottom],
+    ['bottomSkin', urls.bottomSkin],
     ['top', urls.top],
+    ['topSkin', urls.topSkin],
     ['shoes', urls.shoes],
     ['hairFront', urls.hairFront],
     ['accessory', urls.accessory],
@@ -2085,6 +2451,9 @@ export async function getNb3PreviewDataUrl(
     } else {
       allLayersLoaded = false;
     }
+  }
+  for (const slot of ['bottom', 'top'] as const) {
+    if (urls[`${slot}Skin`] && !layers[`${slot}Skin`]) layers[slot] = null;
   }
 
   const activeLayers = hasAnyLayerSheet(layers) ? layers : undefined;

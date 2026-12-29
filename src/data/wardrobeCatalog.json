@@ -162,6 +162,10 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_top_sage-knit_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_top_sage-knit_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_top_sage-knit_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/skin/female_top_sage-knit_nb3_4x3.png"
       }
     },
     {
@@ -177,6 +181,10 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_top_cream-cardigan_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_top_cream-cardigan_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_top_cream-cardigan_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/skin/female_top_cream-cardigan_nb3_4x3.png"
       }
     },
     {
@@ -192,6 +200,10 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_top_terracotta-hoodie_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_top_terracotta-hoodie_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_top_terracotta-hoodie_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/skin/female_top_terracotta-hoodie_nb3_4x3.png"
       }
     },
     {
@@ -207,6 +219,10 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_top_espresso-tee_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_top_espresso-tee_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_top_espresso-tee_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/skin/female_top_espresso-tee_nb3_4x3.png"
       }
     },
     {
@@ -222,6 +238,10 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_top_denim-overshirt_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_top_denim-overshirt_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_top_denim-overshirt_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/skin/female_top_denim-overshirt_nb3_4x3.png"
       }
     },
     {
@@ -237,6 +257,10 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_top_oat-turtleneck_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_top_oat-turtleneck_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_top_oat-turtleneck_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/skin/female_top_oat-turtleneck_nb3_4x3.png"
       }
     },
     {
@@ -252,6 +276,10 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_bottom_charcoal-trousers_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_bottom_charcoal-trousers_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_bottom_charcoal-trousers_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/skin/female_bottom_charcoal-trousers_nb3_4x3.png"
       }
     },
     {
@@ -267,6 +295,10 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_bottom_indigo-jeans_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_bottom_indigo-jeans_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_bottom_indigo-jeans_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/skin/female_bottom_indigo-jeans_nb3_4x3.png"
       }
     },
     {
@@ -282,6 +314,10 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_bottom_camel-chinos_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_bottom_camel-chinos_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_bottom_camel-chinos_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/skin/female_bottom_camel-chinos_nb3_4x3.png"
       }
     },
     {
@@ -297,6 +333,10 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_bottom_pleated-skirt_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_bottom_pleated-skirt_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_bottom_pleated-skirt_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/skin/female_bottom_pleated-skirt_nb3_4x3.png"
       }
     },
     {
@@ -312,6 +352,10 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_bottom_olive-joggers_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_bottom_olive-joggers_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_bottom_olive-joggers_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/skin/female_bottom_olive-joggers_nb3_4x3.png"
       }
     },
     {
@@ -412,6 +456,9 @@
       "paletteHint": "#6B2F3E",
       "sheets": {
         "male": "/assets/characters/wardrobe/male_top_dinner-jacket_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_top_dinner-jacket_nb3_4x3.png"
       }
     },
     {
@@ -425,6 +472,9 @@
       "paletteHint": "#3D4A63",
       "sheets": {
         "female": "/assets/characters/wardrobe/female_top_blazer_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "female": "/assets/characters/wardrobe/skin/female_top_blazer_nb3_4x3.png"
       }
     },
     {
@@ -440,6 +490,10 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_top_painters-apron-smock_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_top_painters-apron-smock_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_top_painters-apron-smock_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/skin/female_top_painters-apron-smock_nb3_4x3.png"
       }
     },
     {
@@ -455,6 +509,10 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_bottom_carpentry-paint-trousers_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_bottom_carpentry-paint-trousers_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_bottom_carpentry-paint-trousers_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/skin/female_bottom_carpentry-paint-trousers_nb3_4x3.png"
       }
     },
     {
@@ -470,6 +528,10 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_bottom_wrap-culotte-pants_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_bottom_wrap-culotte-pants_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_bottom_wrap-culotte-pants_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/skin/female_bottom_wrap-culotte-pants_nb3_4x3.png"
       }
     },
     {
@@ -515,6 +577,10 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_top_patchwork-artist-cardi_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_top_patchwork-artist-cardi_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_top_patchwork-artist-cardi_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/skin/female_top_patchwork-artist-cardi_nb3_4x3.png"
       }
     },
     {
@@ -530,6 +596,10 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_top_folk-braided-jacket_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_top_folk-braided-jacket_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_top_folk-braided-jacket_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/skin/female_top_folk-braided-jacket_nb3_4x3.png"
       }
     },
     {
@@ -560,6 +630,10 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_top_racing-stripe-track-top_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_top_racing-stripe-track-top_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_top_racing-stripe-track-top_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/skin/female_top_racing-stripe-track-top_nb3_4x3.png"
       }
     },
     {
@@ -575,6 +649,10 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_top_numbered-cycling-jersey_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_top_numbered-cycling-jersey_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_top_numbered-cycling-jersey_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/skin/female_top_numbered-cycling-jersey_nb3_4x3.png"
       }
     },
     {
@@ -590,6 +668,10 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_top_cable-trim-tennis-pullover_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_top_cable-trim-tennis-pullover_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_top_cable-trim-tennis-pullover_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/skin/female_top_cable-trim-tennis-pullover_nb3_4x3.png"
       }
     },
     {
@@ -605,6 +687,10 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_bottom_side-snap-track-pants_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_bottom_side-snap-track-pants_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_bottom_side-snap-track-pants_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/skin/female_bottom_side-snap-track-pants_nb3_4x3.png"
       }
     },
     {
@@ -620,6 +706,10 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_bottom_striped-rugby-shorts_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_bottom_striped-rugby-shorts_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_bottom_striped-rugby-shorts_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/skin/female_bottom_striped-rugby-shorts_nb3_4x3.png"
       }
     },
     {
@@ -723,6 +813,10 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_top_circuit-print-hoodie_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_top_circuit-print-hoodie_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_top_circuit-print-hoodie_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/skin/female_top_circuit-print-hoodie_nb3_4x3.png"
       }
     },
     {
@@ -738,6 +832,10 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_top_8-bit-heart-knit_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_top_8-bit-heart-knit_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_top_8-bit-heart-knit_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/skin/female_top_8-bit-heart-knit_nb3_4x3.png"
       }
     },
     {
@@ -753,6 +851,10 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_top_terminal-quarter-zip_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_top_terminal-quarter-zip_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_top_terminal-quarter-zip_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/skin/female_top_terminal-quarter-zip_nb3_4x3.png"
       }
     },
     {
@@ -768,6 +870,10 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_bottom_utility-strap-cargos_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_bottom_utility-strap-cargos_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_bottom_utility-strap-cargos_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/skin/female_bottom_utility-strap-cargos_nb3_4x3.png"
       }
     },
     {
@@ -783,6 +889,10 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_bottom_contrast-stitch-tech-pants_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_bottom_contrast-stitch-tech-pants_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_bottom_contrast-stitch-tech-pants_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/skin/female_bottom_contrast-stitch-tech-pants_nb3_4x3.png"
       }
     },
     {
@@ -841,6 +951,9 @@
       "paletteHint": "#6B2F3E",
       "sheets": {
         "male": "/assets/characters/wardrobe/male_top_shawl-lapel-dinner-jacket_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_top_shawl-lapel-dinner-jacket_nb3_4x3.png"
       }
     },
     {
@@ -854,6 +967,9 @@
       "paletteHint": "#574139",
       "sheets": {
         "male": "/assets/characters/wardrobe/male_top_waistcoat-cuffed-shirt_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_top_waistcoat-cuffed-shirt_nb3_4x3.png"
       }
     },
     {
@@ -867,6 +983,9 @@
       "paletteHint": "#3D404B",
       "sheets": {
         "male": "/assets/characters/wardrobe/male_bottom_pressed-tuxedo-trousers_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "male": "/assets/characters/wardrobe/skin/male_bottom_pressed-tuxedo-trousers_nb3_4x3.png"
       }
     },
     {
@@ -880,6 +999,9 @@
       "paletteHint": "#3F5D52",
       "sheets": {
         "female": "/assets/characters/wardrobe/female_top_velvet-wrap-dress_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "female": "/assets/characters/wardrobe/skin/female_top_velvet-wrap-dress_nb3_4x3.png"
       }
     },
     {
@@ -893,6 +1015,9 @@
       "paletteHint": "#5D3A4E",
       "sheets": {
         "female": "/assets/characters/wardrobe/female_bottom_midi-pleated-skirt_nb3_4x3.png"
+      },
+      "skinMaskSheets": {
+        "female": "/assets/characters/wardrobe/skin/female_bottom_midi-pleated-skirt_nb3_4x3.png"
       }
     },
     {

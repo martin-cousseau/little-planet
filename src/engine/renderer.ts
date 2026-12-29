@@ -614,6 +614,16 @@ export class IsoRenderer {
     return isValidNb3Sheet(img) ? img : null;
   }
 
+  /** A garment is used only once its skin mask is ready, so no untinted skin flashes up. */
+  private resolveNb3Garment(
+    url: string | null,
+    skinUrl: string | null,
+  ): { sheet: SpriteImage | null; skin: SpriteImage | null } {
+    const sheet = this.resolveValidNb3Layer(url);
+    const skin = this.resolveValidNb3Layer(skinUrl);
+    return skinUrl && !skin ? { sheet: null, skin: null } : { sheet, skin };
+  }
+
   private playerNb3Sheet(player: PlayerEntity): SpriteImage | null {
     const layerUrls = resolveNb3OutfitLayerUrls(
       player.outfit,
@@ -636,8 +646,11 @@ export class IsoRenderer {
     if (!baseSheet) return null;
 
     // Lazy-load any NB3 layer sheets referenced in the catalog for this outfit.
-    const bottom = this.resolveValidNb3Layer(layerUrls.bottom);
-    const top = this.resolveValidNb3Layer(layerUrls.top);
+    const { sheet: bottom, skin: bottomSkin } = this.resolveNb3Garment(
+      layerUrls.bottom,
+      layerUrls.bottomSkin,
+    );
+    const { sheet: top, skin: topSkin } = this.resolveNb3Garment(layerUrls.top, layerUrls.topSkin);
     const shoes = this.resolveValidNb3Layer(layerUrls.shoes);
     const hairFrontLoaded = this.resolveValidNb3Layer(layerUrls.hairFront);
     const hairFront = baseSheet === preferred ? hairFrontLoaded : null;
@@ -645,7 +658,7 @@ export class IsoRenderer {
 
     const hasLayers = Boolean(bottom || top || shoes || hairFront || accessory);
     const layers: Nb3LayerSheets | undefined = hasLayers
-      ? { bottom, top, shoes, hairFront, accessory }
+      ? { bottom, bottomSkin, top, topSkin, shoes, hairFront, accessory }
       : undefined;
     return this.nb3Cache.getSheet(baseSheet, player.outfit, layers);
   }

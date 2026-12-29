@@ -98,8 +98,11 @@ function makeLayerCatalog(overrides: {
 }): WardrobeCatalog {
   const base = structuredClone(getWardrobeCatalog());
   const top = base.items.find((i) => i.slot === 'top' && i.id === 'sage-knit')!;
+  // The synthetic garments show no skin, so they have no skin masks either.
+  delete top.skinMaskSheets;
   if (overrides.topUrl) top.sheets.male = overrides.topUrl;
   const bottom = base.items.find((i) => i.slot === 'bottom' && i.id === 'charcoal-trousers')!;
+  delete bottom.skinMaskSheets;
   if (overrides.bottomUrl) bottom.sheets.male = overrides.bottomUrl;
   const acc = base.items.find((i) => i.slot === 'accessory' && i.id === 'beret')!;
   if (overrides.accessoryUrl) acc.sheets.male = overrides.accessoryUrl;
@@ -823,5 +826,78 @@ describe('lazy-loading NB3 layers in IsoRenderer and getNb3PreviewDataUrl', () =
     const hairPixel = getPixel(finalPixels, NB3_CELL_WIDTH, 35, 58);
     expect(hairPixel).not.toEqual([190, 50, 70, 255]);
     expect(hairPixel[0]).toBeGreaterThan(150);
+  });
+
+  it('getNb3PreviewDataUrl does not show a garment without its skin mask', async () => {
+    const topUrl = '/assets/characters/wardrobe/male_top_sage-knit_nb3_4x3.png';
+    const maskUrl = '/assets/characters/wardrobe/skin/male_top_sage-knit_nb3_4x3.png';
+    const catalog = makeLayerCatalog({ topUrl });
+    catalog.items.find((item) => item.id === 'sage-knit')!.skinMaskSheets = { male: maskUrl };
+    const outfit = {
+      presentation: 'male' as const,
+      skinTone: 'deep-espresso',
+      hairStyle: 'messy-crop',
+      hairColor: 'espresso',
+      top: 'sage-knit',
+      bottom: 'charcoal-trousers',
+      accessory: 'none',
+    };
+    const urls = resolveNb3OutfitLayerUrls(outfit, 'male', catalog);
+    expect(urls.topSkin).toBe(maskUrl);
+
+    const FABRIC = [60, 140, 120, 255] as const;
+    const DONOR_HAND = [248, 196, 160, 255] as const;
+    const renders: Uint8ClampedArray[] = [];
+    vi.stubGlobal('document', {
+      createElement: () => {
+        const pixels = new Uint8ClampedArray(NB3_CELL_WIDTH * NB3_CELL_HEIGHT * 4);
+        const ctx = {
+          imageSmoothingEnabled: false,
+          clearRect: () => pixels.fill(0),
+          drawImage: (img: { src?: string }) => {
+            if (img.src === urls.hairBase) pixels.set(makeSyntheticHairBaseCell());
+            else if (img.src === topUrl) {
+              setPixel(pixels, NB3_CELL_WIDTH, 48, 65, FABRIC);
+              setPixel(pixels, NB3_CELL_WIDTH, 28, 95, DONOR_HAND);
+            } else if (img.src === maskUrl) {
+              setPixel(pixels, NB3_CELL_WIDTH, 28, 95, [255, 255, 255, 255]);
+            } else setPixel(pixels, NB3_CELL_WIDTH, 40, 105, [60, 60, 65, 255]);
+          },
+          getImageData: () => ({ data: new Uint8ClampedArray(pixels) }),
+          putImageData: (img: { data: Uint8ClampedArray }) => pixels.set(img.data),
+        };
+        return {
+          getContext: () => ctx,
+          toDataURL: () =>
+            `data:image/png;base64,${renders.push(new Uint8ClampedArray(pixels)) - 1}`,
+        };
+      },
+    });
+    const rendered = (url: string | null) => renders[Number(url!.split(',')[1])]!;
+    const sheet = (src: string) =>
+      ({ src, width: SHEET_W, height: SHEET_H }) as unknown as SpriteImage;
+
+    const withoutMask = await getNb3PreviewDataUrl(
+      outfit,
+      'male',
+      async (url) => {
+        if (url === maskUrl) throw new Error('404');
+        return sheet(url);
+      },
+      { catalog },
+    );
+    const fallback = rendered(withoutMask);
+    expect(getPixel(fallback, NB3_CELL_WIDTH, 48, 65)).not.toEqual([...FABRIC]);
+    expect(getPixel(fallback, NB3_CELL_WIDTH, 28, 95)).not.toEqual([...DONOR_HAND]);
+    expect(peekNb3PreviewDataUrl(outfit, 'male', catalog)).toBeNull();
+
+    const complete = await getNb3PreviewDataUrl(outfit, 'male', async (url) => sheet(url), {
+      catalog,
+    });
+    const dressed = rendered(complete);
+    expect(getPixel(dressed, NB3_CELL_WIDTH, 48, 65)).toEqual([...FABRIC]);
+    const hand = getPixel(dressed, NB3_CELL_WIDTH, 28, 95);
+    expect(hand[0]).toBeLessThan(DONOR_HAND[0] - 60);
+    expect(hand[3]).toBe(255);
   });
 });

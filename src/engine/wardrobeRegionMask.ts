@@ -24,6 +24,13 @@ export interface WardrobeCellRegion {
   shoeTopY: number;
   footY: number;
   overlapPx: number;
+  /** `[dx, dy]` the walk cycle moves the head from its place in the idle frame. */
+  headShift: number[];
+  /**
+   * `[y, firstX, lastX]` runs of the chin, jaw and neck. The hair sheet always paints
+   * them, so a top neither erases nor covers them.
+   */
+  headSpans: number[][];
 }
 
 export const WARDROBE_CELL_WIDTH = 96;
@@ -40,8 +47,9 @@ export function getWardrobeCellRegion(
   row: number,
   col: number,
 ): WardrobeCellRegion {
-  const cell = REGIONS.presentations[presentation].find((c) => c.row === row && c.col === col);
-  if (!cell) {
+  // Cells are stored in row-major order; this runs for every pixel of a sheet.
+  const cell = REGIONS.presentations[presentation][row * WARDROBE_SHEET_COLS + col];
+  if (cell?.row !== row || cell.col !== col) {
     throw new Error(`Missing wardrobe region for ${presentation} cell (${row}, ${col})`);
   }
   return cell;
@@ -97,11 +105,28 @@ export function buildWardrobeCellRegionMask(
   return mask;
 }
 
+const headMaskCache = new WeakMap<WardrobeCellRegion, Uint8Array>();
+
+/** Chin, jaw and neck pixels of one cell, row-major like the region masks. */
+export function getWardrobeHeadMask(cell: WardrobeCellRegion): Uint8Array {
+  const cached = headMaskCache.get(cell);
+  if (cached) return cached;
+  const mask = new Uint8Array(WARDROBE_CELL_HEIGHT * WARDROBE_CELL_WIDTH);
+  for (const [y, firstX, lastX] of cell.headSpans) {
+    const start = y! * WARDROBE_CELL_WIDTH;
+    mask.fill(1, start + firstX!, start + lastX! + 1);
+  }
+  headMaskCache.set(cell, mask);
+  return mask;
+}
+
 const sheetMaskCache = new Map<string, Uint8Array>();
 
 /**
- * Region mask for a whole buffer. `width`/`height` select the layout: the full
- * 3x4 sheet (288x576) or the single front-right idle cell (96x144) used by the preview.
+ * Mask of the pixels a loaded patch replaces, for a whole buffer. This is the region
+ * the patch was cut with, except that a top leaves the chin and neck alone.
+ * `width`/`height` select the layout: the full 3x4 sheet (288x576) or the single
+ * front-right idle cell (96x144) used by the preview.
  */
 export function getWardrobeSheetRegionMask(
   presentation: WardrobeRegionPresentation,
@@ -124,7 +149,12 @@ export function getWardrobeSheetRegionMask(
   const cols = fullSheet ? WARDROBE_SHEET_COLS : 1;
   for (let row = 0; row < rows; row++) {
     for (let col = 0; col < cols; col++) {
-      const cellMask = buildWardrobeCellRegionMask(getWardrobeCellRegion(presentation, row, col), slot);
+      const cell = getWardrobeCellRegion(presentation, row, col);
+      const cellMask = buildWardrobeCellRegionMask(cell, slot);
+      if (slot === 'top') {
+        const head = getWardrobeHeadMask(cell);
+        for (let i = 0; i < cellMask.length; i++) if (head[i] === 1) cellMask[i] = 0;
+      }
       for (let y = 0; y < WARDROBE_CELL_HEIGHT; y++) {
         const dstRow = (row * WARDROBE_CELL_HEIGHT + y) * width + col * WARDROBE_CELL_WIDTH;
         mask.set(cellMask.subarray(y * WARDROBE_CELL_WIDTH, (y + 1) * WARDROBE_CELL_WIDTH), dstRow);

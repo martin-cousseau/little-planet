@@ -1,4 +1,4 @@
-import { getHairFrontSheetUrl } from '@/data/wardrobeCatalog';
+import { getHairFrontSheetUrl, getSkinMaskSheetUrl } from '@/data/wardrobeCatalog';
 // @vitest-environment happy-dom
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -640,11 +640,13 @@ describe('wardrobe preview layers', () => {
     const prefix = '/assets/characters/wardrobe/' + presentation;
     const top = idleCell(prefix + '_top_' + outfit.top + '_nb3_4x3.png');
     const bottom = idleCell(prefix + '_bottom_' + outfit.bottom + '_nb3_4x3.png');
+    const topSkin = idleCell(getSkinMaskSheetUrl('top', outfit.top, presentation)!);
+    const bottomSkin = idleCell(getSkinMaskSheetUrl('bottom', outfit.bottom, presentation)!);
     const hairFrontUrl = getHairFrontSheetUrl(outfit.hairStyle, presentation);
     const hairFront = hairFrontUrl ? idleCell(hairFrontUrl) : null;
     const accessory = idleCell(prefix + '_accessory_' + outfit.accessory + '_nb3_4x3.png');
     const dressed = compositeNb3LayerBuffers(
-      { hairBase: source, top, bottom, hairFront, accessory },
+      { hairBase: source, top, topSkin, bottom, bottomSkin, hairFront, accessory },
       NB3_CELL_WIDTH,
       NB3_CELL_HEIGHT,
       resolveNb3RecolorPalette(outfit),

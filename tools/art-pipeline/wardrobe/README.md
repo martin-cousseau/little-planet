@@ -39,7 +39,8 @@ Keep raw Gemini downloads in `tools/art-pipeline/raw/` (gitignored).
 | `key_and_slice.py` | Border flood-fill + interior magenta (`#FF00FF`) hole keying + 2-pass magenta edge despill, 4×3 slicing, and palette-safe `BOX` downscaling to `288×576` RGBA. |
 | `register.py` | Per-cell pure-NumPy 2D silhouette cross-correlation registration within `±4` px in `x` and `y` against the base sheet, verifying foot baseline (~row `137`) and head alignment. |
 | `regions.py` | Derives `regions.json` from the male and female base sheets and extracts `top`, `bottom`, `shoes`, `hair_front`, `hair`, `full_hair_sheet`, and diff-extracted `accessory` sheets. |
-| `regions.json` | Saved per-presentation, per-cell anatomical landmarks (`neckY`, `waistY`, `hipX`, `leftArmMaxX`, `rightArmMinX`, `handBottomY`, `shoeTopY`, `footY`, `faceBox`, `overlapPx`). |
+| `regions.json` | Saved per-presentation, per-cell anatomical landmarks (`neckY`, `waistY`, `hipX`, `leftArmMaxX`, `rightArmMinX`, `handBottomY`, `shoeTopY`, `footY`, `faceBox`, `overlapPx`, `headShift`, `headSpans`). |
+| `separate.py` | Separates top, bottom, shoes and accessory patches from the donor character they were painted on: removes donor head, hair and clothing, rebuilds fabric hidden by the donor's hair, and lists exposed skin in a skin mask. |
 | `validate.py` | Enforces exact `288×576` RGBA dimensions, 12 non-empty cells, foot baseline near row `137`, unchanged face & hair pixels (for non-hair slots), and zero magenta fringe. |
 | `catalog.py` | Schema v1 validation and atomic updates for `src/data/wardrobeCatalog.json`. |
 | `process_garment.py` | End-to-end CLI entrypoint with 4-panel visual QA contact sheet rendering. |
@@ -51,6 +52,8 @@ Keep raw Gemini downloads in `tools/art-pipeline/raw/` (gitignored).
 ```bash
 python3 tools/art-pipeline/wardrobe/regions.py build
 ```
+
+This also rewrites the runtime copy, `src/data/wardrobeRegions.json`.
 
 ### 2. Process a Wardrobe Garment (`top`, `bottom`, `accessory`, `shoes`)
 
@@ -109,6 +112,32 @@ python3 tools/art-pipeline/wardrobe/process_garment.py \
   --contact-sheet tools/art-pipeline/tmp/female_round_glasses_contact.png
 ```
 
+#### Separating the patch from the donor character
+
+Raw art always shows a complete donor character, so a region cut or a pixel difference also contains the donor's chin, neck, hands, long hair and clothing. None of that may ship: the runtime tints only what it knows to be skin or hair, so donor remains would keep one skin tone and one hair color on every avatar. `process_garment.py` therefore runs `separate.py` on every `top`, `bottom`, `shoes` and `accessory`:
+
+- **Tops** lose the donor's head, hair and lower garment. The chin and neck come from the selected hair sheet. Fabric that the female donor's long hair hides is rebuilt from the same item painted on the male presentation.
+- **Bottoms** lose the donor's sleeves and hem. **Shoes** lose ankle skin and trouser cuffs. **Accessories** keep only their own colors.
+- Hands, bare arms, legs and ankles stay in the patch and are listed in `wardrobe/skin/<patch file name>`, a sheet that is opaque white where the runtime applies the selected skin tone. The catalog references it as `skinMaskSheets`.
+
+A female top needs the unseparated male patch as its counterpart. Extract both presentations with `--no-separate` into a scratch directory, then separate them together, which also writes the masks to the catalog:
+
+```bash
+# For each presentation: --no-separate --output /tmp/extracted/{presentation}_top_{itemId}_nb3_4x3.png
+python3 tools/art-pipeline/wardrobe/separate.py --source /tmp/extracted --item sage-knit
+```
+
+Alternatively, pass `--counterpart-dir /tmp/extracted` to `process_garment.py` when processing the female top. Items that need more than their pixels (a counterpart under another id, stripes that run differently on the back, a metal frame, headwear) have an entry in `ITEM_RULES`.
+
+`separate.py` must read unseparated patches; its own output is not a valid input. The patches that shipped before this step existed are the source of the current assets and can be regenerated from git history:
+
+```bash
+mkdir -p /tmp/extracted
+git archive e6bbc20 public/assets/characters/wardrobe | tar -x -C /tmp/extracted
+python3 tools/art-pipeline/wardrobe/separate.py \
+  --source /tmp/extracted/public/assets/characters/wardrobe --jobs 8
+```
+
 ### 3. Process a Full Hairstyle Sheet (`--slot hair-sheet`)
 
 Default output path: `public/assets/characters/hair/{presentation}_{itemId}_nb3_4x3.png`.
@@ -122,7 +151,13 @@ python3 tools/art-pipeline/wardrobe/process_garment.py \
   --contact-sheet tools/art-pipeline/tmp/short-curly-contact.png
 ```
 
-To also save the extracted `hair_front` overlap matte alongside the full hair sheet, pass `--hair-front-output <path>`.
+To also save the extracted `hair_front` overlap matte alongside the full hair sheet, pass `--hair-front-output <path>`. The matte leaves out the donor garment's thin collar and shoulder seams, which touch the hair and share its color. To rebuild the matte of an existing hairstyle:
+
+```bash
+python3 tools/art-pipeline/wardrobe/regions.py extract --slot hair_front --presentation female \
+  --input public/assets/characters/hair/female_curly_puff_nb3_4x3.png \
+  --output public/assets/characters/wardrobe/hair-front/female_curly_puff_nb3_4x3.png
+```
 
 ### 4. Dry-Run Region Proof (`--slot hair --dry-run`)
 
@@ -158,6 +193,14 @@ python3 tools/art-pipeline/wardrobe/validate.py \
   --presentation female \
   --slot hair-sheet
 
+# Validate a separated garment together with its skin mask
+python3 tools/art-pipeline/wardrobe/validate.py \
+  --sheet public/assets/characters/wardrobe/male_top_sage-knit_nb3_4x3.png \
+  --skin-mask public/assets/characters/wardrobe/skin/male_top_sage-knit_nb3_4x3.png \
+  --presentation male \
+  --slot top \
+  --patch
+
 # Validate wardrobeCatalog.json schema
 python3 tools/art-pipeline/wardrobe/catalog.py \
   --validate src/data/wardrobeCatalog.json
@@ -183,11 +226,15 @@ Each presentation (`male`, `female`) defines 12 per-cell entries in row-major or
   "shoeTopY": 118,
   "footY": 137,
   "faceBox": [36, 24, 61, 49],
-  "overlapPx": 2
+  "overlapPx": 2,
+  "headShift": [0, 0],
+  "headSpans": [[47, 42, 55], [48, 43, 54]]
 }
 ```
 
 - **Neck line (`neckY`):** `y ≈ 47–50` on idle/walk A (`+2–3` px walk-B bob). Everything above remains owned by the hair base sheet.
+- **Head (`headSpans`):** Chin and neck pixels as `[y, firstX, lastX]` runs, derived from the short hairstyles of the presentation. They reach below `neckY` but belong to the hair sheet, so a top neither erases nor covers them.
+- **Head shift (`headShift`):** `[dx, dy]` of the head compared to the idle frame of the same row. The runtime recolor classifies the face and hair of a walk frame at their idle position.
 - **Waist split (`waistY`):** Male `y ≈ 90–92`, female `y ≈ 86–88` (`+bob`). Adjacent `top` and `bottom` masks overlap by `overlapPx` rows (`2` px by default) across the waist so seams never gap.
 - **Outer hand columns (`leftArmMaxX`, `rightArmMinX`, `handBottomY`):** Columns outside `hipX` down to `handBottomY` belong to `top` and are excluded from `bottom`, preventing bottoms from overwriting sleeves/hands.
 - **Overrides:**
@@ -214,9 +261,10 @@ Region patches are opaque only where the generated garment has pixels. A narrowe
 
 At runtime, `compositeNb3LayerBuffers` in `src/engine/nb3OutfitRecolor.ts` therefore:
 
-1. Recolors the hair-style base sheet.
-2. Clears every pixel inside the `bottom` region when an NB3 bottom patch is loaded, and inside the `top` region when an NB3 top patch is loaded. Both regions are cleared **before** any patch is drawn, because clearing the top after pasting the bottom would remove bottom pixels in the waist overlap.
-3. Pastes layers in catalog order: bottom, top, shoes, hairFront, accessory.
+1. Recolors the hair-style base sheet with the selected skin tone and hair color.
+2. Clears every pixel inside the `bottom` region when an NB3 bottom patch is loaded, and inside the `top` region when an NB3 top patch is loaded. Both regions are cleared **before** any patch is drawn, because clearing the top after pasting the bottom would remove bottom pixels in the waist overlap. The chin and neck (`headSpans`) are kept.
+3. Tints the skin of the bottom and top patches with the selected skin tone, using their `skinMaskSheets`. A garment is drawn only once its mask has loaded too, so donor skin never flashes.
+4. Pastes layers in catalog order: bottom, top, shoes, hairFront, accessory.
 
 The female base skirt flares into the outer columns that the bottom region leaves untouched to preserve hands and sleeves. When an NB3 bottom is loaded, those skirt pixels and their outlines are also cleared, while the base hands and sleeves remain. If an NB3 top is combined with a legacy recolored bottom, remnants of the base top's curved hem just below the waist cut are replaced by the legacy bottom pixel directly beneath them, or cleared if that column has no bottom. The contact-sheet preview mirrors both steps.
 
@@ -235,6 +283,7 @@ The contact sheet preview (`--contact-sheet`) applies the same erase-before-past
 3. **Foot baseline:** Lowest opaque row in every cell must be within `137 ± 1` px (configurable via `--foot-tolerance`).
 4. **Face & hair preservation:** For `top`, `bottom`, `accessory`, and `shoes` slots, head/hair pixels above `neckY` and front `faceBox` pixels must remain within tolerance of the base sheet.
 5. **Zero magenta fringe:** Both strict LIT-96 magenta (`R > 200, G < 80, B > 200, A > 20`) and softer pink chroma halos (`min(R, B) - G > 60, |R - B| < 75, min(R, B) > 130, A > 20`) must have count `0`.
+6. **Skin mask:** The mask of a `top` or `bottom` must be binary, lie inside its patch, and mark skin in the idle cell.
 
 ## Running Tests
 

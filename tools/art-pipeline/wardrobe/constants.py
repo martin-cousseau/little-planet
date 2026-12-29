@@ -44,6 +44,7 @@ COMPOSITE_ORDER: Tuple[str, ...] = (
 WARDROBE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = WARDROBE_DIR.parents[2]
 DEFAULT_REGIONS_PATH = WARDROBE_DIR / "regions.json"
+DEFAULT_RUNTIME_REGIONS_PATH = REPO_ROOT / "src" / "data" / "wardrobeRegions.json"
 DEFAULT_CATALOG_PATH = REPO_ROOT / "src" / "data" / "wardrobeCatalog.json"
 
 

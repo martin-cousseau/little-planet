@@ -37,7 +37,9 @@ TOP_LEVEL_KEYS = frozenset({"version", "compositeOrder", "groups", "items", "set
 ITEM_REQUIRED_KEYS = frozenset(
     {"id", "slot", "label", "presentations", "group", "paletteHint", "sheets"}
 )
-ITEM_ALLOWED_KEYS = ITEM_REQUIRED_KEYS | frozenset({"hairFrontSheets"})
+ITEM_ALLOWED_KEYS = ITEM_REQUIRED_KEYS | frozenset({"hairFrontSheets", "skinMaskSheets"})
+# Slots whose patches can show bare skin that the runtime has to tint.
+SKIN_MASK_SLOTS = ("top", "bottom")
 SET_REQUIRED_KEYS = frozenset(
     {"id", "label", "group", "presentations", "top", "bottom", "accessory"}
 )
@@ -182,6 +184,20 @@ def validate_catalog(data: Any, *, check_references: bool = True) -> List[str]:
                     errors,
                 )
 
+            if "skinMaskSheets" in item:
+                if slot not in SKIN_MASK_SLOTS:
+                    errors.append(
+                        f"{ctx}.skinMaskSheets is only allowed when slot is one of "
+                        f"{list(SKIN_MASK_SLOTS)}"
+                    )
+                _validate_sheet_map(
+                    item["skinMaskSheets"], f"{ctx}.skinMaskSheets", pres_list, errors
+                )
+                sheets, masks = item.get("sheets"), item["skinMaskSheets"]
+                if isinstance(sheets, dict) and isinstance(masks, dict):
+                    for pres in sorted(set(masks) - set(sheets)):
+                        errors.append(f"{ctx}.skinMaskSheets[{pres!r}] has no matching sheet")
+
     sets = data.get("sets")
     seen_set_ids: set[str] = set()
     if not isinstance(sets, list):
@@ -284,6 +300,7 @@ def upsert_item(
     group: Optional[str] = None,
     palette_hint: Optional[str] = None,
     hair_front_sheet_url: Optional[str] = None,
+    skin_mask_sheet_url: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Insert or update an item entry in a copy of `catalog` and validate the result."""
     catalog_slot = "hair" if slot in ("hair-sheet", "full_hair_sheet", "hair_front") else slot
@@ -335,6 +352,15 @@ def upsert_item(
         elif hair_front_sheet_url is not None and catalog_slot == "hair":
             entry["hairFrontSheets"] = {presentation: hair_front_sheet_url}
         items.append(entry)
+
+    if catalog_slot in SKIN_MASK_SLOTS:
+        # A reprocessed patch replaces its mask too, or drops it when no skin is left.
+        entry = next(it for it in items if it.get("id") == item_id)
+        masks = {p: url for p, url in entry.pop("skinMaskSheets", {}).items() if p != presentation}
+        if skin_mask_sheet_url is not None:
+            masks[presentation] = skin_mask_sheet_url
+        if masks:
+            entry["skinMaskSheets"] = {p: masks[p] for p in VALID_PRESENTATIONS if p in masks}
 
     errs = validate_catalog(updated)
     if errs:

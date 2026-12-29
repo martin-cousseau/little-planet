@@ -92,7 +92,10 @@ describe('NB3 round glasses accessory layer', () => {
       for (const row of [0, 1]) {
         for (let col = 0; col < 3; col++) {
           const changed = changedInCell(base.data, dressed.data, row, col);
-          expect(changed.length).toBeGreaterThanOrEqual(120);
+          // Two rims, the bridge and a temple. The lenses are clear: the patch used to redraw
+          // the donor's eyes and skin behind them, which hid the avatar's own.
+          expect(changed.length).toBeGreaterThanOrEqual(60);
+          expect(changed.length).toBeLessThanOrEqual(90);
           for (const { y } of changed) {
             expect(y).toBeGreaterThanOrEqual(20);
             expect(y).toBeLessThanOrEqual(60);
@@ -110,7 +113,7 @@ describe('NB3 round glasses accessory layer', () => {
               opaqueMatches++;
             }
           }
-          expect(opaqueMatches).toBeGreaterThanOrEqual(100);
+          expect(opaqueMatches).toBeGreaterThanOrEqual(60);
         }
       }
     });

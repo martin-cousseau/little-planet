@@ -8,6 +8,7 @@ Verifies:
   4. Face and hair pixels are unchanged from the base sheet within tolerance
      (for top/bottom/accessory/shoes slots).
   5. Zero lingering magenta fringe pixels.
+  6. A garment's skin mask is binary and lies inside its patch (`--skin-mask`).
 """
 
 from __future__ import annotations
@@ -604,6 +605,26 @@ def validate_sheet(
     )
 
 
+def validate_skin_mask(
+    patch: Image.Image | np.ndarray, mask: Image.Image | np.ndarray
+) -> List[str]:
+    """Check the mask of the skin pixels the runtime tints in a garment patch."""
+    patch_arr, mask_arr = to_rgba_array(patch), to_rgba_array(mask)
+    if mask_arr.shape != (SHEET_H, SHEET_W, 4) or patch_arr.shape != mask_arr.shape:
+        return [f"Skin mask must be {SHEET_W}x{SHEET_H} like its patch"]
+    errors: List[str] = []
+    alpha = mask_arr[..., 3]
+    if np.any((alpha != 0) & (alpha != 255)):
+        errors.append("Skin mask must be fully opaque or fully transparent")
+    outside = int(np.count_nonzero((alpha > 0) & (patch_arr[..., 3] == 0)))
+    if outside:
+        errors.append(f"Skin mask marks {outside} pixels outside its patch")
+    if not np.any(get_cell(mask_arr, 0, 0)[..., 3]):
+        # The preview draws this cell and takes a blank mask for an undecoded image.
+        errors.append("Skin mask has no skin in the idle cell (0,0)")
+    return errors
+
+
 def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sheet", required=True, type=Path, help="288x576 RGBA PNG to validate")
@@ -621,6 +642,7 @@ def main(argv: List[str] | None = None) -> int:
         help="Item slot being validated",
     )
     parser.add_argument("--patch", action="store_true", help="Sheet is an extracted region patch")
+    parser.add_argument("--skin-mask", type=Path, default=None, help="Skin mask of the patch")
     parser.add_argument("--foot-tolerance", type=int, default=1, help="Allowed ±px from row 137")
     args = parser.parse_args(argv)
 
@@ -640,6 +662,10 @@ def main(argv: List[str] | None = None) -> int:
                 foot_tolerance=args.foot_tolerance,
                 require_all_cells=(args.slot not in ("accessory", "hair_front") or not args.patch),
             )
+            if args.skin_mask is not None:
+                with Image.open(args.skin_mask) as mask:
+                    report.errors.extend(validate_skin_mask(img, mask))
+                report.passed = not report.errors
         finally:
             if base_img is not None:
                 base_img.close()

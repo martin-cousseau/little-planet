@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from collections import deque
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -32,6 +33,7 @@ try:
         COLS,
         COL_NAMES,
         DEFAULT_REGIONS_PATH,
+        DEFAULT_RUNTIME_REGIONS_PATH,
         FOOT_ANCHOR_X,
         FOOT_ANCHOR_Y,
         FOOT_BASELINE_ROW,
@@ -63,6 +65,7 @@ except ImportError:  # pragma: no cover - direct CLI invocation
         COLS,
         COL_NAMES,
         DEFAULT_REGIONS_PATH,
+        DEFAULT_RUNTIME_REGIONS_PATH,
         FOOT_ANCHOR_X,
         FOOT_ANCHOR_Y,
         FOOT_BASELINE_ROW,
@@ -419,10 +422,56 @@ def derive_regions_from_base_sheets(
     }
 
 
+def _dump_with_inline_spans(data: Dict[str, Any], indent: int) -> str:
+    """JSON with each cell's head landmarks on one line, so the file stays reviewable."""
+    text = json.dumps(data, indent=indent, ensure_ascii=False)
+    return re.sub(
+        r'("head(?:Spans|Shift)": )(\[[\[\]\d,\s-]*\])',
+        lambda match: match.group(1) + json.dumps(json.loads(match.group(2))),
+        text,
+    )
+
+
 def save_regions(regions: Dict[str, Any], path: Path = DEFAULT_REGIONS_PATH) -> Path:
     """Write derived regions JSON to disk."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(regions, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    path.write_text(_dump_with_inline_spans(regions, 2) + "\n", encoding="utf-8")
+    return path
+
+
+# Cell fields the runtime compositor needs to rebuild the erase masks.
+RUNTIME_CELL_KEYS = (
+    "row",
+    "col",
+    "neckY",
+    "waistY",
+    "handBottomY",
+    "leftArmMaxX",
+    "rightArmMinX",
+    "shoeTopY",
+    "footY",
+    "overlapPx",
+    "headShift",
+    "headSpans",
+)
+
+
+def save_runtime_regions(
+    regions: Dict[str, Any], path: Path = DEFAULT_RUNTIME_REGIONS_PATH
+) -> Path:
+    """Write the subset of the regions that the runtime compositor reads."""
+    runtime = {
+        "version": regions["version"],
+        "cellWidth": CELL_W,
+        "cellHeight": CELL_H,
+        "presentations": {
+            presentation: [
+                {key: cell[key] for key in RUNTIME_CELL_KEYS} for cell in entry["cells"]
+            ]
+            for presentation, entry in regions["presentations"].items()
+        },
+    }
+    path.write_text(_dump_with_inline_spans(runtime, 1) + "\n", encoding="utf-8")
     return path
 
 
@@ -643,6 +692,17 @@ def _extract_hair_component_mask(
         in_face[fy0:fy1, fx0:fx1] = True
     outline = dilate_4(connected) & (~connected) & alpha & (l < 0.28) & (~in_face)
     return connected | outline
+
+
+def _drop_garment_seams(hair: np.ndarray, neck_y: int) -> np.ndarray:
+    """Remove the donor garment's collar and shoulder seams from a hair component.
+
+    Their brown lines touch the hair and share its color, but are only a pixel or two
+    wide, while a strand of hair on the shoulders is part of a thicker lock.
+    """
+    yy = np.indices(hair.shape)[0]
+    locks = binary_open(hair, connectivity=8) | (hair & (yy < neck_y - 2))
+    return hair & dilate_8(locks, 1)
 
 
 ACCESSORY_ROIS = ("eyes", "head", "neck", "shoulder", "torso", "full")
@@ -1341,6 +1401,7 @@ def extract_region_sheet(
                     )
             elif slot == "hair_front":
                 hair_comp = _extract_hair_component_mask(cell, presentation, row, cell_region)
+                hair_comp = _drop_garment_seams(hair_comp, int(cell_region["neckY"]))
                 top_mask = build_cell_region_mask(
                     cell_region,
                     "top",
@@ -1393,7 +1454,16 @@ def main(argv: List[str] | None = None) -> int:
             female_base_path=args.female_base,
             overlap_px=args.overlap,
         )
+        # Imported here because separate.py builds on this module.
+        try:
+            from .separate import add_head_landmarks
+        except ImportError:  # pragma: no cover - direct CLI invocation
+            from separate import add_head_landmarks  # type: ignore
+
+        add_head_landmarks(regions)
         save_regions(regions, args.output)
+        if args.output == DEFAULT_REGIONS_PATH:
+            save_runtime_regions(regions)
         print(f"Wrote {args.output} ({len(regions['presentations'])} presentations, 12 cells each)")
         return 0
 

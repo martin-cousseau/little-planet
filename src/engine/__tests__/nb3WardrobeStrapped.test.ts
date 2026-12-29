@@ -114,12 +114,15 @@ describe('creative trousers and strapped accessories', () => {
                 }
               }
               const label = topItem.id + ' cell ' + row + ',' + col;
-              expect(visible, label).toBeGreaterThan(0);
               if (accessory === 'twin-lens-vintage-camera' && row >= 2) {
-                // Only the neck strap is visible from behind.
+                // Only the neck strap can be visible from behind. The male sheet shows none:
+                // what it drew there was the donor's light neck.
+                if (presentation === 'male') expect(visible, label).toBe(0);
+                else expect(visible, label).toBeGreaterThan(0);
                 expect(lowerVisible, label).toBe(0);
               } else {
                 // Camera bodies, front straps, and back-facing instruments cover the torso.
+                expect(visible, label).toBeGreaterThan(0);
                 expect(lowerVisible, label).toBeGreaterThan(20);
               }
             }

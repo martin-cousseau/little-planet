@@ -45,7 +45,17 @@ try:
     from .key_and_slice import SliceResult, key_and_slice_sheet
     from .register import RegistrationResult, register_sheet
     from .regions import ACCESSORY_EXTRACTIONS, ACCESSORY_ROIS, female_skirt_flare_mask, replace_legacy_top_remnants, build_cell_region_mask, extract_region_sheet, get_cell_region, load_regions
-    from .validate import ValidationReport, validate_sheet
+    from .separate import (
+        ITEM_RULES,
+        SEPARABLE_SLOTS,
+        ItemRule,
+        SeparatedPatch,
+        save_separated,
+        separate_item,
+        skin_mask_image,
+        spans_to_mask,
+    )
+    from .validate import ValidationReport, validate_sheet, validate_skin_mask
 except ImportError:  # pragma: no cover - direct CLI invocation
     from catalog import load_catalog, save_catalog, upsert_item  # type: ignore
     from constants import (  # type: ignore
@@ -70,7 +80,17 @@ except ImportError:  # pragma: no cover - direct CLI invocation
     from key_and_slice import SliceResult, key_and_slice_sheet  # type: ignore
     from register import RegistrationResult, register_sheet  # type: ignore
     from regions import ACCESSORY_EXTRACTIONS, ACCESSORY_ROIS, female_skirt_flare_mask, replace_legacy_top_remnants, build_cell_region_mask, extract_region_sheet, get_cell_region, load_regions  # type: ignore
-    from validate import ValidationReport, validate_sheet  # type: ignore
+    from separate import (  # type: ignore
+        ITEM_RULES,
+        SEPARABLE_SLOTS,
+        ItemRule,
+        SeparatedPatch,
+        save_separated,
+        separate_item,
+        skin_mask_image,
+        spans_to_mask,
+    )
+    from validate import ValidationReport, validate_sheet, validate_skin_mask  # type: ignore
 
 CLI_SLOTS = ("top", "bottom", "accessory", "shoes", "hair", "hair-sheet", "hair_front")
 
@@ -132,6 +152,9 @@ def _erase_region(
         for col in range(COLS):
             cell_region = get_cell_region(regions, presentation, row, col)
             mask = build_cell_region_mask(cell_region, slot)
+            if slot == "top":
+                # Chin and neck always come from the hair sheet.
+                mask = mask & ~spans_to_mask(cell_region.get("headSpans", ()))
             cell = get_cell(sheet_arr, row, col)
             if slot == "bottom" and presentation == "female":
                 mask = mask | female_skirt_flare_mask(cell, row, cell_region)
@@ -369,6 +392,8 @@ def run_pipeline(
     hair_front_output: Optional[Path] = None,
     accessory_roi: str = "full",
     accessory_extraction: str = "diff",
+    counterpart_dir: Optional[Path] = None,
+    separate_donor: bool = True,
     repo_root: Path = REPO_ROOT,
 ) -> PipelineResult:
     """Execute the complete NB3 wardrobe/hair processing pipeline."""
@@ -411,6 +436,24 @@ def run_pipeline(
         accessory_extraction=accessory_extraction,
         accessory_palette=palette_hint,
     )
+
+    # Remove the donor's face, hair, hands and clothes; list exposed skin in a mask
+    separated: Optional[SeparatedPatch] = None
+    if separate_donor and slot in SEPARABLE_SLOTS:
+        rule = ITEM_RULES.get(item_id)
+        if rule is None and accessory_extraction in ("hat", "headset", "headwear"):
+            rule = ItemRule(on_head=True)
+        separated = separate_item(
+            to_rgba_array(extracted),
+            presentation=presentation,
+            slot=slot,
+            item_id=item_id,
+            source_dir=counterpart_dir or resolved_output.parent,
+            rule=rule,
+            repo_root=repo_root,
+            regions_path=regions_path,
+        )
+        extracted = Image.fromarray(separated.patch, mode="RGBA")
 
     # 4. Build re-composited preview on base sheet
     recomposited = _build_recomposited_preview(
@@ -455,6 +498,9 @@ def run_pipeline(
             eyewear=eyewear,
             require_all_cells=(slot not in ("accessory", "hair_front")),
         )
+    if separated is not None and separated.skin.any():
+        out_val.errors.extend(validate_skin_mask(extracted, skin_mask_image(separated.skin)))
+        out_val.passed = not out_val.errors
 
     # 6. Always render contact sheet when requested (including on --dry-run or validation failure)
     if contact_sheet_path is not None:
@@ -480,7 +526,13 @@ def run_pipeline(
     # 7. Write output asset & optionally update catalog (only when valid and not --dry-run)
     if not dry_run and full_val.passed and out_val.passed:
         resolved_output.parent.mkdir(parents=True, exist_ok=True)
-        extracted.save(resolved_output, format="PNG", optimize=True)
+        skin_mask_url: Optional[str] = None
+        if separated is not None:
+            skin_mask = save_separated(separated, resolved_output)
+            if skin_mask is not None:
+                skin_mask_url = public_asset_url(skin_mask, repo_root)
+        else:
+            extracted.save(resolved_output, format="PNG", optimize=True)
 
         hair_front_url: Optional[str] = None
         if hair_front_output is not None and slot in ("hair-sheet", "hair"):
@@ -506,6 +558,7 @@ def run_pipeline(
                 group=group,
                 palette_hint=resolved_hint,
                 hair_front_sheet_url=hair_front_url,
+                skin_mask_sheet_url=skin_mask_url,
             )
             save_catalog(updated, catalog_path)
 
@@ -633,6 +686,20 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--counterpart-dir",
+        type=Path,
+        default=None,
+        help=(
+            "Directory with the same item extracted with --no-separate for the other "
+            "presentation. A female top needs it to rebuild fabric hidden by the donor's hair"
+        ),
+    )
+    parser.add_argument(
+        "--no-separate",
+        action="store_true",
+        help="Keep the donor's skin, hair and clothes in the patch (input for separate.py)",
+    )
+    parser.add_argument(
         "--hair-front-output",
         type=Path,
         default=None,
@@ -669,6 +736,8 @@ def main(argv: List[str] | None = None) -> int:
         hair_front_output=args.hair_front_output,
         accessory_roi=args.roi,
         accessory_extraction=args.extraction,
+        counterpart_dir=args.counterpart_dir,
+        separate_donor=not args.no_separate,
     )
 
     summary = result.registration.summary()
