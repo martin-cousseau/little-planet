@@ -436,6 +436,66 @@
         "male": "/assets/characters/wardrobe/male_top_painters-apron-smock_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_top_painters-apron-smock_nb3_4x3.png"
       }
+    },
+    {
+      "id": "carpentry-paint-trousers",
+      "slot": "bottom",
+      "label": "Carpentry Paint Trousers",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "creative",
+      "paletteHint": "#DDD3C0",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_bottom_carpentry-paint-trousers_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_bottom_carpentry-paint-trousers_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "wrap-culotte-pants",
+      "slot": "bottom",
+      "label": "Wrap Culotte Pants",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "creative",
+      "paletteHint": "#A85842",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_bottom_wrap-culotte-pants_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_bottom_wrap-culotte-pants_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "twin-lens-vintage-camera",
+      "slot": "accessory",
+      "label": "Twin-Lens Vintage Camera",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "creative",
+      "paletteHint": "#4A342B",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_accessory_twin-lens-vintage-camera_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_accessory_twin-lens-vintage-camera_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "back-slung-ukulele",
+      "slot": "accessory",
+      "label": "Back-Slung Ukulele",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "creative",
+      "paletteHint": "#BD7644",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_accessory_back-slung-ukulele_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_accessory_back-slung-ukulele_nb3_4x3.png"
+      }
     }
   ],
   "sets": [

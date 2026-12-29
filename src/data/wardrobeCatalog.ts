@@ -100,6 +100,10 @@ const ITEM_ACCENT_HEX: Readonly<Record<string, string>> = {
   'bottom:olive-joggers': '#45523E',
   'accessory:coffee-cup': '#6F4E37',
   'accessory:scarf': '#D89B62',
+  'bottom:carpentry-paint-trousers': '#9E7250',
+  'bottom:wrap-culotte-pants': '#D9A15C',
+  'accessory:twin-lens-vintage-camera': '#B8B5AC',
+  'accessory:back-slung-ukulele': '#68432F',
 };
 
 const VALID_SKIN_TONE_IDS = new Set([

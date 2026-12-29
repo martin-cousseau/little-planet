@@ -382,7 +382,7 @@ def run_pipeline(
     if accessory_extraction not in ACCESSORY_EXTRACTIONS:
         raise ValueError(f"Unsupported accessory extraction: {accessory_extraction!r}")
     if accessory_extraction != "diff" and slot != "accessory":
-        raise ValueError("--extraction hat|headset is only valid for --slot accessory")
+        raise ValueError("--extraction hat|headset|scarf|camera|ukulele is only valid for --slot accessory")
 
     resolved_base = base_sheet_path or default_base_sheet_path(presentation, repo_root)
     resolved_output = output_path or default_output_path(presentation, slot, item_id, repo_root)
@@ -614,7 +614,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="full",
         help=(
             "Accessory slot only: limit diff extraction to the eye band (glasses), the head zone (hats, "
-            "headbands), the neck and chest zone (scarves), the torso zone (bags, held items), or the full cell (default)"
+            "headbands), the neck and chest zone (scarves, cameras), the shoulder zone (back-slung items), the torso zone (bags, held items), or the full cell (default)"
         ),
     )
     parser.add_argument(
@@ -623,7 +623,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="diff",
         help=(
             "Accessory slot only: diff against the base (default), hat extracted by its "
-            "--palette-hint color on the crown, or headset cleaned to its neutral ear cups and band"
+            "--palette-hint color on the crown, headset cleaned to its neutral ear cups and band, scarf extracted by color, or direction-aware camera or ukulele extraction"
         ),
     )
     parser.add_argument(
