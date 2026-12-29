@@ -1,0 +1,850 @@
+#!/usr/bin/env python3
+"""Per-presentation, per-cell region derivation and garment/hair/accessory extraction.
+
+Derives `regions.json` from the canonical male and female base sheets following
+art-spec.md §3.2:
+  - Neck line around y=47-50 (+ walk bob); head above belongs to hair sheet.
+  - Waist line around male y=90, female y=86-88 (+ walk bob), with outer hand
+    columns belonging to `top` down to y~100 and excluded from `bottom`.
+  - Bottom owns hips/legs down to shoes (row 137).
+  - 1-2 px overlap between adjacent regions so seams never gap.
+  - Optional `over_waist` and `extend_below` overrides.
+
+Supports extracting:
+  - `top`, `bottom`, `shoes`, `hair_front`, `hair`, `full_hair_sheet`, `accessory`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+from PIL import Image
+
+try:
+    from .constants import (
+        CELL_H,
+        CELL_W,
+        COLS,
+        COL_NAMES,
+        DEFAULT_REGIONS_PATH,
+        FOOT_ANCHOR_X,
+        FOOT_ANCHOR_Y,
+        FOOT_BASELINE_ROW,
+        REPO_ROOT,
+        ROWS,
+        ROW_NAMES,
+        SHEET_H,
+        SHEET_W,
+        VALID_PRESENTATIONS,
+        binary_close,
+        default_base_sheet_path,
+        dilate_4,
+        erode_4,
+        flood_fill_mask,
+        get_cell,
+        hue_in_range,
+        remove_small_components,
+        rgb_to_hsl_numpy,
+        set_cell,
+        to_rgba_array,
+    )
+except ImportError:  # pragma: no cover - direct CLI invocation
+    from constants import (  # type: ignore
+        CELL_H,
+        CELL_W,
+        COLS,
+        COL_NAMES,
+        DEFAULT_REGIONS_PATH,
+        FOOT_ANCHOR_X,
+        FOOT_ANCHOR_Y,
+        FOOT_BASELINE_ROW,
+        REPO_ROOT,
+        ROWS,
+        ROW_NAMES,
+        SHEET_H,
+        SHEET_W,
+        VALID_PRESENTATIONS,
+        binary_close,
+        default_base_sheet_path,
+        dilate_4,
+        erode_4,
+        flood_fill_mask,
+        get_cell,
+        hue_in_range,
+        remove_small_components,
+        rgb_to_hsl_numpy,
+        set_cell,
+        to_rgba_array,
+    )
+
+VALID_EXTRACT_SLOTS = (
+    "top",
+    "bottom",
+    "shoes",
+    "hair_front",
+    "hair",
+    "full_hair_sheet",
+    "hair-sheet",
+    "accessory",
+)
+
+
+def _classify_base_garments(
+    cell: np.ndarray,
+    presentation: str,
+    row: int,
+) -> Dict[str, np.ndarray]:
+    """Classify painted top, bottom, shoe, and face-skin pixels on a base cell."""
+    alpha = cell[..., 3] > 32
+    h, s, l = rgb_to_hsl_numpy(cell[..., :3])
+    yy, xx = np.indices((CELL_H, CELL_W))
+    is_back = row >= 2
+
+    if presentation == "male":
+        top_m = (
+            alpha
+            & (yy >= 46)
+            & (yy <= 98)
+            & hue_in_range(h, 178.0, 260.0)
+            & (s >= 0.13)
+            & (l >= 0.19)
+            & (l <= 0.78)
+        )
+        bot_m = (
+            alpha
+            & (yy >= 84)
+            & (yy <= 126)
+            & (~((yy <= 101) & ((xx <= 33) | (xx >= 63))))
+            & (
+                (hue_in_range(h, 8.0, 46.0) & (s >= 0.20) & (l >= 0.21) & (l <= 0.72))
+                | (
+                    (yy >= 92)
+                    & (yy <= 122)
+                    & hue_in_range(h, 345.0, 42.0)
+                    & (s >= 0.24)
+                    & (l >= 0.20)
+                    & (l <= 0.32)
+                )
+            )
+        )
+        shoe_m = alpha & (yy >= 120) & (yy <= 139) & (s < 0.22) & (l >= 0.30)
+        face_m = (
+            alpha
+            & (not is_back)
+            & (yy >= 24)
+            & (yy <= 52)
+            & (xx >= 34)
+            & (xx <= 62)
+            & hue_in_range(h, 8.0, 36.0)
+            & (l >= 0.50)
+            & (s >= 0.34)
+        )
+    else:
+        top_m = (
+            alpha
+            & (yy >= 48)
+            & (yy <= 93)
+            & (
+                ((l >= 0.78) & hue_in_range(h, 24.0, 68.0))
+                | (hue_in_range(h, 22.0, 56.0) & (l >= 0.48) & (s <= 0.68))
+                | ((yy >= 50) & (yy <= 88) & (l >= 0.66) & (s <= 0.26))
+            )
+        )
+        in_skirt_x = np.where(
+            yy < 86,
+            (xx >= 35) & (xx <= 61),
+            np.where(yy >= 99, (xx >= 29) & (xx <= 67), (xx >= 32) & (xx <= 64)),
+        )
+        bot_m = (
+            alpha
+            & (yy >= 82)
+            & (yy <= 112)
+            & in_skirt_x
+            & hue_in_range(h, 330.0, 32.0)
+            & (s >= 0.15)
+            & (l >= 0.175)
+            & (l <= 0.42)
+        )
+        leg_skin = (
+            alpha
+            & (yy >= 107)
+            & (yy <= 123)
+            & hue_in_range(h, 10.0, 32.0)
+            & (l >= 0.44)
+            & (s >= 0.36)
+        )
+        shoe_m = alpha & (yy >= 116) & (yy <= 139) & (~leg_skin)
+        face_m = (
+            alpha
+            & (not is_back)
+            & (yy >= 22)
+            & (yy <= 52)
+            & (xx >= 36)
+            & (xx <= 60)
+            & hue_in_range(h, 8.0, 30.0)
+            & (l >= 0.50)
+            & (s >= 0.40)
+        )
+
+    return {
+        "alpha": alpha,
+        "top": top_m,
+        "bottom": bot_m,
+        "shoes": shoe_m,
+        "face": face_m,
+    }
+
+
+def _find_central_hip_bounds(
+    alpha: np.ndarray,
+    bot_mask: np.ndarray,
+    waist_y: int,
+) -> Tuple[int, int]:
+    """Find [hip_x0, hip_x1] in the waist/hip band while excluding detached outer arms."""
+    y0 = min(CELL_H - 1, waist_y + 1)
+    y1 = min(CELL_H, waist_y + 16)
+    band_bot = bot_mask[y0:y1, :]
+    _bys, bxs = np.where(band_bot)
+    if len(bxs) > 0:
+        hip_x0 = int(bxs.min())
+        hip_x1 = int(bxs.max())
+    else:
+        hip_x0, hip_x1 = 33, 63
+
+    # If the silhouette splits into multiple horizontal runs (detached arms),
+    # clamp to the central torso/hip run containing x=48.
+    central_lefts: List[int] = []
+    central_rights: List[int] = []
+    for y in range(waist_y, min(CELL_H, waist_y + 10)):
+        xs = np.where(alpha[y])[0]
+        if len(xs) == 0:
+            continue
+        splits = np.where(np.diff(xs) > 1)[0] + 1
+        runs = np.split(xs, splits)
+        if len(runs) >= 2:
+            for run in runs:
+                if run[0] <= 50 and run[-1] >= 44:
+                    central_lefts.append(int(run[0]))
+                    central_rights.append(int(run[-1]))
+                    break
+
+    if central_lefts and central_rights:
+        hip_x0 = max(hip_x0, int(np.min(central_lefts)))
+        hip_x1 = min(hip_x1, int(np.max(central_rights)))
+
+    hip_x0 = max(28, min(40, hip_x0))
+    hip_x1 = max(56, min(68, hip_x1))
+    return hip_x0, hip_x1
+
+
+def derive_cell_region(
+    base_cell: np.ndarray,
+    presentation: str,
+    row: int,
+    col: int,
+    idle_head_top_y: Optional[int] = None,
+    overlap_px: int = 2,
+) -> Dict[str, Any]:
+    """Derive per-cell body-region landmarks from a single 96x144 base cell."""
+    masks = _classify_base_garments(base_cell, presentation, row)
+    alpha = masks["alpha"]
+    ys, _xs = np.where(alpha)
+    if len(ys) == 0:
+        raise ValueError(f"Base sheet cell ({row}, {col}) for {presentation} is empty")
+
+    head_top_y = int(ys.min())
+    foot_y = int(ys.max())
+    bob = 0 if idle_head_top_y is None else max(0, min(3, head_top_y - idle_head_top_y))
+
+    # Neck line: y ≈ 47-50 (+ walk bob), just below chin (art-spec.md §3.2)
+    neck_lo = 47 + bob
+    neck_hi = min(54, 50 + bob)
+    widths = {y: int(alpha[y].sum()) for y in range(neck_lo, neck_hi + 1)}
+    narrow_y = min(widths, key=lambda y: (widths[y], abs(y - (49 + bob))))
+
+    face_ys = np.where(masks["face"])[0]
+    if row < 2 and len(face_ys) > 0:
+        chin_y = int(np.percentile(face_ys, 97))
+        neck_y = int(round((chin_y + 1 + narrow_y) / 2.0))
+    else:
+        neck_y = narrow_y
+    neck_y = max(neck_lo, min(neck_hi, neck_y))
+
+    # Waist line: male y ≈ 90 (+ bob), female y ≈ 86-88 (+ bob) (art-spec.md §3.2)
+    if presentation == "male":
+        waist_lo, waist_hi, prior_waist = 89 + bob, 92 + bob, 90 + bob
+    else:
+        waist_lo, waist_hi, prior_waist = 86 + bob, 88 + bob, 87 + bob
+
+    center_top_ys = np.where(masks["top"][:, 36:60])[0]
+    center_bot_ys = np.where(masks["bottom"][:, 36:60])[0]
+    if len(center_top_ys) > 10 and len(center_bot_ys) > 10:
+        top_hem = float(np.percentile(center_top_ys, 95))
+        bot_top = float(np.percentile(center_bot_ys, 5))
+        measured_waist = int(round((top_hem + bot_top) * 0.5))
+        waist_y = max(waist_lo, min(waist_hi, measured_waist))
+    else:
+        waist_y = prior_waist
+
+    hip_x0, hip_x1 = _find_central_hip_bounds(alpha, masks["bottom"], waist_y)
+    left_arm_max_x = hip_x0 - 1
+    right_arm_min_x = hip_x1 + 1
+
+    # Hand bottom y in outer columns (excluding bottom garment pixels so flared skirts don't trigger)
+    outer_cols = np.zeros(CELL_W, dtype=bool)
+    outer_cols[: left_arm_max_x + 1] = True
+    outer_cols[right_arm_min_x:] = True
+    non_bottom_fg = alpha & (~masks["bottom"])
+    hand_zone = non_bottom_fg[80:104, :][:, outer_cols]
+    hand_ys = np.where(hand_zone)[0]
+    if len(hand_ys) > 0:
+        hand_bottom_y = max(96, min(102, 80 + int(hand_ys.max())))
+    else:
+        hand_bottom_y = min(101, max(98, waist_y + 10))
+
+    # Shoe top y
+    shoe_ys = np.where(masks["shoes"])[0]
+    if len(shoe_ys) > 5:
+        shoe_top_y = int(np.percentile(shoe_ys, 5))
+    else:
+        shoe_top_y = 122 if presentation == "male" else 118
+
+    # Face bounding box on front rows strictly above neck_y (for validation)
+    face_box: Optional[List[int]] = None
+    if row < 2:
+        fys, fxs = np.where(masks["face"])
+        if len(fxs) > 10:
+            fx0 = max(32, int(fxs.min()))
+            fx1 = min(64, int(fxs.max()) + 1)
+            fy0 = max(24, int(fys.min()))
+            fy1 = min(neck_y - 1, int(fys.max()) + 1)
+            if fy1 > fy0 + 4 and fx1 > fx0 + 4:
+                face_box = [fx0, fy0, fx1, fy1]
+        if face_box is None:
+            face_box = [38, 28 + bob, 58, max(38 + bob, neck_y - 2)]
+
+    return {
+        "row": row,
+        "col": col,
+        "direction": ROW_NAMES[row],
+        "frame": COL_NAMES[col],
+        "headTopY": head_top_y,
+        "neckY": neck_y,
+        "waistY": waist_y,
+        "handBottomY": hand_bottom_y,
+        "hipX": [hip_x0, hip_x1],
+        "leftArmMaxX": left_arm_max_x,
+        "rightArmMinX": right_arm_min_x,
+        "shoeTopY": shoe_top_y,
+        "footY": foot_y,
+        "faceBox": face_box,
+        "overlapPx": overlap_px,
+    }
+
+
+def derive_regions_from_base_sheets(
+    male_base_path: Optional[Path] = None,
+    female_base_path: Optional[Path] = None,
+    overlap_px: int = 2,
+    repo_root: Path = REPO_ROOT,
+) -> Dict[str, Any]:
+    """Derive per-presentation, per-cell region definitions from male & female base sheets."""
+    paths = {
+        "male": male_base_path or default_base_sheet_path("male", repo_root),
+        "female": female_base_path or default_base_sheet_path("female", repo_root),
+    }
+
+    presentations: Dict[str, Any] = {}
+    for pres in VALID_PRESENTATIONS:
+        sheet_path = paths[pres]
+        with Image.open(sheet_path) as im:
+            arr = to_rgba_array(im)
+        if arr.shape[:2] != (SHEET_H, SHEET_W):
+            raise ValueError(
+                f"Base sheet {sheet_path} must be {SHEET_W}x{SHEET_H}, "
+                f"got {arr.shape[1]}x{arr.shape[0]}"
+            )
+
+        cells: List[Dict[str, Any]] = []
+        for row in range(ROWS):
+            idle_cell = get_cell(arr, row, 0)
+            idle_ys = np.where(idle_cell[..., 3] > 32)[0]
+            idle_top = int(idle_ys.min()) if len(idle_ys) > 0 else 11
+            for col in range(COLS):
+                cell = get_cell(arr, row, col)
+                cells.append(
+                    derive_cell_region(
+                        cell,
+                        presentation=pres,
+                        row=row,
+                        col=col,
+                        idle_head_top_y=idle_top,
+                        overlap_px=overlap_px,
+                    )
+                )
+
+        try:
+            rel_base = sheet_path.resolve().relative_to(repo_root.resolve()).as_posix()
+        except ValueError:
+            rel_base = sheet_path.name
+
+        presentations[pres] = {
+            "baseSheet": rel_base,
+            "cells": cells,
+        }
+
+    return {
+        "version": 1,
+        "grid": {
+            "cellWidth": CELL_W,
+            "cellHeight": CELL_H,
+            "cols": COLS,
+            "rows": ROWS,
+            "footAnchor": [FOOT_ANCHOR_X, FOOT_ANCHOR_Y],
+            "footBaselineRow": FOOT_BASELINE_ROW,
+        },
+        "defaultOverlapPx": overlap_px,
+        "presentations": presentations,
+    }
+
+
+def save_regions(regions: Dict[str, Any], path: Path = DEFAULT_REGIONS_PATH) -> Path:
+    """Write derived regions JSON to disk."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(regions, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return path
+
+
+def load_regions(path: Path = DEFAULT_REGIONS_PATH) -> Dict[str, Any]:
+    """Load regions JSON, deriving and saving it from base sheets if missing."""
+    if not path.exists():
+        regions = derive_regions_from_base_sheets()
+        save_regions(regions, path)
+        return regions
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def get_cell_region(
+    regions: Dict[str, Any],
+    presentation: str,
+    row: int,
+    col: int,
+) -> Dict[str, Any]:
+    """Fetch the region entry for (presentation, row, col)."""
+    pres_data = regions["presentations"][presentation]
+    for entry in pres_data["cells"]:
+        if entry["row"] == row and entry["col"] == col:
+            return entry
+    raise KeyError(f"Missing region entry for presentation={presentation}, row={row}, col={col}")
+
+
+def build_cell_region_mask(
+    cell_region: Dict[str, Any],
+    slot: str,
+    *,
+    overlap_px: Optional[int] = None,
+    over_waist: int = 0,
+    extend_below: int = 0,
+) -> np.ndarray:
+    """Build a (144, 96) boolean mask for geometric slots (`top`, `bottom`, `shoes`).
+
+    Overlap math at the waist boundary (`waistY`):
+      - `top_over = overlap // 2`
+      - `bot_over = overlap - top_over`
+      - `top` spans `[neckY - overlap, waistY + top_over + extend_below)` plus outer
+        hand columns down to `handBottomY + top_over`.
+      - `bottom` spans `[waistY - bot_over - over_waist, footY + 2)` excluding outer
+        hand columns (`x <= leftArmMaxX` or `x >= rightArmMinX`) for `y <= handBottomY`.
+      - In the torso/hip columns, `top` and `bottom` overlap by exactly `overlap` rows
+        (`[waistY - bot_over, waistY + top_over)`) with zero seam gap.
+    """
+    overlap = int(cell_region.get("overlapPx", 2) if overlap_px is None else overlap_px)
+    overlap = max(0, overlap)
+    top_over = overlap // 2
+    bot_over = overlap - top_over
+
+    neck_y = int(cell_region["neckY"])
+    waist_y = int(cell_region["waistY"])
+    hand_bottom_y = int(cell_region["handBottomY"])
+    left_arm_max_x = int(cell_region["leftArmMaxX"])
+    right_arm_min_x = int(cell_region["rightArmMinX"])
+    shoe_top_y = int(cell_region["shoeTopY"])
+    foot_y = int(cell_region["footY"])
+
+    yy, xx = np.indices((CELL_H, CELL_W))
+
+    if slot == "top":
+        y_start = max(0, neck_y - overlap)
+        y_end = min(CELL_H, waist_y + top_over + max(0, extend_below))
+        torso = (yy >= y_start) & (yy < y_end)
+        arm_y_end = min(CELL_H - 1, hand_bottom_y + top_over)
+        outer_hands = (
+            (yy >= y_start)
+            & (yy <= arm_y_end)
+            & ((xx <= left_arm_max_x + top_over) | (xx >= right_arm_min_x - top_over))
+        )
+        return torso | outer_hands
+
+    if slot == "bottom":
+        y_start = max(max(0, neck_y - overlap), waist_y - bot_over - max(0, over_waist))
+        y_end = min(CELL_H, foot_y + 2)
+        base_band = (yy >= y_start) & (yy < y_end)
+        outer_hand_excl = (yy <= hand_bottom_y) & (
+            (xx <= left_arm_max_x) | (xx >= right_arm_min_x)
+        )
+        return base_band & (~outer_hand_excl)
+
+    if slot == "shoes":
+        y_start = max(0, shoe_top_y - overlap)
+        y_end = min(CELL_H, foot_y + 2)
+        return (yy >= y_start) & (yy < y_end)
+
+    raise ValueError(f"build_cell_region_mask does not apply to slot {slot!r}")
+
+
+def _classify_hair_pixels(
+    cell: np.ndarray,
+    presentation: str,
+    row: int,
+    cell_region: Dict[str, Any],
+) -> np.ndarray:
+    """Identify hair-colored pixels in a 96x144 cell (handles brown + arbitrary dyed hair)."""
+    alpha = cell[..., 3] > 32
+    h, s, l = rgb_to_hsl_numpy(cell[..., :3])
+    yy, xx = np.indices((CELL_H, CELL_W))
+    is_back = row >= 2
+    neck_y = int(cell_region["neckY"])
+
+    # Exclude front face box so eyes/brows/mouth/skin are never classified as hair
+    in_front_face = np.zeros((CELL_H, CELL_W), dtype=bool)
+    face_box = cell_region.get("faceBox")
+    if not is_back and face_box is not None:
+        fx0, fy0, fx1, fy1 = face_box
+        in_front_face[fy0:fy1, fx0:fx1] = True
+    if not is_back:
+        # Also protect central front neck/chin shadow
+        in_front_face |= (yy >= neck_y - 4) & (yy <= neck_y + 5) & (xx >= 40) & (xx <= 56)
+
+    # Calibrated NB3 hair classifier (mirrors src/engine/nb3OutfitRecolor.ts)
+    hair_max_y = 78 if is_back else 72
+    if presentation == "male":
+        nb3_hair = (
+            alpha
+            & (yy >= 2)
+            & (yy <= hair_max_y)
+            & (~in_front_face)
+            & hue_in_range(h, 330.0, 32.0)
+            & (s >= 0.18)
+            & (l >= 0.175)
+            & (l <= 0.58)
+        )
+    else:
+        in_front_chest = (
+            (not is_back)
+            & (yy >= 52)
+            & (xx >= 35)
+            & (xx <= 61)
+            & (h >= 20.0)
+            & (s < 0.32)
+        )
+        base_brown = (
+            hue_in_range(h, 338.0, 25.0)
+            & (s >= 0.22)
+            & (l >= 0.175)
+            & (l <= 0.58)
+            & (~in_front_chest)
+        )
+        copper_hi = (
+            (yy <= 66)
+            & hue_in_range(h, 12.0, 23.0)
+            & (s >= 0.34)
+            & (l >= 0.50)
+            & (l <= 0.65)
+            & (is_back | (yy <= 28) | (xx <= 35) | (xx >= 60))
+        )
+        nb3_hair = alpha & (yy >= 2) & (yy <= hair_max_y) & (~in_front_face) & (base_brown | copper_hi)
+
+    # Adaptive crown-color matcher only for non-brown hairstyles (blonde/black/dyed)
+    # where standard NB3 brown-hair rules do not already cover the crown.
+    head_top = int(cell_region.get("headTopY", 10))
+    crown_band = alpha & (yy >= max(0, head_top)) & (yy <= min(28, head_top + 16)) & (l >= 0.16)
+    adaptive_hair = np.zeros((CELL_H, CELL_W), dtype=bool)
+    crown_count = int(np.count_nonzero(crown_band))
+    if crown_count >= 12:
+        nb3_crown_coverage = float(np.count_nonzero(nb3_hair & crown_band)) / float(crown_count)
+        if nb3_crown_coverage < 0.45:
+            crown_rgb = cell[..., :3][crown_band].astype(np.float32)
+            med_rgb = np.median(crown_rgb, axis=0)
+            med_l = float(np.median(l[crown_band]))
+            dist = np.linalg.norm(
+                cell[..., :3].astype(np.float32) - med_rgb[None, None, :], axis=-1
+            )
+            adaptive_hair = (
+                alpha
+                & (yy >= 2)
+                & (yy <= hair_max_y)
+                & (~in_front_face)
+                & (dist <= 44.0)
+                & (np.abs(l - med_l) <= 0.24)
+            )
+
+    return nb3_hair | adaptive_hair
+
+
+def _count_neighbors_4(mask: np.ndarray) -> np.ndarray:
+    """Count 4-connected True neighbors for each pixel in a 2D boolean mask."""
+    m = mask.astype(np.uint8)
+    counts = np.zeros_like(m)
+    counts[1:, :] += m[:-1, :]
+    counts[:-1, :] += m[1:, :]
+    counts[:, 1:] += m[:, :-1]
+    counts[:, :-1] += m[:, 1:]
+    return counts
+
+
+def _extract_hair_component_mask(
+    cell: np.ndarray,
+    presentation: str,
+    row: int,
+    cell_region: Dict[str, Any],
+) -> np.ndarray:
+    """Connected hair mass touching above the neck line, plus its 1 px dark outline."""
+    alpha = cell[..., 3] > 32
+    _h, _s, l = rgb_to_hsl_numpy(cell[..., :3])
+    yy, _xx = np.indices((CELL_H, CELL_W))
+    neck_y = int(cell_region["neckY"])
+
+    hair_cand = _classify_hair_pixels(cell, presentation, row, cell_region)
+    # Include only interior dark hair creases bordered on >=2 sides by hair pixels
+    # (prevents creeping along exterior garment/sleeve outlines touching hair tips).
+    hair_neighbors = _count_neighbors_4(hair_cand)
+    dark_interior = alpha & (l < 0.24) & (yy <= (78 if row >= 2 else 72)) & (hair_neighbors >= 2)
+    hair_plus_crease = hair_cand | dark_interior
+
+    # Keep only components connected to the hair mass above the neck line
+    seeds = hair_cand & (yy < neck_y + 2)
+    connected = flood_fill_mask(hair_plus_crease, seeds, connectivity=8)
+
+    # Add crisp 1 px dark outline strictly adjacent to connected hair (excluding face interior)
+    in_face = np.zeros((CELL_H, CELL_W), dtype=bool)
+    if row < 2 and cell_region.get("faceBox") is not None:
+        fx0, fy0, fx1, fy1 = cell_region["faceBox"]
+        in_face[fy0:fy1, fx0:fx1] = True
+    outline = dilate_4(connected) & (~connected) & alpha & (l < 0.28) & (~in_face)
+    return connected | outline
+
+
+def extract_accessory_cell(
+    reg_cell: np.ndarray,
+    base_cell: np.ndarray,
+    *,
+    alpha_delta_thresh: int = 40,
+    color_delta_thresh: float = 38.0,
+    min_component_pixels: int = 6,
+) -> np.ndarray:
+    """Extract an accessory patch from a registered cell by diffing against the base cell.
+
+    Uses pure-NumPy alpha + color delta thresholding, silhouette-edge jitter
+    suppression, connected-component speckle removal, and 1 px outline recovery
+    so thin frames (glasses) and solid props (beret, headset, scarf, cup) are
+    preserved cleanly with their dark outlines.
+    """
+    reg = to_rgba_array(reg_cell)
+    base = to_rgba_array(base_cell)
+
+    reg_a = reg[..., 3].astype(np.int16)
+    base_a = base[..., 3].astype(np.int16)
+    reg_rgb = reg[..., :3].astype(np.float32)
+    base_rgb = base[..., :3].astype(np.float32)
+
+    # 1. Silhouette additions where base was transparent or significantly less opaque
+    added_alpha = (reg_a > 96) & ((reg_a - base_a) >= alpha_delta_thresh) & (base_a <= 64)
+
+    # 2. Color deltas on mutually visible pixels
+    both_visible = (reg_a > 96) & (base_a > 64)
+    rgb_dist = np.linalg.norm(reg_rgb - base_rgb, axis=-1)
+    color_changed = both_visible & (rgb_dist >= color_delta_thresh)
+
+    # Suppress isolated 1 px body-silhouette redraw jitter along the base outer rim
+    base_fg = base_a > 32
+    base_rim = base_fg & (~erode_4(base_fg))
+    strong_interior = (color_changed & (~base_rim)) | added_alpha
+    rim_keep = base_rim & color_changed & (
+        (rgb_dist >= color_delta_thresh * 1.45) | dilate_4(strong_interior)
+    )
+    raw_diff = strong_interior | rim_keep
+
+    # 3. Pure-NumPy morphological cleanup: close tiny 1px pinholes only where visibly altered,
+    #    then remove isolated speckles smaller than min_component_pixels (keeps thin 1px rims).
+    soft_support = added_alpha | (both_visible & (rgb_dist >= color_delta_thresh * 0.55))
+    closed = binary_close(raw_diff, connectivity=4, iterations=1) & soft_support
+    cleaned = remove_small_components(raw_diff | closed, min_size=min_component_pixels, connectivity=8)
+
+    if not np.any(cleaned):
+        return np.zeros_like(reg)
+
+    # 4. Recover 1 px accessory outline touching cleaned pixels
+    _h, _s, l = rgb_to_hsl_numpy(reg[..., :3])
+    neighbor = dilate_4(cleaned) & (~cleaned) & (reg_a > 64)
+    outline_support = (l < 0.30) | (rgb_dist >= color_delta_thresh * 0.65) | added_alpha
+    final_mask = cleaned | (neighbor & outline_support)
+
+    out = np.zeros_like(reg)
+    out[final_mask] = reg[final_mask]
+    return out
+
+
+def extract_region_sheet(
+    registered_sheet: Image.Image | np.ndarray,
+    presentation: str,
+    slot: str,
+    *,
+    regions: Optional[Dict[str, Any]] = None,
+    base_sheet: Optional[Image.Image | np.ndarray] = None,
+    overlap_px: Optional[int] = None,
+    over_waist: int = 0,
+    extend_below: int = 0,
+    alpha_delta_thresh: int = 40,
+    color_delta_thresh: float = 38.0,
+    min_component_pixels: int = 6,
+) -> Image.Image:
+    """Extract a slot patch (or full hair sheet) from a registered 288x576 RGBA sheet."""
+    if slot not in VALID_EXTRACT_SLOTS:
+        raise ValueError(f"Unsupported slot {slot!r}; expected one of {VALID_EXTRACT_SLOTS}")
+
+    reg_arr = to_rgba_array(registered_sheet)
+    if reg_arr.shape[:2] != (SHEET_H, SHEET_W):
+        raise ValueError(
+            f"Expected {SHEET_W}x{SHEET_H} registered sheet, got {reg_arr.shape[1]}x{reg_arr.shape[0]}"
+        )
+
+    if slot in ("full_hair_sheet", "hair-sheet"):
+        out = reg_arr.copy()
+        out[out[..., 3] == 0] = 0
+        return Image.fromarray(out, mode="RGBA")
+
+    if slot == "accessory":
+        if base_sheet is None:
+            raise ValueError("base_sheet is required for accessory diff extraction")
+        base_arr = to_rgba_array(base_sheet)
+        out_arr = np.zeros_like(reg_arr)
+        for row in range(ROWS):
+            for col in range(COLS):
+                acc_cell = extract_accessory_cell(
+                    get_cell(reg_arr, row, col),
+                    get_cell(base_arr, row, col),
+                    alpha_delta_thresh=alpha_delta_thresh,
+                    color_delta_thresh=color_delta_thresh,
+                    min_component_pixels=min_component_pixels,
+                )
+                set_cell(out_arr, row, col, acc_cell)
+        return Image.fromarray(out_arr, mode="RGBA")
+
+    reg_data = regions if regions is not None else load_regions()
+    out_arr = np.zeros_like(reg_arr)
+
+    for row in range(ROWS):
+        for col in range(COLS):
+            cell = get_cell(reg_arr, row, col)
+            cell_region = get_cell_region(reg_data, presentation, row, col)
+            cell_overlap = int(cell_region.get("overlapPx", 2) if overlap_px is None else overlap_px)
+
+            if slot in ("top", "bottom", "shoes"):
+                mask = build_cell_region_mask(
+                    cell_region,
+                    slot,
+                    overlap_px=cell_overlap,
+                    over_waist=over_waist,
+                    extend_below=extend_below,
+                )
+                opaque = cell[..., 3] > 0
+                patch_mask = mask & opaque
+            elif slot == "hair_front":
+                hair_comp = _extract_hair_component_mask(cell, presentation, row, cell_region)
+                top_mask = build_cell_region_mask(
+                    cell_region,
+                    "top",
+                    overlap_px=cell_overlap,
+                    extend_below=extend_below,
+                )
+                patch_mask = hair_comp & top_mask & (cell[..., 3] > 0)
+            elif slot == "hair":
+                yy = np.indices((CELL_H, CELL_W))[0]
+                neck_y = int(cell_region["neckY"])
+                head_above = yy < neck_y
+                hair_comp = _extract_hair_component_mask(cell, presentation, row, cell_region)
+                patch_mask = (head_above | hair_comp) & (cell[..., 3] > 0)
+            else:  # pragma: no cover - guarded by VALID_EXTRACT_SLOTS
+                raise ValueError(f"Unsupported slot {slot!r}")
+
+            out_cell = np.zeros_like(cell)
+            out_cell[patch_mask] = cell[patch_mask]
+            set_cell(out_arr, row, col, out_cell)
+
+    return Image.fromarray(out_arr, mode="RGBA")
+
+
+def main(argv: List[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    build_p = sub.add_parser("build", help="Derive and save regions.json from base sheets")
+    build_p.add_argument("--male-base", type=Path, default=None)
+    build_p.add_argument("--female-base", type=Path, default=None)
+    build_p.add_argument("--overlap", type=int, default=2)
+    build_p.add_argument("--output", type=Path, default=DEFAULT_REGIONS_PATH)
+
+    ext_p = sub.add_parser("extract", help="Extract a slot patch from a registered 288x576 sheet")
+    ext_p.add_argument("--input", required=True, type=Path)
+    ext_p.add_argument("--output", required=True, type=Path)
+    ext_p.add_argument("--presentation", choices=VALID_PRESENTATIONS, required=True)
+    ext_p.add_argument("--slot", choices=VALID_EXTRACT_SLOTS, required=True)
+    ext_p.add_argument("--regions", type=Path, default=DEFAULT_REGIONS_PATH)
+    ext_p.add_argument("--base-sheet", type=Path, default=None)
+    ext_p.add_argument("--overlap", type=int, default=None)
+    ext_p.add_argument("--over-waist", type=int, default=0)
+    ext_p.add_argument("--extend-below", type=int, default=0)
+
+    args = parser.parse_args(argv)
+
+    if args.command == "build":
+        regions = derive_regions_from_base_sheets(
+            male_base_path=args.male_base,
+            female_base_path=args.female_base,
+            overlap_px=args.overlap,
+        )
+        save_regions(regions, args.output)
+        print(f"Wrote {args.output} ({len(regions['presentations'])} presentations, 12 cells each)")
+        return 0
+
+    reg_data = load_regions(args.regions)
+    base_path = args.base_sheet or default_base_sheet_path(args.presentation)
+    with Image.open(args.input) as reg_img:
+        base_img = Image.open(base_path) if args.slot == "accessory" else None
+        try:
+            patch = extract_region_sheet(
+                reg_img,
+                args.presentation,
+                args.slot,
+                regions=reg_data,
+                base_sheet=base_img,
+                overlap_px=args.overlap,
+                over_waist=args.over_waist,
+                extend_below=args.extend_below,
+            )
+        finally:
+            if base_img is not None:
+                base_img.close()
+
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    patch.save(args.output, format="PNG", optimize=True)
+    print(f"Extracted {args.slot} patch -> {args.output}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

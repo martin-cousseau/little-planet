@@ -1,0 +1,378 @@
+{
+  "version": 1,
+  "compositeOrder": [
+    "hairBase",
+    "bottom",
+    "top",
+    "shoes",
+    "hairFront",
+    "accessory"
+  ],
+  "groups": [
+    "classic",
+    "creative",
+    "sportive",
+    "it",
+    "formal"
+  ],
+  "items": [
+    {
+      "id": "soft-bob",
+      "slot": "hair",
+      "label": "Soft Bob",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "classic",
+      "paletteHint": "#4B322A",
+      "sheets": {
+        "male": "/assets/characters/hair/male_soft_bob_nb3_4x3.png",
+        "female": "/assets/characters/female_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "wavy-long",
+      "slot": "hair",
+      "label": "Wavy Long",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "classic",
+      "paletteHint": "#5A3D31",
+      "sheets": {
+        "male": "/assets/characters/hair/male_wavy_long_nb3_4x3.png",
+        "female": "/assets/characters/hair/female_wavy_long_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "messy-crop",
+      "slot": "hair",
+      "label": "Messy Crop",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "classic",
+      "paletteHint": "#3B2822",
+      "sheets": {
+        "male": "/assets/characters/male_nb3_4x3.png",
+        "female": "/assets/characters/hair/female_messy_crop_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "high-bun",
+      "slot": "hair",
+      "label": "High Bun",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "classic",
+      "paletteHint": "#52382E",
+      "sheets": {
+        "male": "/assets/characters/hair/male_high_bun_nb3_4x3.png",
+        "female": "/assets/characters/hair/female_high_bun_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "curly-puff",
+      "slot": "hair",
+      "label": "Curly Cloud",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "classic",
+      "paletteHint": "#442E27",
+      "sheets": {
+        "male": "/assets/characters/hair/male_curly_puff_nb3_4x3.png",
+        "female": "/assets/characters/hair/female_curly_puff_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "side-part",
+      "slot": "hair",
+      "label": "Side Part",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "classic",
+      "paletteHint": "#604237",
+      "sheets": {
+        "male": "/assets/characters/hair/male_side_part_nb3_4x3.png",
+        "female": "/assets/characters/hair/female_side_part_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "short-curly",
+      "slot": "hair",
+      "label": "Short Curls",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "classic",
+      "paletteHint": "#4E342B",
+      "sheets": {
+        "female": "/assets/characters/hair/female_short_curly_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "sage-knit",
+      "slot": "top",
+      "label": "Sage Knit",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "classic",
+      "paletteHint": "#5B9E8D",
+      "sheets": {}
+    },
+    {
+      "id": "cream-cardigan",
+      "slot": "top",
+      "label": "Cream Cardigan",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "classic",
+      "paletteHint": "#EAE0D0",
+      "sheets": {}
+    },
+    {
+      "id": "terracotta-hoodie",
+      "slot": "top",
+      "label": "Terracotta Hoodie",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "classic",
+      "paletteHint": "#C46D53",
+      "sheets": {}
+    },
+    {
+      "id": "espresso-tee",
+      "slot": "top",
+      "label": "Espresso Tee",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "classic",
+      "paletteHint": "#44322C",
+      "sheets": {}
+    },
+    {
+      "id": "denim-overshirt",
+      "slot": "top",
+      "label": "Denim Overshirt",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "classic",
+      "paletteHint": "#537391",
+      "sheets": {}
+    },
+    {
+      "id": "oat-turtleneck",
+      "slot": "top",
+      "label": "Oat Turtleneck",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "classic",
+      "paletteHint": "#D89B62",
+      "sheets": {}
+    },
+    {
+      "id": "charcoal-trousers",
+      "slot": "bottom",
+      "label": "Charcoal Trousers",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "classic",
+      "paletteHint": "#3B3635",
+      "sheets": {}
+    },
+    {
+      "id": "indigo-jeans",
+      "slot": "bottom",
+      "label": "Indigo Jeans",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "classic",
+      "paletteHint": "#41597A",
+      "sheets": {}
+    },
+    {
+      "id": "camel-chinos",
+      "slot": "bottom",
+      "label": "Camel Chinos",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "classic",
+      "paletteHint": "#B48D63",
+      "sheets": {}
+    },
+    {
+      "id": "pleated-skirt",
+      "slot": "bottom",
+      "label": "Pleated Skirt",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "classic",
+      "paletteHint": "#6E4C52",
+      "sheets": {}
+    },
+    {
+      "id": "olive-joggers",
+      "slot": "bottom",
+      "label": "Olive Joggers",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "classic",
+      "paletteHint": "#5B6B52",
+      "sheets": {}
+    },
+    {
+      "id": "none",
+      "slot": "accessory",
+      "label": "None",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "classic",
+      "paletteHint": "#D8CEC2",
+      "sheets": {}
+    },
+    {
+      "id": "round-glasses",
+      "slot": "accessory",
+      "label": "Round Glasses",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "classic",
+      "paletteHint": "#D89B62",
+      "sheets": {}
+    },
+    {
+      "id": "headset",
+      "slot": "accessory",
+      "label": "Studio Cans",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "classic",
+      "paletteHint": "#4A4340",
+      "sheets": {}
+    },
+    {
+      "id": "beret",
+      "slot": "accessory",
+      "label": "Wool Beret",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "classic",
+      "paletteHint": "#8E4A49",
+      "sheets": {}
+    },
+    {
+      "id": "coffee-cup",
+      "slot": "accessory",
+      "label": "Espresso Cup",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "classic",
+      "paletteHint": "#EAE0D0",
+      "sheets": {}
+    },
+    {
+      "id": "scarf",
+      "slot": "accessory",
+      "label": "Knit Scarf",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "classic",
+      "paletteHint": "#5B9E8D",
+      "sheets": {}
+    }
+  ],
+  "sets": [
+    {
+      "id": "atrium-study",
+      "label": "Atrium Study",
+      "group": "classic",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "top": "sage-knit",
+      "bottom": "charcoal-trousers",
+      "accessory": "round-glasses"
+    },
+    {
+      "id": "espresso-barista",
+      "label": "Espresso Barista",
+      "group": "classic",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "top": "cream-cardigan",
+      "bottom": "indigo-jeans",
+      "accessory": "coffee-cup"
+    },
+    {
+      "id": "cozy-rainy-day",
+      "label": "Cozy Rainy Day",
+      "group": "classic",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "top": "terracotta-hoodie",
+      "bottom": "olive-joggers",
+      "accessory": "headset"
+    },
+    {
+      "id": "gallery-stroll",
+      "label": "Gallery Stroll",
+      "group": "classic",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "top": "oat-turtleneck",
+      "bottom": "pleated-skirt",
+      "accessory": "beret"
+    }
+  ]
+}

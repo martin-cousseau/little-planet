@@ -1,3 +1,4 @@
+import type { WardrobeCatalog } from '@/data/wardrobeCatalog';
 import { findCatalogItem, findVariant, type CatalogItem, type Rotation } from '@/features/build/catalog';
 import {
   FURNITURE_NB3_PRELOAD_URLS, FURNITURE_SPRITE_SPECS, furnitureSpriteLayout,
@@ -19,14 +20,18 @@ import {
   projectAABBToScreenBounds, scaleWorldPx, screenToWorld, TILE_HEIGHT, TILE_WIDTH, worldToScreen,
   type CameraState, type ScreenPoint, type WorldPoint,
 } from './isoMath';
-import { Nb3OutfitSheetCache, resolveNb3BaseSheetUrl } from './nb3OutfitRecolor';
+import {
+  Nb3OutfitSheetCache,
+  resolveNb3OutfitLayerUrls,
+  type Nb3LayerSheets,
+} from './nb3OutfitRecolor';
 import { Nb3PetSheetCache } from './nb3PetRecolor';
 import {
   AVATAR_SCALE, CELL_SIZE, createCanvas, getPixelContext, drawProceduralPet,
   drawProceduralStudio64, isValidNb3Sheet, loadImage, NB3_CELL_HEIGHT,
   NB3_CELL_WIDTH, NB3_FEMALE_SHEET_URL, NB3_FOOT_X, NB3_FOOT_Y,
   NB3_MALE_SHEET_URL, NB3_RENDER_SCALE, nb3SheetCell, nb3SheetUrl,
-  PaperDollCache, resolveNb3Presentation, sheetCell, SPRITE_FOOT, SPRITE_HEIGHT, SPRITE_WIDTH,
+  PaperDollCache, sheetCell, SPRITE_FOOT, SPRITE_HEIGHT, SPRITE_WIDTH,
   type ImageLoader, type PixelContext, type SpriteImage,
 } from './paperDoll';
 import { advanceWalkCycle, sampleLivingMotion, type WalkCycle } from './pathfinding';
@@ -222,6 +227,7 @@ interface RendererOptions {
   gestureTarget?: HTMLElement;
   imageLoader?: ImageLoader;
   canvasFactory?: typeof createCanvas;
+  wardrobeCatalog?: WardrobeCatalog;
   onSpeechAnchors?: (anchors: SpeechAnchor[]) => void;
   onPetAnchors?: (anchors: PetAnchor[]) => void;
 }
@@ -680,21 +686,46 @@ export class IsoRenderer {
     return furnitureItem(prop, rawSprite);
   }
 
+  private resolveValidNb3Layer(url: string | null): SpriteImage | null {
+    if (!url) return null;
+    const img = this.image(url);
+    return isValidNb3Sheet(img) ? img : null;
+  }
+
   private playerNb3Sheet(player: PlayerEntity): SpriteImage | null {
-    const presentation = resolveNb3Presentation(player.outfit);
-    const preferredUrl = resolveNb3BaseSheetUrl(presentation, player.outfit.hair);
-    const preferred = this.image(preferredUrl);
+    const layerUrls = resolveNb3OutfitLayerUrls(
+      player.outfit,
+      undefined,
+      this.options.wardrobeCatalog,
+    );
+    const preferred = this.image(layerUrls.hairBase);
+    let baseSheet: SpriteImage | null = null;
     if (isValidNb3Sheet(preferred)) {
-      return this.nb3Cache.getSheet(preferred, player.outfit);
-    }
-    const baseUrl = nb3SheetUrl(player.outfit);
-    if (preferredUrl !== baseUrl) {
-      const fallback = this.image(baseUrl);
-      if (isValidNb3Sheet(fallback)) {
-        return this.nb3Cache.getSheet(fallback, player.outfit);
+      baseSheet = preferred;
+    } else {
+      const baseUrl = nb3SheetUrl(player.outfit);
+      if (layerUrls.hairBase !== baseUrl) {
+        const fallback = this.image(baseUrl);
+        if (isValidNb3Sheet(fallback)) {
+          baseSheet = fallback;
+        }
       }
     }
-    return null;
+    if (!baseSheet) return null;
+
+    // Lazy-load any NB3 layer sheets referenced in the catalog for this outfit.
+    const bottom = this.resolveValidNb3Layer(layerUrls.bottom);
+    const top = this.resolveValidNb3Layer(layerUrls.top);
+    const shoes = this.resolveValidNb3Layer(layerUrls.shoes);
+    const hairFrontLoaded = this.resolveValidNb3Layer(layerUrls.hairFront);
+    const hairFront = baseSheet === preferred ? hairFrontLoaded : null;
+    const accessory = this.resolveValidNb3Layer(layerUrls.accessory);
+
+    const hasLayers = Boolean(bottom || top || shoes || hairFront || accessory);
+    const layers: Nb3LayerSheets | undefined = hasLayers
+      ? { bottom, top, shoes, hairFront, accessory }
+      : undefined;
+    return this.nb3Cache.getSheet(baseSheet, player.outfit, layers);
   }
 
   private petNb3Sheet(pet: PetEntity): SpriteImage | null {

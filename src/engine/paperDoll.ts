@@ -361,6 +361,9 @@ export function drawProceduralStudio64(
   if (outfit.hair) {
     const short = outfit.hair === 'messy-crop' || outfit.hair === 'side-part';
     if (outfit.hair === 'curly-puff') shape(-16, head - 7, 32, 20, hair, 7);
+    if (outfit.hair === 'short-curly') {
+      for (const sign of [-1, 1]) shape(sign * 12 - 3, head + 2, 7, 13, hair, 3);
+    }
     if (outfit.hair === 'high-bun') shape(-5, head - 11, 10, 10, hair, 3);
     const length = outfit.hair === 'wavy-long' ? 36 : short ? 18 : 25;
     shape(-13, head - 3, 26, back ? length : 13, hair, 5);

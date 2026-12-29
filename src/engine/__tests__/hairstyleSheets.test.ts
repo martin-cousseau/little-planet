@@ -134,10 +134,10 @@ afterEach(() => {
 describe('NB3 hairstyle sheet resolution & asset validation', () => {
   const presentations: readonly AvatarPresentation[] = ['female', 'male'];
 
-  it('resolves all 6 hair styles × both presentations to 12 existing PNG files (2 base + 10 hair sheets)', () => {
+  it('resolves all 7 hair styles × both presentations to 13 existing PNG files (2 base + 11 hair sheets, male short-curly falls back to male base)', () => {
     const catalogStyleIds = WARDROBE_CATALOG.hairStyles.map((item) => item.id);
     expect([...NB3_HAIR_STYLES]).toEqual(catalogStyleIds);
-    expect(NB3_HAIR_STYLES).toHaveLength(6);
+    expect(NB3_HAIR_STYLES).toHaveLength(7);
 
     const resolvedUrls = new Set<string>();
     let baseCount = 0;
@@ -151,7 +151,10 @@ describe('NB3 hairstyle sheet resolution & asset validation', () => {
         if (presentation === 'female' && hairStyle === 'soft-bob') {
           expect(url).toBe(NB3_FEMALE_SHEET_URL);
           baseCount += 1;
-        } else if (presentation === 'male' && hairStyle === 'messy-crop') {
+        } else if (
+          presentation === 'male' &&
+          (hairStyle === 'messy-crop' || hairStyle === 'short-curly')
+        ) {
           expect(url).toBe(NB3_MALE_SHEET_URL);
           baseCount += 1;
         } else {
@@ -166,9 +169,9 @@ describe('NB3 hairstyle sheet resolution & asset validation', () => {
       }
     }
 
-    expect(resolvedUrls.size).toBe(12);
-    expect(baseCount).toBe(2);
-    expect(hairSubdirCount).toBe(10);
+    expect(resolvedUrls.size).toBe(13);
+    expect(baseCount).toBe(3);
+    expect(hairSubdirCount).toBe(11);
   });
 
   it('falls back to the presentation base sheet for missing, unknown, or prototype-key hair styles', () => {
@@ -279,7 +282,7 @@ describe('NB3 hairstyle sheet resolution & asset validation', () => {
 });
 
 describe('NB3 hairstyle cache keys, presentation inference & accessories', () => {
-  it('produces distinct nb3OutfitCacheKey values for all 6 hair styles × 6 hair colors', () => {
+  it('produces distinct nb3OutfitCacheKey values for all 7 hair styles × 6 hair colors', () => {
     const hairColors = WARDROBE_CATALOG.hairColors.map((item) => item.id);
     expect(hairColors).toHaveLength(6);
 

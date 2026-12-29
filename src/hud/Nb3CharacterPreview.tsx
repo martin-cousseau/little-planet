@@ -57,7 +57,15 @@ export function Nb3CharacterPreview({
   useEffect(() => {
     if (!outfit || !outfitKey || cachedUrl) return;
     let active = true;
-    void getNb3PreviewDataUrl(outfit, presentation).then((url) => {
+    void getNb3PreviewDataUrl(outfit, presentation, undefined, {
+      onPartial: (partialUrl) => {
+        if (active) {
+          setResolved((prev) =>
+            prev?.key === outfitKey ? prev : { key: outfitKey, url: partialUrl },
+          );
+        }
+      },
+    }).then((url) => {
       if (active && url) {
         setResolved({ key: outfitKey, url });
       }

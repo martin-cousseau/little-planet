@@ -1,6 +1,19 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  getCatalogItem,
+  getCatalogItemAccentHex,
+  getCatalogItemsBySlot,
+  getCatalogSets,
+  validateEquippedOutfit,
+  WARDROBE_GROUP_LABELS,
+  WARDROBE_GROUPS,
+  type WardrobeCatalogItem,
+  type WardrobeCatalogSet,
+  type WardrobeGroup,
+} from '@/data/wardrobeCatalog';
+import { resolveNb3Presentation } from '@/engine/paperDoll';
 import type { OutfitConfig } from '@/lib/realtime/interpolation';
 import {
   LOCAL_PLAYER_LABEL,
@@ -9,13 +22,13 @@ import {
   type AvatarTarget,
   type WardrobeSwatchItem,
 } from '@/store/worldStore';
-import { resolveNb3Presentation } from '@/engine/paperDoll';
 import { CheckIcon, PencilIcon } from './icons';
 import { Nb3CharacterPreview } from './Nb3CharacterPreview';
 import { findSwatch } from './PaperDoll';
 import { PartnerRenameForm } from './PartnerRename';
 
 type WardrobeTab = 'body-hair' | 'tops' | 'bottoms' | 'accessories' | 'sets';
+type WardrobeGroupFilter = 'all' | WardrobeGroup;
 
 const WARDROBE_TABS: { id: WardrobeTab; label: string }[] = [
   { id: 'body-hair', label: 'Body & Hair' },
@@ -24,6 +37,50 @@ const WARDROBE_TABS: { id: WardrobeTab; label: string }[] = [
   { id: 'accessories', label: 'Accessories' },
   { id: 'sets', label: 'Sets' },
 ];
+
+const GROUP_FILTER_OPTIONS: readonly { id: WardrobeGroupFilter; label: string }[] = [
+  { id: 'all', label: 'All' },
+  ...WARDROBE_GROUPS.map((group) => ({
+    id: group,
+    label: WARDROBE_GROUP_LABELS[group],
+  })),
+];
+
+function catalogItemToSwatch(item: WardrobeCatalogItem): WardrobeSwatchItem {
+  const accentHex = getCatalogItemAccentHex(item.slot, item.id);
+  return {
+    id: item.id,
+    label: item.label,
+    hex: item.paletteHint,
+    ...(accentHex ? { accentHex } : {}),
+    group: item.group,
+  };
+}
+
+function describeCatalogSet(set: WardrobeCatalogSet): {
+  description: string;
+  swatches: [string, string, string];
+} {
+  const preset = WARDROBE_CATALOG.sets.find((entry) => entry.id === set.id);
+  if (preset) {
+    return { description: preset.description, swatches: preset.swatches };
+  }
+  const topItem = getCatalogItem('top', set.top);
+  const bottomItem = getCatalogItem('bottom', set.bottom);
+  const accItem = getCatalogItem('accessory', set.accessory);
+  const description =
+    set.accessory !== 'none' && accItem
+      ? `${topItem?.label ?? set.top}, ${bottomItem?.label ?? set.bottom} & ${accItem.label}`
+      : `${topItem?.label ?? set.top} & ${bottomItem?.label ?? set.bottom}`;
+  return {
+    description,
+    swatches: [
+      topItem?.paletteHint ?? '#EAE0D0',
+      bottomItem?.paletteHint ?? '#3B3635',
+      accItem?.paletteHint ?? '#D8CEC2',
+    ],
+  };
+}
 
 /** The two tones of a fabric, or a struck-out circle for wearing nothing. */
 function fabric({ id, hex, accentHex }: WardrobeSwatchItem): string {
@@ -80,13 +137,58 @@ function ColorRow({ title, labelPrefix, items, selectedId, onSelect }: ColorRowP
   );
 }
 
+interface GroupFilterBarProps {
+  selected: WardrobeGroupFilter;
+  onSelect: (group: WardrobeGroupFilter) => void;
+}
+
+function GroupFilterBar({ selected, onSelect }: GroupFilterBarProps) {
+  return (
+    <div
+      role="group"
+      aria-label="Filter by style group"
+      className="mb-3 flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none]"
+    >
+      {GROUP_FILTER_OPTIONS.map((option) => {
+        const active = selected === option.id;
+        return (
+          <button
+            key={option.id}
+            type="button"
+            aria-pressed={active}
+            onClick={() => onSelect(option.id)}
+            className={`flex h-11 min-w-11 shrink-0 items-center justify-center rounded-full px-3 text-xs font-medium transition-colors sm:h-7 sm:min-w-0 ${
+              active
+                ? 'bg-[var(--lp-sheet-ink)] text-[var(--lp-sheet-bg)]'
+                : 'bg-[var(--lp-sheet-card)] text-[var(--lp-sheet-muted)] hover:text-[var(--lp-sheet-ink)]'
+            }`}
+          >
+            {option.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 interface GarmentGridProps {
   items: WardrobeSwatchItem[];
   selectedId: string;
   onSelect: (id: string) => void;
+  emptyMessage?: string;
 }
 
-function GarmentGrid({ items, selectedId, onSelect }: GarmentGridProps) {
+function GarmentGrid({ items, selectedId, onSelect, emptyMessage }: GarmentGridProps) {
+  if (items.length === 0) {
+    return (
+      <p
+        role="status"
+        className="rounded-2xl bg-[var(--lp-sheet-card)] px-4 py-6 text-center text-xs text-[var(--lp-sheet-muted)]"
+      >
+        {emptyMessage ?? 'No items in this group yet.'}
+      </p>
+    );
+  }
   return (
     <div className="-mx-1.5 grid grid-cols-3 gap-y-2">
       {items.map((item) => {
@@ -137,12 +239,19 @@ export function WardrobeSheet({ onClose, onOutfitChange, onRenamePartner }: Ward
   );
   const updateOutfitPart = useWorldStore((state) => state.updateOutfitPart);
   const applyOutfitPreset = useWorldStore((state) => state.applyOutfitPreset);
-  const presentation = resolveNb3Presentation(outfit);
+  const validatedOutfit = useMemo(() => validateEquippedOutfit(outfit), [outfit]);
+  const presentation = resolveNb3Presentation(validatedOutfit);
 
   const [activeTab, setActiveTab] = useState<WardrobeTab>('body-hair');
+  const [groupFilter, setGroupFilter] = useState<WardrobeGroupFilter>('all');
   const [dragOffsetY, setDragOffsetY] = useState(0);
   const touchStartYRef = useRef<number | null>(null);
   const dialogRef = useRef<HTMLElement | null>(null);
+
+  const handleSelectTab = useCallback((tab: WardrobeTab) => {
+    setActiveTab(tab);
+    setGroupFilter('all');
+  }, []);
 
   // The keyboard goes in with the player, and back to the button they came from.
   // That one loses the focus as soon as the HUD goes inert, so it is noted before.
@@ -211,24 +320,54 @@ export function WardrobeSheet({ onClose, onOutfitChange, onRenamePartner }: Ward
     touchStartYRef.current = null;
   };
 
+  const hairStyles = useMemo(() => getCatalogItemsBySlot('hair'), []);
+  const filteredTops = useMemo(
+    () => getCatalogItemsBySlot('top', groupFilter).map(catalogItemToSwatch),
+    [groupFilter],
+  );
+  const filteredBottoms = useMemo(
+    () => getCatalogItemsBySlot('bottom', groupFilter).map(catalogItemToSwatch),
+    [groupFilter],
+  );
+  const filteredAccessories = useMemo(
+    () => getCatalogItemsBySlot('accessory', groupFilter).map(catalogItemToSwatch),
+    [groupFilter],
+  );
+  const filteredSets = useMemo(() => getCatalogSets(groupFilter), [groupFilter]);
+
   const summary = useMemo(() => {
-    const topLabel = findSwatch(WARDROBE_CATALOG.tops, outfit.top).label;
-    const bottomLabel = findSwatch(WARDROBE_CATALOG.bottoms, outfit.bottom).label;
+    const topLabel =
+      getCatalogItem('top', validatedOutfit.top)?.label ??
+      findSwatch(WARDROBE_CATALOG.tops, validatedOutfit.top).label;
+    const bottomLabel =
+      getCatalogItem('bottom', validatedOutfit.bottom)?.label ??
+      findSwatch(WARDROBE_CATALOG.bottoms, validatedOutfit.bottom).label;
     return `${topLabel} and ${bottomLabel}`;
-  }, [outfit.bottom, outfit.top]);
+  }, [validatedOutfit.bottom, validatedOutfit.top]);
 
   const activeSwatches = useMemo(() => {
     const colors = [
-      findSwatch(WARDROBE_CATALOG.skinTones, outfit.skinTone).hex,
-      findSwatch(WARDROBE_CATALOG.hairColors, outfit.hairColor).hex,
-      findSwatch(WARDROBE_CATALOG.tops, outfit.top).hex,
-      findSwatch(WARDROBE_CATALOG.bottoms, outfit.bottom).hex,
+      findSwatch(WARDROBE_CATALOG.skinTones, validatedOutfit.skinTone).hex,
+      findSwatch(WARDROBE_CATALOG.hairColors, validatedOutfit.hairColor).hex,
+      getCatalogItem('top', validatedOutfit.top)?.paletteHint ??
+        findSwatch(WARDROBE_CATALOG.tops, validatedOutfit.top).hex,
+      getCatalogItem('bottom', validatedOutfit.bottom)?.paletteHint ??
+        findSwatch(WARDROBE_CATALOG.bottoms, validatedOutfit.bottom).hex,
     ];
-    if (outfit.accessory && outfit.accessory !== 'none') {
-      colors.push(findSwatch(WARDROBE_CATALOG.accessories, outfit.accessory).hex);
+    if (validatedOutfit.accessory && validatedOutfit.accessory !== 'none') {
+      colors.push(
+        getCatalogItem('accessory', validatedOutfit.accessory)?.paletteHint ??
+          findSwatch(WARDROBE_CATALOG.accessories, validatedOutfit.accessory).hex,
+      );
     }
     return colors;
-  }, [outfit.accessory, outfit.bottom, outfit.hairColor, outfit.skinTone, outfit.top]);
+  }, [
+    validatedOutfit.accessory,
+    validatedOutfit.bottom,
+    validatedOutfit.hairColor,
+    validatedOutfit.skinTone,
+    validatedOutfit.top,
+  ]);
 
   return (
     <div className="pointer-events-auto fixed inset-0 z-40 flex items-end justify-center md:items-start md:justify-end">
@@ -373,7 +512,7 @@ export function WardrobeSheet({ onClose, onOutfitChange, onRenamePartner }: Ward
           <div className="px-10 dark:bg-[radial-gradient(closest-side,rgba(245,237,228,0.17),transparent)]">
             <Nb3CharacterPreview
               presentation={presentation}
-              outfit={outfit}
+              outfit={validatedOutfit}
               variant="full"
               ariaLabel="Live avatar outfit preview"
               className="h-[156px] w-[104px] [@media(max-height:720px)]:h-[132px] [@media(max-height:720px)]:w-[88px]"
@@ -407,7 +546,7 @@ export function WardrobeSheet({ onClose, onOutfitChange, onRenamePartner }: Ward
                   type="button"
                   role="tab"
                   aria-selected={isSelected}
-                  onClick={() => setActiveTab(tab.id)}
+                  onClick={() => handleSelectTab(tab.id)}
                   className={`h-11 min-w-11 shrink-0 border-b-[1.5px] text-center font-semibold tracking-[-0.01em] transition-colors sm:h-10 sm:min-w-0 ${
                     isSelected
                       ? 'border-[var(--lp-sheet-ink)] text-[var(--lp-sheet-ink)]'
@@ -461,21 +600,21 @@ export function WardrobeSheet({ onClose, onOutfitChange, onRenamePartner }: Ward
                 title="Skin tone"
                 labelPrefix="Skin tone"
                 items={WARDROBE_CATALOG.skinTones}
-                selectedId={outfit.skinTone}
+                selectedId={validatedOutfit.skinTone}
                 onSelect={(id) => handleSelectPart('skinTone', id)}
               />
               <ColorRow
                 title="Hair color"
                 labelPrefix="Hair color"
                 items={WARDROBE_CATALOG.hairColors}
-                selectedId={outfit.hairColor}
+                selectedId={validatedOutfit.hairColor}
                 onSelect={(id) => handleSelectPart('hairColor', id)}
               />
               <div>
                 <p className={GROUP_TITLE}>Hair style</p>
                 <div className="grid grid-cols-3 gap-1">
-                  {WARDROBE_CATALOG.hairStyles.map((style) => {
-                    const active = outfit.hairStyle === style.id;
+                  {hairStyles.map((style) => {
+                    const active = validatedOutfit.hairStyle === style.id;
                     return (
                       <button
                         key={style.id}
@@ -498,67 +637,107 @@ export function WardrobeSheet({ onClose, onOutfitChange, onRenamePartner }: Ward
           )}
 
           {activeTab === 'tops' && (
-            <GarmentGrid
-              items={WARDROBE_CATALOG.tops}
-              selectedId={outfit.top}
-              onSelect={(id) => handleSelectPart('top', id)}
-            />
+            <div>
+              <GroupFilterBar selected={groupFilter} onSelect={setGroupFilter} />
+              <GarmentGrid
+                items={filteredTops}
+                selectedId={validatedOutfit.top}
+                onSelect={(id) => handleSelectPart('top', id)}
+                emptyMessage={
+                  groupFilter === 'all'
+                    ? 'No tops available yet.'
+                    : `No tops in ${WARDROBE_GROUP_LABELS[groupFilter]} yet.`
+                }
+              />
+            </div>
           )}
 
           {activeTab === 'bottoms' && (
-            <GarmentGrid
-              items={WARDROBE_CATALOG.bottoms}
-              selectedId={outfit.bottom}
-              onSelect={(id) => handleSelectPart('bottom', id)}
-            />
+            <div>
+              <GroupFilterBar selected={groupFilter} onSelect={setGroupFilter} />
+              <GarmentGrid
+                items={filteredBottoms}
+                selectedId={validatedOutfit.bottom}
+                onSelect={(id) => handleSelectPart('bottom', id)}
+                emptyMessage={
+                  groupFilter === 'all'
+                    ? 'No bottoms available yet.'
+                    : `No bottoms in ${WARDROBE_GROUP_LABELS[groupFilter]} yet.`
+                }
+              />
+            </div>
           )}
 
           {activeTab === 'accessories' && (
-            <GarmentGrid
-              items={WARDROBE_CATALOG.accessories}
-              selectedId={outfit.accessory}
-              onSelect={(id) => handleSelectPart('accessory', id)}
-            />
+            <div>
+              <GroupFilterBar selected={groupFilter} onSelect={setGroupFilter} />
+              <GarmentGrid
+                items={filteredAccessories}
+                selectedId={validatedOutfit.accessory}
+                onSelect={(id) => handleSelectPart('accessory', id)}
+                emptyMessage={
+                  groupFilter === 'all'
+                    ? 'No accessories available yet.'
+                    : `No accessories in ${WARDROBE_GROUP_LABELS[groupFilter]} yet.`
+                }
+              />
+            </div>
           )}
 
           {activeTab === 'sets' && (
-            <div className="-mt-2 divide-y divide-[var(--lp-sheet-border)]">
-              {WARDROBE_CATALOG.sets.map((preset) => {
-                const isMatching =
-                  outfit.top === preset.outfit.top &&
-                  outfit.bottom === preset.outfit.bottom &&
-                  outfit.accessory === preset.outfit.accessory &&
-                  outfit.hairStyle === preset.outfit.hairStyle;
+            <div>
+              <GroupFilterBar selected={groupFilter} onSelect={setGroupFilter} />
+              {filteredSets.length === 0 ? (
+                <p
+                  role="status"
+                  className="rounded-2xl bg-[var(--lp-sheet-card)] px-4 py-6 text-center text-xs text-[var(--lp-sheet-muted)]"
+                >
+                  {groupFilter === 'all'
+                    ? 'No sets available yet.'
+                    : `No sets in ${WARDROBE_GROUP_LABELS[groupFilter]} yet.`}
+                </p>
+              ) : (
+                <div className="-mt-2 divide-y divide-[var(--lp-sheet-border)]">
+                  {filteredSets.map((catalogSet) => {
+                    const preset = WARDROBE_CATALOG.sets.find((p) => p.id === catalogSet.id);
+                    const { description, swatches } = describeCatalogSet(catalogSet);
+                    const isMatching =
+                      validatedOutfit.top === catalogSet.top &&
+                      validatedOutfit.bottom === catalogSet.bottom &&
+                      validatedOutfit.accessory === catalogSet.accessory &&
+                      (!preset || validatedOutfit.hairStyle === preset.outfit.hairStyle);
 
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => handleSelectPreset(preset.id)}
-                    aria-pressed={isMatching}
-                    className="flex w-full items-center gap-3 py-3 text-left"
-                  >
-                    <span aria-hidden="true" className="flex shrink-0 -space-x-2">
-                      {preset.swatches.map((hex, index) => (
-                        <span
-                          key={`${preset.id}-${index}`}
-                          className="h-7 w-7 rounded-full shadow-[0_0_0_2px_var(--lp-sheet-bg)]"
-                          style={{ backgroundColor: hex }}
-                        />
-                      ))}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="flex items-center gap-1.5 text-[13px] font-semibold tracking-[-0.01em]">
-                        {preset.label}
-                        {isMatching && <CheckIcon size={14} />}
-                      </span>
-                      <span className="mt-0.5 block text-xs text-balance text-[var(--lp-sheet-muted)]">
-                        {preset.description}
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
+                    return (
+                      <button
+                        key={catalogSet.id}
+                        type="button"
+                        onClick={() => handleSelectPreset(catalogSet.id)}
+                        aria-pressed={isMatching}
+                        className="flex w-full items-center gap-3 py-3 text-left"
+                      >
+                        <span aria-hidden="true" className="flex shrink-0 -space-x-2">
+                          {swatches.map((hex, index) => (
+                            <span
+                              key={`${catalogSet.id}-${index}`}
+                              className="h-7 w-7 rounded-full shadow-[0_0_0_2px_var(--lp-sheet-bg)]"
+                              style={{ backgroundColor: hex }}
+                            />
+                          ))}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-1.5 text-[13px] font-semibold tracking-[-0.01em]">
+                            {catalogSet.label}
+                            {isMatching && <CheckIcon size={14} />}
+                          </span>
+                          <span className="mt-0.5 block text-xs text-balance text-[var(--lp-sheet-muted)]">
+                            {description}
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </div>

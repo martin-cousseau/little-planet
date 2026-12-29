@@ -6,6 +6,15 @@
  */
 
 import {
+  getCatalogItem,
+  getHairFrontSheetUrl,
+  getLayerSheetUrl,
+  getWardrobeCatalog,
+  WARDROBE_COMPOSITE_ORDER,
+  type CompositeLayer,
+  type WardrobeCatalog,
+} from '@/data/wardrobeCatalog';
+import {
   createCanvas,
   isValidNb3Sheet,
   loadImage,
@@ -24,6 +33,8 @@ import {
 } from './paperDoll';
 import type { AvatarPresentation, OutfitConfig as EngineOutfit } from './types';
 
+export { WARDROBE_COMPOSITE_ORDER, type CompositeLayer };
+
 export type Nb3Region = 'none' | 'skin' | 'hair' | 'top' | 'bottom';
 
 export const NB3_HAIR_STYLES = [
@@ -33,40 +44,24 @@ export const NB3_HAIR_STYLES = [
   'high-bun',
   'curly-puff',
   'side-part',
+  'short-curly',
 ] as const;
 
 export type Nb3HairStyle = (typeof NB3_HAIR_STYLES)[number];
 
-const FEMALE_HAIR_SHEET_URLS: Readonly<Record<Nb3HairStyle, string>> = {
-  'soft-bob': NB3_FEMALE_SHEET_URL,
-  'wavy-long': '/assets/characters/hair/female_wavy_long_nb3_4x3.png',
-  'messy-crop': '/assets/characters/hair/female_messy_crop_nb3_4x3.png',
-  'high-bun': '/assets/characters/hair/female_high_bun_nb3_4x3.png',
-  'curly-puff': '/assets/characters/hair/female_curly_puff_nb3_4x3.png',
-  'side-part': '/assets/characters/hair/female_side_part_nb3_4x3.png',
-};
-
-const MALE_HAIR_SHEET_URLS: Readonly<Record<Nb3HairStyle, string>> = {
-  'messy-crop': NB3_MALE_SHEET_URL,
-  'soft-bob': '/assets/characters/hair/male_soft_bob_nb3_4x3.png',
-  'wavy-long': '/assets/characters/hair/male_wavy_long_nb3_4x3.png',
-  'high-bun': '/assets/characters/hair/male_high_bun_nb3_4x3.png',
-  'curly-puff': '/assets/characters/hair/male_curly_puff_nb3_4x3.png',
-  'side-part': '/assets/characters/hair/male_side_part_nb3_4x3.png',
-};
-
 /**
- * Resolves the NB3 4x3 sprite-sheet URL for a presentation + hair style.
- * Falls back to the presentation's base sheet when the hair style is missing or unknown.
+ * Resolves the NB3 4x3 sprite-sheet URL for a presentation + hair style from the
+ * wardrobe catalog. Falls back to the presentation's base sheet when the hair style
+ * is missing, unknown, or omits a sheet for that presentation (e.g. male `short-curly`).
  */
 export function resolveNb3BaseSheetUrl(
   presentation: AvatarPresentation,
   hairStyle?: string | null,
+  catalog: WardrobeCatalog = getWardrobeCatalog(),
 ): string {
   const baseUrl = presentation === 'female' ? NB3_FEMALE_SHEET_URL : NB3_MALE_SHEET_URL;
   if (!hairStyle) return baseUrl;
-  const table = presentation === 'female' ? FEMALE_HAIR_SHEET_URLS : MALE_HAIR_SHEET_URLS;
-  return Object.hasOwn(table, hairStyle) ? table[hairStyle as Nb3HairStyle] : baseUrl;
+  return getLayerSheetUrl('hair', hairStyle, presentation, catalog) ?? baseUrl;
 }
 
 /** Accepts either a store `OutfitConfig` or an engine `OutfitConfig`. */
@@ -80,6 +75,7 @@ export interface Nb3RecolorOutfit {
   top?: string;
   bottom?: string;
   pants?: string;
+  shoes?: string | null;
   accessory?: string | null;
   hat?: string | null;
   palette?: Record<string, string>;
@@ -89,12 +85,63 @@ export interface Nb3RecolorPalette {
   presentation: AvatarPresentation;
   skinHex: string;
   hairHex: string;
+  topId: string;
   topHex: string;
+  bottomId: string;
   bottomHex: string;
+  shoesId: string;
   hairStyle: string;
   accessory: string;
   accessoryHex: string;
   accessoryAccentHex: string;
+}
+
+export interface Nb3LoadedLayerKey {
+  bottom?: string | null;
+  top?: string | null;
+  shoes?: string | null;
+  hairFront?: string | null;
+  accessory?: string | null;
+}
+
+export interface Nb3OutfitLayerUrls {
+  presentation: AvatarPresentation;
+  hairBase: string;
+  bottom: string | null;
+  top: string | null;
+  shoes: string | null;
+  hairFront: string | null;
+  accessory: string | null;
+}
+
+export interface Nb3LayerSheets {
+  bottom?: SpriteImage | null;
+  top?: SpriteImage | null;
+  shoes?: SpriteImage | null;
+  hairFront?: SpriteImage | null;
+  accessory?: SpriteImage | null;
+}
+
+export interface Nb3LayerBuffers {
+  hairBase: Uint8ClampedArray;
+  bottom?: Uint8ClampedArray | null;
+  top?: Uint8ClampedArray | null;
+  shoes?: Uint8ClampedArray | null;
+  hairFront?: Uint8ClampedArray | null;
+  accessory?: Uint8ClampedArray | null;
+}
+
+export interface Nb3CompositeResult {
+  data: Uint8ClampedArray;
+  appliedLayers: CompositeLayer[];
+  usedProceduralAccessory: boolean;
+}
+
+export interface Nb3RecolorOptions {
+  /** Skip recoloring the painted top region on `hairBase` when an NB3 top patch replaces it. */
+  skipTop?: boolean;
+  /** Skip recoloring the painted bottom region on `hairBase` when an NB3 bottom patch replaces it. */
+  skipBottom?: boolean;
 }
 
 const SKIN_HEX: Readonly<Record<string, string>> = {
@@ -159,10 +206,11 @@ function lookupHex(
   return fallback;
 }
 
-/** Resolves any store or engine outfit object into concrete NB3 recolor hexes and accessories. */
+/** Resolves any store or engine outfit object into concrete NB3 recolor hexes, item IDs, and accessories. */
 export function resolveNb3RecolorPalette(
   outfit: Nb3RecolorOutfit | EngineOutfit,
   presentationOverride?: AvatarPresentation,
+  catalog: WardrobeCatalog = getWardrobeCatalog(),
 ): Nb3RecolorPalette {
   const src = outfit as Nb3RecolorOutfit;
   const presentation = presentationOverride ?? resolveNb3Presentation(src);
@@ -171,43 +219,94 @@ export function resolveNb3RecolorPalette(
   const defaultHairStyle = presentation === 'female' ? 'soft-bob' : 'messy-crop';
   const rawHairStyle = src.hairStyle ?? src.hair;
   const hairStyle = rawHairStyle && rawHairStyle.length > 0 ? rawHairStyle : defaultHairStyle;
-  const topId = src.top;
-  const bottomId = src.bottom ?? src.pants;
+  const topId = src.top ?? '';
+  const bottomId = src.bottom ?? src.pants ?? '';
+  const shoesId = src.shoes ?? '';
   const accessoryId = src.hat === 'beret' ? 'beret' : (src.accessory ?? 'none');
   const accessoryEntry = ACCESSORY_COLORS[accessoryId] ?? ACCESSORY_COLORS.none!;
+
+  const catalogTopHex = getCatalogItem('top', topId, catalog)?.paletteHint;
+  const catalogBottomHex = getCatalogItem('bottom', bottomId, catalog)?.paletteHint;
+  const catalogAccessoryHex = getCatalogItem('accessory', accessoryId, catalog)?.paletteHint;
 
   return {
     presentation,
     skinHex: lookupHex(SKIN_HEX, palette?.skin, skinId, '#EFC9AC'),
     hairHex: lookupHex(HAIR_HEX, palette?.hair, src.hairColor, '#38251F'),
-    topHex: lookupHex(TOP_HEX, palette?.top, topId, '#EAE0D0'),
-    bottomHex: lookupHex(BOTTOM_HEX, palette?.pants, bottomId, '#3B3635'),
+    topId,
+    topHex: lookupHex(TOP_HEX, palette?.top ?? catalogTopHex, topId, '#EAE0D0'),
+    bottomId,
+    bottomHex: lookupHex(BOTTOM_HEX, palette?.pants ?? catalogBottomHex, bottomId, '#3B3635'),
+    shoesId,
     hairStyle,
     accessory: accessoryId || 'none',
-    accessoryHex: isHexColor(palette?.hat) && accessoryId === 'beret'
-      ? palette.hat
-      : isHexColor(palette?.accessory) && accessoryId !== 'none'
-        ? palette.accessory
-        : accessoryEntry.hex,
+    accessoryHex:
+      isHexColor(palette?.hat) && accessoryId === 'beret'
+        ? palette.hat
+        : isHexColor(palette?.accessory) && accessoryId !== 'none'
+          ? palette.accessory
+          : isHexColor(catalogAccessoryHex) && accessoryId !== 'none'
+            ? catalogAccessoryHex
+            : accessoryEntry.hex,
     accessoryAccentHex: accessoryEntry.accentHex,
   };
 }
 
-/** Deterministic cache key for any NB3 outfit combination. */
+/**
+ * Resolves every NB3 layer sheet URL registered in the wardrobe catalog for an outfit.
+ * Slots without an NB3 patch for the presentation resolve to `null` and fall back cleanly.
+ */
+export function resolveNb3OutfitLayerUrls(
+  outfit: Nb3RecolorOutfit | EngineOutfit,
+  presentationOverride?: AvatarPresentation,
+  catalog: WardrobeCatalog = getWardrobeCatalog(),
+): Nb3OutfitLayerUrls {
+  const palette = resolveNb3RecolorPalette(outfit, presentationOverride, catalog);
+  const pres = palette.presentation;
+  return {
+    presentation: pres,
+    hairBase: resolveNb3BaseSheetUrl(pres, palette.hairStyle, catalog),
+    bottom: getLayerSheetUrl('bottom', palette.bottomId, pres, catalog),
+    top: getLayerSheetUrl('top', palette.topId, pres, catalog),
+    shoes: palette.shoesId ? getLayerSheetUrl('shoes', palette.shoesId, pres, catalog) : null,
+    hairFront: getHairFrontSheetUrl(palette.hairStyle, pres, catalog),
+    accessory:
+      palette.accessory !== 'none'
+        ? getLayerSheetUrl('accessory', palette.accessory, pres, catalog)
+        : null,
+  };
+}
+
+/**
+ * Deterministic cache key for any NB3 outfit combination, keying on full item IDs,
+ * palette colors, hair style, presentation, and optionally which layer sheets are loaded.
+ */
 export function nb3OutfitCacheKey(
   outfit: Nb3RecolorOutfit | EngineOutfit,
   presentationOverride?: AvatarPresentation,
+  loadedLayers?: Nb3LoadedLayerKey,
 ): string {
   const p = resolveNb3RecolorPalette(outfit, presentationOverride);
-  return [
+  const parts = [
     p.presentation,
+    p.hairStyle,
     p.skinHex.toLowerCase(),
     p.hairHex.toLowerCase(),
-    p.topHex.toLowerCase(),
-    p.bottomHex.toLowerCase(),
-    p.hairStyle,
-    p.accessory,
-  ].join('|');
+    `${p.topId}:${p.topHex.toLowerCase()}`,
+    `${p.bottomId}:${p.bottomHex.toLowerCase()}`,
+    p.shoesId,
+    `${p.accessory}:${p.accessoryHex.toLowerCase()}`,
+  ];
+  if (loadedLayers) {
+    const tags: string[] = [];
+    if (loadedLayers.bottom) tags.push(`bottom=${loadedLayers.bottom}`);
+    if (loadedLayers.top) tags.push(`top=${loadedLayers.top}`);
+    if (loadedLayers.shoes) tags.push(`shoes=${loadedLayers.shoes}`);
+    if (loadedLayers.hairFront) tags.push(`hairFront=${loadedLayers.hairFront}`);
+    if (loadedLayers.accessory) tags.push(`accessory=${loadedLayers.accessory}`);
+    if (tags.length > 0) parts.push(`layers[${tags.join(',')}]`);
+  }
+  return parts.join('|');
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -566,6 +665,9 @@ function recolorSample(
 /**
  * Pure RGBA buffer recolorer. Mutates `data` in place, preserving alpha on every
  * pixel so characters stay 100% opaque. Works in Node tests and browsers alike.
+ * When `skipTop` or `skipBottom` is set (because an NB3 garment layer sheet is
+ * replacing that slot), recoloring is skipped for that region while skin and hair
+ * continue to recolor normally.
  */
 export function recolorNb3Pixels(
   data: Uint8ClampedArray,
@@ -574,6 +676,7 @@ export function recolorNb3Pixels(
   palette: Nb3RecolorPalette,
   cellOffsetX = 0,
   cellOffsetY = 0,
+  options?: Nb3RecolorOptions,
 ): Uint8ClampedArray {
   const targets: Record<Exclude<Nb3Region, 'none'>, [number, number, number]> = {
     skin: hexToHsl(palette.skinHex),
@@ -581,6 +684,8 @@ export function recolorNb3Pixels(
     top: hexToHsl(palette.topHex),
     bottom: hexToHsl(palette.bottomHex),
   };
+  const skipTop = Boolean(options?.skipTop);
+  const skipBottom = Boolean(options?.skipBottom);
 
   for (let py = 0; py < height; py++) {
     const sheetY = py + cellOffsetY;
@@ -595,6 +700,8 @@ export function recolorNb3Pixels(
       const [h, s, l] = rgbToHsl(data[idx]!, data[idx + 1]!, data[idx + 2]!);
       const region = classifyNb3Pixel(palette.presentation, lx, ly, row, h, s, l);
       if (region === 'none') continue;
+      if (region === 'top' && skipTop) continue;
+      if (region === 'bottom' && skipBottom) continue;
       const [nr, ng, nb] = recolorSample(region, palette.presentation, s, l, targets[region]);
       data[idx] = nr;
       data[idx + 1] = ng;
@@ -602,6 +709,153 @@ export function recolorNb3Pixels(
     }
   }
   return data;
+}
+
+/** Straight-alpha Porter-Duff `source-over` composite of `src` onto `dst` in place. */
+export function compositeAlphaOver(
+  dst: Uint8ClampedArray,
+  src: Uint8ClampedArray,
+): Uint8ClampedArray {
+  const len = Math.min(dst.length, src.length);
+  for (let i = 0; i < len; i += 4) {
+    const sa = src[i + 3]!;
+    if (sa === 0) continue;
+    const sr = src[i]!;
+    const sg = src[i + 1]!;
+    const sb = src[i + 2]!;
+    const da = dst[i + 3]!;
+    if (sa === 255 || da === 0) {
+      dst[i] = sr;
+      dst[i + 1] = sg;
+      dst[i + 2] = sb;
+      dst[i + 3] = sa;
+      continue;
+    }
+    const saF = sa / 255;
+    const daF = da / 255;
+    const invSa = 1 - saF;
+    const outA = saF + daF * invSa;
+    dst[i] = Math.round((sr * saF + dst[i]! * daF * invSa) / outA);
+    dst[i + 1] = Math.round((sg * saF + dst[i + 1]! * daF * invSa) / outA);
+    dst[i + 2] = Math.round((sb * saF + dst[i + 2]! * daF * invSa) / outA);
+    dst[i + 3] = Math.round(outA * 255);
+  }
+  return dst;
+}
+
+/**
+ * Restores pixels from the already-recolored `hairBase` onto `dst`, masked by the
+ * alpha channel of `hairFrontMatte`, so long hair stays in front of NB3 tops.
+ */
+export function compositeHairFrontMatte(
+  dst: Uint8ClampedArray,
+  recoloredHairBase: Uint8ClampedArray,
+  hairFrontMatte: Uint8ClampedArray,
+): Uint8ClampedArray {
+  const len = Math.min(dst.length, recoloredHairBase.length, hairFrontMatte.length);
+  for (let i = 0; i < len; i += 4) {
+    const ma = hairFrontMatte[i + 3]!;
+    if (ma === 0) continue;
+    const ha = recoloredHairBase[i + 3]!;
+    if (ha === 0) continue;
+    const sa = ma === 255 ? ha : Math.round((ha * ma) / 255);
+    if (sa === 0) continue;
+    const sr = recoloredHairBase[i]!;
+    const sg = recoloredHairBase[i + 1]!;
+    const sb = recoloredHairBase[i + 2]!;
+    const da = dst[i + 3]!;
+    if (sa === 255 || da === 0) {
+      dst[i] = sr;
+      dst[i + 1] = sg;
+      dst[i + 2] = sb;
+      dst[i + 3] = sa;
+      continue;
+    }
+    const saF = sa / 255;
+    const daF = da / 255;
+    const invSa = 1 - saF;
+    const outA = saF + daF * invSa;
+    dst[i] = Math.round((sr * saF + dst[i]! * daF * invSa) / outA);
+    dst[i + 1] = Math.round((sg * saF + dst[i + 1]! * daF * invSa) / outA);
+    dst[i + 2] = Math.round((sb * saF + dst[i + 2]! * daF * invSa) / outA);
+    dst[i + 3] = Math.round(outA * 255);
+  }
+  return dst;
+}
+
+/**
+ * Pure deterministic NB3 layered compositor. Applies layers in the exact canonical
+ * `WARDROBE_COMPOSITE_ORDER`:
+ *   1. hairBase  — skin + hair recolor; top/bottom recolor only when no NB3 patch replaces them
+ *   2. bottom    — NB3 bottom region patch, if present
+ *   3. top       — NB3 top region patch, if present
+ *   4. shoes     — NB3 shoe patch, if present
+ *   5. hairFront — recolored hairBase pixels masked by hairFront alpha matte
+ *   6. accessory — NB3 accessory patch if present, else sets `usedProceduralAccessory`
+ */
+export function compositeNb3LayerBuffers(
+  buffers: Nb3LayerBuffers,
+  width: number,
+  height: number,
+  palette: Nb3RecolorPalette,
+  cellOffsetX = 0,
+  cellOffsetY = 0,
+): Nb3CompositeResult {
+  const recoloredHairBase = new Uint8ClampedArray(buffers.hairBase);
+  recolorNb3Pixels(recoloredHairBase, width, height, palette, cellOffsetX, cellOffsetY, {
+    skipTop: Boolean(buffers.top),
+    skipBottom: Boolean(buffers.bottom),
+  });
+
+  const out = new Uint8ClampedArray(recoloredHairBase);
+  const appliedLayers: CompositeLayer[] = [];
+  let usedProceduralAccessory = false;
+
+  for (const layer of WARDROBE_COMPOSITE_ORDER) {
+    switch (layer) {
+      case 'hairBase':
+        appliedLayers.push('hairBase');
+        break;
+      case 'bottom':
+        if (buffers.bottom) {
+          compositeAlphaOver(out, buffers.bottom);
+          appliedLayers.push('bottom');
+        }
+        break;
+      case 'top':
+        if (buffers.top) {
+          compositeAlphaOver(out, buffers.top);
+          appliedLayers.push('top');
+        }
+        break;
+      case 'shoes':
+        if (buffers.shoes) {
+          compositeAlphaOver(out, buffers.shoes);
+          appliedLayers.push('shoes');
+        }
+        break;
+      case 'hairFront':
+        if (buffers.hairFront) {
+          compositeHairFrontMatte(out, recoloredHairBase, buffers.hairFront);
+          appliedLayers.push('hairFront');
+        }
+        break;
+      case 'accessory':
+        if (buffers.accessory) {
+          compositeAlphaOver(out, buffers.accessory);
+          appliedLayers.push('accessory');
+        } else if (palette.accessory !== 'none') {
+          usedProceduralAccessory = true;
+        }
+        break;
+    }
+  }
+
+  return {
+    data: out,
+    appliedLayers,
+    usedProceduralAccessory,
+  };
 }
 
 /**
@@ -1044,12 +1298,109 @@ export function drawNb3Accessories(
   ctx.restore();
 }
 
-// --- LRU Caches -------------------------------------------------------------
+// --- Layered Canvas2D Composition & LRU Caches ------------------------------
 
-const DEFAULT_CACHE_LIMIT = 16;
-const PREVIEW_CACHE_LIMIT = 32;
+export const DEFAULT_NB3_SHEET_CACHE_LIMIT = 32;
+const PREVIEW_CACHE_LIMIT = 48;
 
 type CachedCanvas = HTMLCanvasElement | OffscreenCanvas;
+
+function hasAnyLayerSheet(layers?: Nb3LayerSheets): boolean {
+  return Boolean(
+    layers?.bottom || layers?.top || layers?.shoes || layers?.hairFront || layers?.accessory,
+  );
+}
+
+function drawSpriteRegion(
+  ctx: PixelContext,
+  sheet: SpriteImage,
+  width: number,
+  height: number,
+  cropCell: boolean,
+): void {
+  if (cropCell) {
+    ctx.drawImage(sheet, 0, 0, width, height, 0, 0, width, height);
+  } else {
+    ctx.drawImage(sheet, 0, 0, width, height);
+  }
+}
+
+/**
+ * Composites `baseSheet` + optional NB3 layer sheets onto `ctx` in exact
+ * `WARDROBE_COMPOSITE_ORDER`. Returns `false` if `baseSheet` painted nothing
+ * (preserving LIT-147 so blank/un-decoded sheets are never displayed or cached).
+ */
+function compositeNb3SheetsOnCanvas(
+  ctx: PixelContext,
+  baseSheet: SpriteImage,
+  width: number,
+  height: number,
+  palette: Nb3RecolorPalette,
+  layers: Nb3LayerSheets | undefined,
+  cols: number,
+  rows: number,
+  canvasFactory: typeof createCanvas,
+  cropCell: boolean,
+): boolean {
+  ctx.imageSmoothingEnabled = false;
+  ctx.clearRect(0, 0, width, height);
+  drawSpriteRegion(ctx, baseSheet, width, height, cropCell);
+
+  let baseImg: ImageData;
+  try {
+    baseImg = ctx.getImageData(0, 0, width, height);
+  } catch {
+    return false;
+  }
+  // Never show or cache an avatar whose base sheet drew nothing (LIT-147).
+  if (isBlank(baseImg.data)) return false;
+
+  if (!hasAnyLayerSheet(layers)) {
+    recolorNb3Pixels(baseImg.data, width, height, palette, 0, 0);
+    ctx.putImageData(baseImg, 0, 0);
+    drawNb3Accessories(ctx, palette, cols, rows);
+    return true;
+  }
+
+  const scratch = canvasFactory(width, height);
+  const scratchCtx = getPixelContext(scratch);
+  if (!scratch || !scratchCtx || typeof scratchCtx.getImageData !== 'function') {
+    recolorNb3Pixels(baseImg.data, width, height, palette, 0, 0);
+    ctx.putImageData(baseImg, 0, 0);
+    drawNb3Accessories(ctx, palette, cols, rows);
+    return true;
+  }
+
+  const readLayer = (sheet: SpriteImage | null | undefined): Uint8ClampedArray | null => {
+    if (!sheet) return null;
+    try {
+      scratchCtx.imageSmoothingEnabled = false;
+      scratchCtx.clearRect(0, 0, width, height);
+      drawSpriteRegion(scratchCtx, sheet, width, height, cropCell);
+      return new Uint8ClampedArray(scratchCtx.getImageData(0, 0, width, height).data);
+    } catch {
+      return null;
+    }
+  };
+
+  const buffers: Nb3LayerBuffers = {
+    hairBase: baseImg.data,
+    bottom: readLayer(layers?.bottom),
+    top: readLayer(layers?.top),
+    shoes: readLayer(layers?.shoes),
+    hairFront: readLayer(layers?.hairFront),
+    accessory: readLayer(layers?.accessory),
+  };
+
+  const result = compositeNb3LayerBuffers(buffers, width, height, palette, 0, 0);
+  baseImg.data.set(result.data);
+  ctx.putImageData(baseImg, 0, 0);
+
+  if (result.usedProceduralAccessory) {
+    drawNb3Accessories(ctx, palette, cols, rows);
+  }
+  return true;
+}
 
 function setLru<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
   if (map.has(key)) map.delete(key);
@@ -1062,10 +1413,10 @@ function setLru<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
 }
 
 /**
- * Per-renderer LRU cache of full `288 × 576` immutable NB3 sprite sheets.
- * Keyed on both the outfit cache key AND the source sheet object identity so a
- * temporary fallback base-sheet render is never cached under a decoded hairstyle sheet,
- * and each unique outfit gets its own immutable offscreen canvas for Safari / WebKit safety.
+ * Per-renderer LRU cache of full `288 × 576` immutable composited NB3 sprite sheets.
+ * Keyed on the full outfit (item IDs + colors + presentation + hair style), the
+ * base sheet identity, AND the identities of all loaded NB3 layer sheets so a
+ * pre-load fallback render automatically upgrades once any layer sheet finishes loading.
  */
 export class Nb3OutfitSheetCache {
   private readonly entries = new Map<string, { source: SpriteImage; sheet: CachedCanvas }>();
@@ -1076,7 +1427,7 @@ export class Nb3OutfitSheetCache {
 
   constructor(options: { canvasFactory?: typeof createCanvas; maxEntries?: number } = {}) {
     this.canvasFactory = options.canvasFactory ?? createCanvas;
-    this.maxEntries = options.maxEntries ?? DEFAULT_CACHE_LIMIT;
+    this.maxEntries = options.maxEntries ?? DEFAULT_NB3_SHEET_CACHE_LIMIT;
   }
 
   private sourceId(source: SpriteImage): number {
@@ -1088,9 +1439,25 @@ export class Nb3OutfitSheetCache {
     return id;
   }
 
-  getSheet(baseSheet: SpriteImage, outfit: Nb3RecolorOutfit | EngineOutfit): SpriteImage {
+  private layerKeyFor(layers?: Nb3LayerSheets): Nb3LoadedLayerKey | undefined {
+    if (!hasAnyLayerSheet(layers)) return undefined;
+    return {
+      bottom: layers?.bottom ? String(this.sourceId(layers.bottom)) : null,
+      top: layers?.top ? String(this.sourceId(layers.top)) : null,
+      shoes: layers?.shoes ? String(this.sourceId(layers.shoes)) : null,
+      hairFront: layers?.hairFront ? String(this.sourceId(layers.hairFront)) : null,
+      accessory: layers?.accessory ? String(this.sourceId(layers.accessory)) : null,
+    };
+  }
+
+  getSheet(
+    baseSheet: SpriteImage,
+    outfit: Nb3RecolorOutfit | EngineOutfit,
+    layers?: Nb3LayerSheets,
+  ): SpriteImage {
     const palette = resolveNb3RecolorPalette(outfit);
-    const key = `${nb3OutfitCacheKey(outfit, palette.presentation)}|src:${this.sourceId(baseSheet)}`;
+    const layerKey = this.layerKeyFor(layers);
+    const key = `${nb3OutfitCacheKey(outfit, palette.presentation, layerKey)}|src:${this.sourceId(baseSheet)}`;
     const existing = this.entries.get(key);
     if (existing && existing.source === baseSheet) {
       // Touch for LRU recency.
@@ -1106,23 +1473,28 @@ export class Nb3OutfitSheetCache {
       return baseSheet;
     }
 
-    ctx.imageSmoothingEnabled = false;
-    ctx.clearRect(0, 0, width, height);
-    ctx.drawImage(baseSheet, 0, 0, width, height);
-
-    try {
-      const img = ctx.getImageData(0, 0, width, height);
-      // Not cached, so the next frame tries again.
-      if (isBlank(img.data)) return baseSheet;
-      recolorNb3Pixels(img.data, width, height, palette, 0, 0);
-      ctx.putImageData(img, 0, 0);
-    } catch {
+    const ok = compositeNb3SheetsOnCanvas(
+      ctx,
+      baseSheet,
+      width,
+      height,
+      palette,
+      layers,
+      NB3_SHEET_COLS,
+      NB3_SHEET_ROWS,
+      this.canvasFactory,
+      false,
+    );
+    if (!ok) {
       return baseSheet;
     }
 
-    drawNb3Accessories(ctx, palette, NB3_SHEET_COLS, NB3_SHEET_ROWS);
     setLru(this.entries, key, { source: baseSheet, sheet: canvas }, this.maxEntries);
     return canvas;
+  }
+
+  get size(): number {
+    return this.entries.size;
   }
 
   clear(): void {
@@ -1132,11 +1504,25 @@ export class Nb3OutfitSheetCache {
 
 // --- Preview 96x144 Data-URL Cache (for Nb3CharacterPreview) ----------------
 
+export interface Nb3PreviewLoadOptions {
+  catalog?: WardrobeCatalog;
+  /** Optional progressive callback invoked when base sheet renders before slow layer sheets finish. */
+  onPartial?: (dataUrl: string) => void;
+}
+
 const previewUrlCache = new Map<string, string>();
 const fallbackPreviewCache = new Map<string, string>();
 const sheetPromiseCache = new Map<string, Promise<SpriteImage | null>>();
 const sheetLoadedCache = new Map<string, SpriteImage>();
 let cacheEpoch = 0;
+
+function domCanvasFactory(width: number, height: number): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  return canvas;
+}
 
 function loadSheetByUrl(
   url: string,
@@ -1174,11 +1560,70 @@ function forgetSheet(url: string, sheet: SpriteImage): void {
   sheetPromiseCache.delete(url);
 }
 
+function declaredLayerKey(urls: Nb3OutfitLayerUrls): Nb3LoadedLayerKey | undefined {
+  if (!urls.bottom && !urls.top && !urls.shoes && !urls.hairFront && !urls.accessory) {
+    return undefined;
+  }
+  return {
+    bottom: urls.bottom,
+    top: urls.top,
+    shoes: urls.shoes,
+    hairFront: urls.hairFront,
+    accessory: urls.accessory,
+  };
+}
+
+function readLoadedLayersFromCache(
+  urls: Nb3OutfitLayerUrls,
+  includeHairFront: boolean,
+): {
+  layers: Nb3LayerSheets;
+  allDeclaredLoaded: boolean;
+  loadedKey: Nb3LoadedLayerKey | undefined;
+} {
+  const layers: Nb3LayerSheets = {};
+  const key: Nb3LoadedLayerKey = {};
+  let allDeclaredLoaded = true;
+  let anyLoaded = false;
+
+  const check = (
+    slot: keyof Nb3LayerSheets,
+    url: string | null,
+    enabled = true,
+  ): void => {
+    if (!url || !enabled) return;
+    const loaded = sheetLoadedCache.get(url);
+    if (loaded) {
+      layers[slot] = loaded;
+      key[slot] = url;
+      anyLoaded = true;
+    } else {
+      allDeclaredLoaded = false;
+    }
+  };
+
+  check('bottom', urls.bottom);
+  check('top', urls.top);
+  check('shoes', urls.shoes);
+  check('hairFront', urls.hairFront, includeHairFront);
+  check('accessory', urls.accessory);
+
+  return {
+    layers,
+    allDeclaredLoaded,
+    loadedKey: anyLoaded ? key : undefined,
+  };
+}
+
 /** Renders the preview cell of an already-decoded sheet, or forgets a sheet that draws nothing. */
-function renderLoadedSheet(url: string, palette: Nb3RecolorPalette): string | null {
+function renderLoadedSheet(
+  url: string,
+  palette: Nb3RecolorPalette,
+  layers?: Nb3LayerSheets,
+): string | null {
   const sheet = sheetLoadedCache.get(url);
   if (!sheet) return null;
-  const dataUrl = renderCellDataUrl(sheet, palette);
+  const dataUrl = renderCellDataUrl(sheet, palette, layers);
   if (!dataUrl) forgetSheet(url, sheet);
   return dataUrl;
 }
@@ -1188,18 +1633,23 @@ async function loadAndRenderSheet(
   url: string,
   palette: Nb3RecolorPalette,
   loader: ImageLoader,
+  layers?: Nb3LayerSheets,
 ): Promise<string | null> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const sheet = await loadSheetByUrl(url, loader);
     if (!sheet) return null;
-    const dataUrl = renderCellDataUrl(sheet, palette);
+    const dataUrl = renderCellDataUrl(sheet, palette, layers);
     if (dataUrl) return dataUrl;
     forgetSheet(url, sheet);
   }
   return null;
 }
 
-function renderCellDataUrl(baseSheet: SpriteImage, palette: Nb3RecolorPalette): string | null {
+function renderCellDataUrl(
+  baseSheet: SpriteImage,
+  palette: Nb3RecolorPalette,
+  layers?: Nb3LayerSheets,
+): string | null {
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
   canvas.width = NB3_CELL_WIDTH;
@@ -1207,31 +1657,20 @@ function renderCellDataUrl(baseSheet: SpriteImage, palette: Nb3RecolorPalette): 
   const ctx = canvas.getContext('2d');
   if (!ctx || typeof ctx.getImageData !== 'function') return null;
 
-  ctx.imageSmoothingEnabled = false;
-  ctx.clearRect(0, 0, NB3_CELL_WIDTH, NB3_CELL_HEIGHT);
-  ctx.drawImage(
+  const ok = compositeNb3SheetsOnCanvas(
+    ctx,
     baseSheet,
-    0,
-    0,
     NB3_CELL_WIDTH,
     NB3_CELL_HEIGHT,
-    0,
-    0,
-    NB3_CELL_WIDTH,
-    NB3_CELL_HEIGHT,
+    palette,
+    layers,
+    1,
+    1,
+    domCanvasFactory,
+    true,
   );
+  if (!ok) return null;
 
-  try {
-    const img = ctx.getImageData(0, 0, NB3_CELL_WIDTH, NB3_CELL_HEIGHT);
-    // The accessory is drawn as vectors and would be left floating on its own.
-    if (isBlank(img.data)) return null;
-    recolorNb3Pixels(img.data, NB3_CELL_WIDTH, NB3_CELL_HEIGHT, palette, 0, 0);
-    ctx.putImageData(img, 0, 0);
-  } catch {
-    return null;
-  }
-
-  drawNb3Accessories(ctx, palette, 1, 1);
   try {
     const dataUrl = canvas.toDataURL('image/png');
     return dataUrl.startsWith('data:image/png') ? dataUrl : null;
@@ -1242,62 +1681,92 @@ function renderCellDataUrl(baseSheet: SpriteImage, palette: Nb3RecolorPalette): 
 
 /**
  * Synchronous cache peek so tab switches (`Me` <-> `Partner`) and color edits on
- * already-decoded hairstyle sheets show the recolored preview immediately.
- * Never returns or caches a render produced from a fallback base sheet.
+ * already-decoded hairstyle + layer sheets show the composited preview immediately.
+ * Never returns or caches a render produced from a fallback base sheet or partial layers.
  */
 export function peekNb3PreviewDataUrl(
   outfit: Nb3RecolorOutfit,
   presentation?: AvatarPresentation,
+  catalog: WardrobeCatalog = getWardrobeCatalog(),
 ): string | null {
-  const palette = resolveNb3RecolorPalette(outfit, presentation);
-  const key = nb3OutfitCacheKey(outfit, palette.presentation);
+  const palette = resolveNb3RecolorPalette(outfit, presentation, catalog);
+  const urls = resolveNb3OutfitLayerUrls(outfit, palette.presentation, catalog);
+  const key = nb3OutfitCacheKey(outfit, palette.presentation, declaredLayerKey(urls));
   const hit = previewUrlCache.get(key);
   if (hit) {
     setLru(previewUrlCache, key, hit, PREVIEW_CACHE_LIMIT);
     return hit;
   }
-  const sheetUrl = resolveNb3BaseSheetUrl(palette.presentation, palette.hairStyle);
-  const dataUrl = renderLoadedSheet(sheetUrl, palette);
+  const { layers, allDeclaredLoaded } = readLoadedLayersFromCache(urls, true);
+  if (!allDeclaredLoaded) return null;
+  const dataUrl = renderLoadedSheet(urls.hairBase, palette, hasAnyLayerSheet(layers) ? layers : undefined);
   if (!dataUrl) return null;
   setLru(previewUrlCache, key, dataUrl, PREVIEW_CACHE_LIMIT);
   return dataUrl;
 }
 
 /**
- * Returns a temporary recolored preview from an already-decoded presentation base
- * sheet while a hairstyle-specific sheet is still loading. Never writes into
- * `previewUrlCache` under the hairstyle's outfit key.
+ * Returns a temporary recolored/partially-layered preview from already-decoded sheets
+ * while a hairstyle-specific sheet or catalog garment layer is still loading. Never
+ * writes into `previewUrlCache` under the full outfit key.
  */
 export function peekNb3FallbackPreviewDataUrl(
   outfit: Nb3RecolorOutfit,
   presentation?: AvatarPresentation,
+  catalog: WardrobeCatalog = getWardrobeCatalog(),
 ): string | null {
-  const palette = resolveNb3RecolorPalette(outfit, presentation);
-  const sheetUrl = resolveNb3BaseSheetUrl(palette.presentation, palette.hairStyle);
-  if (sheetLoadedCache.has(sheetUrl)) return null;
+  const palette = resolveNb3RecolorPalette(outfit, presentation, catalog);
+  const urls = resolveNb3OutfitLayerUrls(outfit, palette.presentation, catalog);
+  const fullLoaded = readLoadedLayersFromCache(urls, true);
+  if (sheetLoadedCache.has(urls.hairBase) && fullLoaded.allDeclaredLoaded) {
+    return null;
+  }
+
   const baseUrl = palette.presentation === 'female' ? NB3_FEMALE_SHEET_URL : NB3_MALE_SHEET_URL;
-  if (sheetUrl === baseUrl) return null;
-  if (!sheetLoadedCache.has(baseUrl)) return null;
-  const fallbackKey = `${baseUrl}|${nb3OutfitCacheKey(outfit, palette.presentation)}`;
+  let chosenBaseUrl: string | null = null;
+  let includeHairFront = false;
+  if (sheetLoadedCache.has(urls.hairBase)) {
+    chosenBaseUrl = urls.hairBase;
+    includeHairFront = true;
+  } else if (urls.hairBase !== baseUrl && sheetLoadedCache.has(baseUrl)) {
+    chosenBaseUrl = baseUrl;
+    includeHairFront = false;
+  }
+  if (!chosenBaseUrl) return null;
+
+  const partial = includeHairFront ? fullLoaded : readLoadedLayersFromCache(urls, false);
+  const fallbackKey = `${chosenBaseUrl}|${nb3OutfitCacheKey(outfit, palette.presentation, partial.loadedKey)}`;
   const hit = fallbackPreviewCache.get(fallbackKey);
   if (hit) {
-    setLru(fallbackPreviewCache, fallbackKey, hit, DEFAULT_CACHE_LIMIT);
+    setLru(fallbackPreviewCache, fallbackKey, hit, DEFAULT_NB3_SHEET_CACHE_LIMIT);
     return hit;
   }
-  const dataUrl = renderLoadedSheet(baseUrl, palette);
+  const dataUrl = renderLoadedSheet(
+    chosenBaseUrl,
+    palette,
+    hasAnyLayerSheet(partial.layers) ? partial.layers : undefined,
+  );
   if (!dataUrl) return null;
-  setLru(fallbackPreviewCache, fallbackKey, dataUrl, DEFAULT_CACHE_LIMIT);
+  setLru(fallbackPreviewCache, fallbackKey, dataUrl, DEFAULT_NB3_SHEET_CACHE_LIMIT);
   return dataUrl;
 }
 
-/** Renders (or returns cached) 96×144 cell `(0,0)` PNG data URL for `Nb3CharacterPreview`. */
+/**
+ * Renders (or returns cached) 96×144 cell `(0,0)` PNG data URL for `Nb3CharacterPreview`,
+ * lazy-loading the hairstyle sheet and any NB3 garment/hairFront/accessory layers declared
+ * in the catalog. Falls back cleanly to recolor/procedural rendering when any layer is absent
+ * or fails to load.
+ */
 export async function getNb3PreviewDataUrl(
   outfit: Nb3RecolorOutfit,
   presentation?: AvatarPresentation,
   loader: ImageLoader = loadImage,
+  options?: Nb3PreviewLoadOptions,
 ): Promise<string | null> {
-  const palette = resolveNb3RecolorPalette(outfit, presentation);
-  const key = nb3OutfitCacheKey(outfit, palette.presentation);
+  const catalog = options?.catalog ?? getWardrobeCatalog();
+  const palette = resolveNb3RecolorPalette(outfit, presentation, catalog);
+  const urls = resolveNb3OutfitLayerUrls(outfit, palette.presentation, catalog);
+  const key = nb3OutfitCacheKey(outfit, palette.presentation, declaredLayerKey(urls));
   const cached = previewUrlCache.get(key);
   if (cached) {
     setLru(previewUrlCache, key, cached, PREVIEW_CACHE_LIMIT);
@@ -1305,18 +1774,82 @@ export async function getNb3PreviewDataUrl(
   }
 
   const epoch = cacheEpoch;
-  const sheetUrl = resolveNb3BaseSheetUrl(palette.presentation, palette.hairStyle);
   const baseUrl = palette.presentation === 'female' ? NB3_FEMALE_SHEET_URL : NB3_MALE_SHEET_URL;
 
-  const dataUrl = await loadAndRenderSheet(sheetUrl, palette, loader);
+  const layerEntries: ReadonlyArray<readonly [keyof Nb3LayerSheets, string | null]> = [
+    ['bottom', urls.bottom],
+    ['top', urls.top],
+    ['shoes', urls.shoes],
+    ['hairFront', urls.hairFront],
+    ['accessory', urls.accessory],
+  ];
+  const declaredLayers = layerEntries.filter(
+    (entry): entry is readonly [keyof Nb3LayerSheets, string] => entry[1] !== null,
+  );
+
+  if (declaredLayers.length === 0) {
+    const dataUrl = await loadAndRenderSheet(urls.hairBase, palette, loader);
+    if (dataUrl) {
+      if (epoch === cacheEpoch) setLru(previewUrlCache, key, dataUrl, PREVIEW_CACHE_LIMIT);
+      return dataUrl;
+    }
+    return urls.hairBase === baseUrl ? null : loadAndRenderSheet(baseUrl, palette, loader);
+  }
+
+  // Lazy-load all declared layer sheets in parallel with the base hair sheet.
+  const hairBasePromise = loadSheetByUrl(urls.hairBase, loader);
+  const layerPromises = declaredLayers.map(
+    async ([slot, url]) => [slot, await loadSheetByUrl(url, loader)] as const,
+  );
+
+  // If a progressive callback is supplied and layers are still pending, emit a temporary
+  // render as soon as the base hair sheet decodes.
+  let settledAll = false;
+  if (options?.onPartial) {
+    void hairBasePromise.then((hairImg) => {
+      if (settledAll || !hairImg || epoch !== cacheEpoch) return;
+      const partialLayers = readLoadedLayersFromCache(urls, true);
+      if (partialLayers.allDeclaredLoaded) return;
+      const partialUrl = renderCellDataUrl(
+        hairImg,
+        palette,
+        hasAnyLayerSheet(partialLayers.layers) ? partialLayers.layers : undefined,
+      );
+      if (partialUrl) options.onPartial?.(partialUrl);
+    });
+  }
+
+  const [, loadedPairs] = await Promise.all([hairBasePromise, Promise.all(layerPromises)]);
+  settledAll = true;
+
+  const layers: Nb3LayerSheets = {};
+  let allLayersLoaded = true;
+  for (const [slot, img] of loadedPairs) {
+    if (img) {
+      layers[slot] = img;
+    } else {
+      allLayersLoaded = false;
+    }
+  }
+
+  const activeLayers = hasAnyLayerSheet(layers) ? layers : undefined;
+  const dataUrl = await loadAndRenderSheet(urls.hairBase, palette, loader, activeLayers);
   if (dataUrl) {
-    if (epoch === cacheEpoch) setLru(previewUrlCache, key, dataUrl, PREVIEW_CACHE_LIMIT);
+    if (allLayersLoaded && epoch === cacheEpoch) {
+      setLru(previewUrlCache, key, dataUrl, PREVIEW_CACHE_LIMIT);
+    }
     return dataUrl;
   }
 
-  // Never cache a fallback base-sheet render under the hairstyle outfit key so
-  // the preview always upgrades once the real hairstyle sheet can be loaded.
-  return sheetUrl === baseUrl ? null : loadAndRenderSheet(baseUrl, palette, loader);
+  if (urls.hairBase === baseUrl) return null;
+  // Never apply a hairstyle-specific hairFront matte onto the fallback base hair sheet.
+  const fallbackLayers: Nb3LayerSheets = { ...layers, hairFront: null };
+  return loadAndRenderSheet(
+    baseUrl,
+    palette,
+    loader,
+    hasAnyLayerSheet(fallbackLayers) ? fallbackLayers : undefined,
+  );
 }
 
 /** Clears the preview data-URL and decoded sheet caches (used by tests). */

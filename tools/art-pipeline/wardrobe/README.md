@@ -1,0 +1,203 @@
+# NB3 Wardrobe & Hairstyle Art Pipeline
+
+Pure Python 3 (`Pillow` + `NumPy` only — no SciPy required) post-processing pipeline for converting raw Gemini Nano Banana 3 (NB3) 4×3 character sprite sheets into crisp, rig-aligned `288×576` RGBA wardrobe patches and hairstyle sheets.
+
+## Rig Specification
+
+All processed sheets conform to the Little Planet v2 NB3 4×3 grid:
+
+- **Dimensions:** `288×576` RGBA (`3 columns × 4 rows`, `96×144` px per cell)
+- **Rows (facing directions):**
+  - Row `0`: Front-right (`SE / E / S`)
+  - Row `1`: Front-left (`SW / W`)
+  - Row `2`: Back-left (`NW / N`)
+  - Row `3`: Back-right (`NE`)
+- **Columns (animation frames):**
+  - Col `0`: Idle
+  - Col `1`: Walk A
+  - Col `2`: Walk B (walk cycle `0 → 1 → 0 → 2`)
+- **Foot anchor:** `(48, 138)` per cell, with the lowest opaque foot pixel sitting on row `137` (`±1` px tolerance).
+- **Canonical base sheets:**
+  - `public/assets/characters/male_nb3_4x3.png`
+  - `public/assets/characters/female_nb3_4x3.png`
+
+## Setup
+
+Only Python 3 with `Pillow` and `numpy` is required:
+
+```bash
+python3 -c "import PIL, numpy; print('OK:', PIL.__version__, numpy.__version__)"
+```
+
+Keep raw Gemini downloads in `tools/art-pipeline/raw/` (gitignored).
+
+## Pipeline Architecture
+
+| Module | Responsibility |
+| --- | --- |
+| `constants.py` | Grid/anchor constants, repo-relative path helpers, and pure-NumPy binary morphology + HSL utilities. |
+| `key_and_slice.py` | Border flood-fill + interior magenta (`#FF00FF`) hole keying + 2-pass magenta edge despill, 4×3 slicing, and palette-safe `BOX` downscaling to `288×576` RGBA. |
+| `register.py` | Per-cell pure-NumPy 2D silhouette cross-correlation registration within `±4` px in `x` and `y` against the base sheet, verifying foot baseline (~row `137`) and head alignment. |
+| `regions.py` | Derives `regions.json` from the male and female base sheets and extracts `top`, `bottom`, `shoes`, `hair_front`, `hair`, `full_hair_sheet`, and diff-extracted `accessory` sheets. |
+| `regions.json` | Saved per-presentation, per-cell anatomical landmarks (`neckY`, `waistY`, `hipX`, `leftArmMaxX`, `rightArmMinX`, `handBottomY`, `shoeTopY`, `footY`, `faceBox`, `overlapPx`). |
+| `validate.py` | Enforces exact `288×576` RGBA dimensions, 12 non-empty cells, foot baseline near row `137`, unchanged face & hair pixels (for non-hair slots), and zero magenta fringe. |
+| `catalog.py` | Schema v1 validation and atomic updates for `src/data/wardrobeCatalog.json`. |
+| `process_garment.py` | End-to-end CLI entrypoint with 4-panel visual QA contact sheet rendering. |
+
+## Workflow & CLI Examples
+
+### 1. Rebuild `regions.json` from Base Sheets (if base art ever changes)
+
+```bash
+python3 tools/art-pipeline/wardrobe/regions.py build
+```
+
+### 2. Process a Wardrobe Garment (`top`, `bottom`, `accessory`, `shoes`)
+
+Default output path: `public/assets/characters/wardrobe/{presentation}_{slot}_{itemId}_nb3_4x3.png`.
+
+```bash
+# Process a female top (tee, cardigan, hoodie, etc.)
+python3 tools/art-pipeline/wardrobe/process_garment.py \
+  --input tools/art-pipeline/raw/female_sage_knit_raw.jpeg \
+  --presentation female \
+  --slot top \
+  --item-id sage-knit \
+  --label "Sage Knit" \
+  --group classic \
+  --palette-hint "#5B9E8D" \
+  --contact-sheet tools/art-pipeline/tmp/female_sage_knit_contact.png \
+  --update-catalog
+
+# Process a long coat extending 22 px below the waist
+python3 tools/art-pipeline/wardrobe/process_garment.py \
+  --input tools/art-pipeline/raw/male_trench_coat_raw.jpeg \
+  --presentation male \
+  --slot top \
+  --item-id trench-coat \
+  --group formal \
+  --extend-below 22 \
+  --contact-sheet tools/art-pipeline/tmp/male_trench_coat_contact.png
+
+# Process high-waisted bottoms extending 6 px above the waist
+python3 tools/art-pipeline/wardrobe/process_garment.py \
+  --input tools/art-pipeline/raw/female_high_trousers_raw.jpeg \
+  --presentation female \
+  --slot bottom \
+  --item-id high-trousers \
+  --over-waist 6 \
+  --contact-sheet tools/art-pipeline/tmp/female_high_trousers_contact.png
+
+# Process an accessory extracted by pixel difference against the base sheet
+python3 tools/art-pipeline/wardrobe/process_garment.py \
+  --input tools/art-pipeline/raw/female_round_glasses_raw.jpeg \
+  --presentation female \
+  --slot accessory \
+  --item-id round-glasses \
+  --group classic \
+  --contact-sheet tools/art-pipeline/tmp/female_round_glasses_contact.png
+```
+
+### 3. Process a Full Hairstyle Sheet (`--slot hair-sheet`)
+
+Default output path: `public/assets/characters/hair/{presentation}_{itemId}_nb3_4x3.png`.
+
+```bash
+python3 tools/art-pipeline/wardrobe/process_garment.py \
+  --input tools/art-pipeline/raw/female_short_curly_raw.jpeg \
+  --presentation female \
+  --slot hair-sheet \
+  --item-id short_curly \
+  --contact-sheet tools/art-pipeline/tmp/short-curly-contact.png
+```
+
+To also save the extracted `hair_front` overlap matte alongside the full hair sheet, pass `--hair-front-output <path>`.
+
+### 4. Dry-Run Region Proof (`--slot hair --dry-run`)
+
+Use `--dry-run` with `--contact-sheet` to run keying, registration, extraction, validation, and generate the 4-panel visual QA sheet without writing the output asset or modifying the catalog:
+
+```bash
+python3 tools/art-pipeline/wardrobe/process_garment.py \
+  --input tools/art-pipeline/raw/female_wavy_long_raw.jpeg \
+  --presentation female \
+  --slot hair \
+  --item-id wavy_long_proof \
+  --dry-run \
+  --contact-sheet tools/art-pipeline/tmp/hair-pipeline-proof.png
+```
+
+### 5. Standalone Module CLIs
+
+```bash
+# Key and slice only
+python3 tools/art-pipeline/wardrobe/key_and_slice.py \
+  --input tools/art-pipeline/raw/example_raw.jpeg \
+  --output tools/art-pipeline/tmp/sliced.png
+
+# Register only
+python3 tools/art-pipeline/wardrobe/register.py \
+  --input tools/art-pipeline/tmp/sliced.png \
+  --presentation female \
+  --output tools/art-pipeline/tmp/registered.png
+
+# Validate a processed sheet
+python3 tools/art-pipeline/wardrobe/validate.py \
+  --sheet public/assets/characters/hair/female_short_curly_nb3_4x3.png \
+  --presentation female \
+  --slot hair-sheet
+
+# Validate wardrobeCatalog.json schema
+python3 tools/art-pipeline/wardrobe/catalog.py \
+  --validate src/data/wardrobeCatalog.json
+```
+
+## Region Format (`regions.json`)
+
+Each presentation (`male`, `female`) defines 12 per-cell entries in row-major order (`row` `0..3`, `col` `0..2`):
+
+```json
+{
+  "row": 0,
+  "col": 0,
+  "direction": "front_right",
+  "frame": "idle",
+  "headTopY": 11,
+  "neckY": 50,
+  "waistY": 86,
+  "handBottomY": 102,
+  "hipX": [29, 62],
+  "leftArmMaxX": 28,
+  "rightArmMinX": 63,
+  "shoeTopY": 118,
+  "footY": 137,
+  "faceBox": [36, 24, 61, 49],
+  "overlapPx": 2
+}
+```
+
+- **Neck line (`neckY`):** `y ≈ 47–50` on idle/walk A (`+2–3` px walk-B bob). Everything above remains owned by the hair base sheet.
+- **Waist split (`waistY`):** Male `y ≈ 90–92`, female `y ≈ 86–88` (`+bob`). Adjacent `top` and `bottom` masks overlap by `overlapPx` rows (`2` px by default) across the waist so seams never gap.
+- **Outer hand columns (`leftArmMaxX`, `rightArmMinX`, `handBottomY`):** Columns outside `hipX` down to `handBottomY` belong to `top` and are excluded from `bottom`, preventing bottoms from overwriting sleeves/hands.
+- **Overrides:**
+  - `--extend-below N`: extends `top` downward past `waistY` (coats, tunics, dresses).
+  - `--over-waist N`: extends `bottom` upward above `waistY` (high-waisted trousers, overalls).
+- **Accessories (`--slot accessory`):** Extracted per cell via alpha + RGB Euclidean delta thresholding against the base sheet, 1 px rim-jitter filtering, pure-NumPy connected-component speckle removal, and 1 px dark outline recovery.
+
+## Validation Rules
+
+`validate.py` fails a sheet if any of the following fail:
+
+1. **Format:** Must be exact `288×576` RGBA.
+2. **Occupancy:** All 12 cells (`4×3`) must contain foreground pixels (`alpha > 32`) — for extracted `accessory` and `hair_front` patches, empty back/short-hair cells are permitted when `require_all_cells=False`.
+3. **Foot baseline:** Lowest opaque row in every cell must be within `137 ± 1` px (configurable via `--foot-tolerance`).
+4. **Face & hair preservation:** For `top`, `bottom`, `accessory`, and `shoes` slots, head/hair pixels above `neckY` and front `faceBox` pixels must remain within tolerance of the base sheet.
+5. **Zero magenta fringe:** Both strict LIT-96 magenta (`R > 200, G < 80, B > 200, A > 20`) and softer pink chroma halos (`min(R, B) - G > 60, |R - B| < 75, min(R, B) > 130, A > 20`) must have count `0`.
+
+## Running Tests
+
+Run the deterministic synthetic fixture test suite from the repository root:
+
+```bash
+python3 -m unittest discover -s tools/art-pipeline/wardrobe/tests -v
+```

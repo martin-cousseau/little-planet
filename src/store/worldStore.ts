@@ -3,6 +3,14 @@
  */
 
 import { create } from 'zustand';
+import {
+  getCatalogItem,
+  getCatalogItemAccentHex,
+  getCatalogItemsBySlot,
+  getCatalogSets,
+  type WardrobeGroup,
+  type WardrobeSlot,
+} from '@/data/wardrobeCatalog';
 import { ATRIUM_SPAWNS } from '@/engine/atriumWorld';
 import type {
   CharacterMoodBoost,
@@ -115,12 +123,14 @@ export interface WardrobeSwatchItem {
   label: string;
   hex: string;
   accentHex?: string;
+  group?: WardrobeGroup;
 }
 
 export interface WardrobeOutfitPreset {
   id: string;
   label: string;
   description: string;
+  group: WardrobeGroup;
   swatches: [string, string, string];
   outfit: OutfitConfig;
 }
@@ -171,6 +181,91 @@ export const DEFAULT_OUTFIT: OutfitConfig = {
   accessory: 'none',
 };
 
+interface SetPresetExtras {
+  description: string;
+  swatches: [string, string, string];
+  skinTone?: string;
+  hairStyle?: string;
+  hairColor?: string;
+}
+
+const SET_PRESET_EXTRAS: Readonly<Record<string, SetPresetExtras>> = {
+  'atrium-study': {
+    description: 'Sage knit, charcoal trousers & round glasses',
+    swatches: ['#5B9E8D', '#3B3635', '#D89B62'],
+    skinTone: 'warm-ivory',
+    hairStyle: 'soft-bob',
+    hairColor: 'espresso',
+  },
+  'espresso-barista': {
+    description: 'Cream cardigan, indigo jeans & takeaway cup',
+    swatches: ['#EAE0D0', '#41597A', '#6F4E37'],
+    skinTone: 'warm-honey',
+    hairStyle: 'messy-crop',
+    hairColor: 'chestnut',
+  },
+  'cozy-rainy-day': {
+    description: 'Terracotta hoodie, olive joggers & studio cans',
+    swatches: ['#C46D53', '#5B6B52', '#4A4340'],
+    skinTone: 'golden-tan',
+    hairStyle: 'high-bun',
+    hairColor: 'midnight',
+  },
+  'gallery-stroll': {
+    description: 'Oat turtleneck, pleated skirt & wool beret',
+    swatches: ['#D89B62', '#6E4C52', '#8E4A49'],
+    skinTone: 'porcelain',
+    hairStyle: 'wavy-long',
+    hairColor: 'auburn',
+  },
+};
+
+function catalogSlotToSwatches(slot: WardrobeSlot): WardrobeSwatchItem[] {
+  return getCatalogItemsBySlot(slot).map((item) => {
+    const accentHex = getCatalogItemAccentHex(slot, item.id);
+    return {
+      id: item.id,
+      label: item.label,
+      hex: item.paletteHint,
+      ...(accentHex ? { accentHex } : {}),
+      group: item.group,
+    };
+  });
+}
+
+function catalogSetsToPresets(): WardrobeOutfitPreset[] {
+  return getCatalogSets().map((set) => {
+    const extras = SET_PRESET_EXTRAS[set.id];
+    const topItem = getCatalogItem('top', set.top);
+    const bottomItem = getCatalogItem('bottom', set.bottom);
+    const accessoryItem = getCatalogItem('accessory', set.accessory);
+    const defaultDesc =
+      set.accessory !== 'none' && accessoryItem
+        ? `${topItem?.label ?? set.top}, ${bottomItem?.label ?? set.bottom} & ${accessoryItem.label}`
+        : `${topItem?.label ?? set.top} & ${bottomItem?.label ?? set.bottom}`;
+    const swatches: [string, string, string] = extras?.swatches ?? [
+      topItem?.paletteHint ?? '#EAE0D0',
+      bottomItem?.paletteHint ?? '#3B3635',
+      accessoryItem?.paletteHint ?? '#D8CEC2',
+    ];
+    return {
+      id: set.id,
+      label: set.label,
+      description: extras?.description ?? defaultDesc,
+      group: set.group,
+      swatches,
+      outfit: {
+        skinTone: extras?.skinTone ?? DEFAULT_OUTFIT.skinTone,
+        hairStyle: extras?.hairStyle ?? DEFAULT_OUTFIT.hairStyle,
+        hairColor: extras?.hairColor ?? DEFAULT_OUTFIT.hairColor,
+        top: set.top,
+        bottom: set.bottom,
+        accessory: set.accessory,
+      },
+    };
+  });
+}
+
 export const WARDROBE_CATALOG = {
   skinTones: [
     { id: 'porcelain', label: 'Porcelain', hex: '#F6DFCE' },
@@ -181,14 +276,7 @@ export const WARDROBE_CATALOG = {
     { id: 'deep-espresso', label: 'Deep Umber', hex: '#633B28' },
   ] satisfies WardrobeSwatchItem[],
 
-  hairStyles: [
-    { id: 'soft-bob', label: 'Soft Bob', hex: '#4B322A' },
-    { id: 'wavy-long', label: 'Wavy Long', hex: '#5A3D31' },
-    { id: 'messy-crop', label: 'Messy Crop', hex: '#3B2822' },
-    { id: 'high-bun', label: 'High Bun', hex: '#52382E' },
-    { id: 'curly-puff', label: 'Curly Cloud', hex: '#442E27' },
-    { id: 'side-part', label: 'Side Part', hex: '#604237' },
-  ] satisfies WardrobeSwatchItem[],
+  hairStyles: catalogSlotToSwatches('hair'),
 
   hairColors: [
     { id: 'espresso', label: 'Espresso', hex: '#38251F' },
@@ -199,90 +287,13 @@ export const WARDROBE_CATALOG = {
     { id: 'ash-sage', label: 'Ash Sage', hex: '#71857D' },
   ] satisfies WardrobeSwatchItem[],
 
-  tops: [
-    { id: 'sage-knit', label: 'Sage Knit', hex: '#5B9E8D', accentHex: '#467D6F' },
-    { id: 'cream-cardigan', label: 'Cream Cardigan', hex: '#EAE0D0', accentHex: '#CBBCA8' },
-    { id: 'terracotta-hoodie', label: 'Terracotta Hoodie', hex: '#C46D53', accentHex: '#9C513B' },
-    { id: 'espresso-tee', label: 'Espresso Tee', hex: '#44322C', accentHex: '#2F221E' },
-    { id: 'denim-overshirt', label: 'Denim Overshirt', hex: '#537391', accentHex: '#3D5770' },
-    { id: 'oat-turtleneck', label: 'Oat Turtleneck', hex: '#D89B62', accentHex: '#B67B46' },
-  ] satisfies WardrobeSwatchItem[],
+  tops: catalogSlotToSwatches('top'),
 
-  bottoms: [
-    { id: 'charcoal-trousers', label: 'Charcoal Trousers', hex: '#3B3635', accentHex: '#2A2524' },
-    { id: 'indigo-jeans', label: 'Indigo Jeans', hex: '#41597A', accentHex: '#2F435E' },
-    { id: 'camel-chinos', label: 'Camel Chinos', hex: '#B48D63', accentHex: '#8E6D49' },
-    { id: 'pleated-skirt', label: 'Pleated Skirt', hex: '#6E4C52', accentHex: '#52363B' },
-    { id: 'olive-joggers', label: 'Olive Joggers', hex: '#5B6B52', accentHex: '#45523E' },
-  ] satisfies WardrobeSwatchItem[],
+  bottoms: catalogSlotToSwatches('bottom'),
 
-  accessories: [
-    { id: 'none', label: 'None', hex: '#D8CEC2' },
-    { id: 'round-glasses', label: 'Round Glasses', hex: '#D89B62' },
-    { id: 'headset', label: 'Studio Cans', hex: '#4A4340' },
-    { id: 'beret', label: 'Wool Beret', hex: '#8E4A49' },
-    { id: 'coffee-cup', label: 'Espresso Cup', hex: '#EAE0D0', accentHex: '#6F4E37' },
-    { id: 'scarf', label: 'Knit Scarf', hex: '#5B9E8D', accentHex: '#D89B62' },
-  ] satisfies WardrobeSwatchItem[],
+  accessories: catalogSlotToSwatches('accessory'),
 
-  sets: [
-    {
-      id: 'atrium-study',
-      label: 'Atrium Study',
-      description: 'Sage knit, charcoal trousers & round glasses',
-      swatches: ['#5B9E8D', '#3B3635', '#D89B62'],
-      outfit: {
-        skinTone: 'warm-ivory',
-        hairStyle: 'soft-bob',
-        hairColor: 'espresso',
-        top: 'sage-knit',
-        bottom: 'charcoal-trousers',
-        accessory: 'round-glasses',
-      },
-    },
-    {
-      id: 'espresso-barista',
-      label: 'Espresso Barista',
-      description: 'Cream cardigan, indigo jeans & takeaway cup',
-      swatches: ['#EAE0D0', '#41597A', '#6F4E37'],
-      outfit: {
-        skinTone: 'warm-honey',
-        hairStyle: 'messy-crop',
-        hairColor: 'chestnut',
-        top: 'cream-cardigan',
-        bottom: 'indigo-jeans',
-        accessory: 'coffee-cup',
-      },
-    },
-    {
-      id: 'cozy-rainy-day',
-      label: 'Cozy Rainy Day',
-      description: 'Terracotta hoodie, olive joggers & studio cans',
-      swatches: ['#C46D53', '#5B6B52', '#4A4340'],
-      outfit: {
-        skinTone: 'golden-tan',
-        hairStyle: 'high-bun',
-        hairColor: 'midnight',
-        top: 'terracotta-hoodie',
-        bottom: 'olive-joggers',
-        accessory: 'headset',
-      },
-    },
-    {
-      id: 'gallery-stroll',
-      label: 'Gallery Stroll',
-      description: 'Oat turtleneck, pleated skirt & wool beret',
-      swatches: ['#D89B62', '#6E4C52', '#8E4A49'],
-      outfit: {
-        skinTone: 'porcelain',
-        hairStyle: 'wavy-long',
-        hairColor: 'auburn',
-        top: 'oat-turtleneck',
-        bottom: 'pleated-skirt',
-        accessory: 'beret',
-      },
-    },
-  ] satisfies WardrobeOutfitPreset[],
+  sets: catalogSetsToPresets(),
 };
 
 export const EMOTE_META: Record<EmoteId, EmoteMeta> = {
@@ -812,11 +823,20 @@ export const useWorldStore = create<WorldStore>()((set) => ({
   applyOutfitPreset: (presetId, target = 'me') => {
     const preset = WARDROBE_CATALOG.sets.find((item) => item.id === presetId);
     if (!preset) return;
+    const hasFullExtras = Object.hasOwn(SET_PRESET_EXTRAS, presetId);
     set((state) => {
       const existing = outfitOf(state, target);
+      const baseNext: OutfitConfig = hasFullExtras
+        ? { ...preset.outfit }
+        : {
+            ...existing,
+            top: preset.outfit.top,
+            bottom: preset.outfit.bottom,
+            accessory: preset.outfit.accessory,
+          };
       const next: OutfitConfig = existing.presentation
-        ? { ...preset.outfit, presentation: existing.presentation }
-        : { ...preset.outfit };
+        ? { ...baseNext, presentation: existing.presentation }
+        : baseNext;
       return withOutfit(state, target, next);
     });
   },
