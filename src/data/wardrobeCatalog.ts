@@ -419,13 +419,43 @@ export function getCatalogItemAccentHex(slot: WardrobeSlot, id: string): string 
 }
 
 /** Returns all items for a slot, optionally filtered by style group (`'all'` returns every group). */
+/** True when a catalog item or set lists the given presentation. */
+export function isAvailableForPresentation(
+  entry: { presentations: readonly WardrobePresentation[] },
+  presentation: WardrobePresentation,
+): boolean {
+  return entry.presentations.includes(presentation);
+}
+
+/**
+ * Presentation an outfit renders as, matching `resolveNb3Presentation` in the engine:
+ * an explicit presentation wins, otherwise a pleated skirt implies female and the
+ * default is male.
+ */
+export function resolveOutfitPresentation(
+  outfit: { presentation?: unknown; bottom?: unknown; pants?: unknown } | null | undefined,
+): WardrobePresentation {
+  if (outfit?.presentation === 'female') return 'female';
+  if (outfit?.presentation === 'male') return 'male';
+  const lower = outfit?.pants ?? outfit?.bottom;
+  return lower === 'pleated-skirt' ? 'female' : 'male';
+}
+
+/**
+ * Returns all items for a slot, optionally filtered by style group (`'all'` returns every group)
+ * and by presentation (items whose `presentations` list excludes it are hidden).
+ */
 export function getCatalogItemsBySlot(
   slot: WardrobeSlot,
   group?: WardrobeGroup | 'all',
   catalog: WardrobeCatalog = DEFAULT_WARDROBE_CATALOG,
+  presentation?: WardrobePresentation,
 ): WardrobeCatalogItem[] {
   return catalog.items.filter(
-    (item) => item.slot === slot && (!group || group === 'all' || item.group === group),
+    (item) =>
+      item.slot === slot &&
+      (!group || group === 'all' || item.group === group) &&
+      (!presentation || isAvailableForPresentation(item, presentation)),
   );
 }
 
@@ -433,9 +463,13 @@ export function getCatalogItemsBySlot(
 export function getCatalogSets(
   group?: WardrobeGroup | 'all',
   catalog: WardrobeCatalog = DEFAULT_WARDROBE_CATALOG,
+  presentation?: WardrobePresentation,
 ): WardrobeCatalogSet[] {
-  if (!group || group === 'all') return [...catalog.sets];
-  return catalog.sets.filter((set) => set.group === group);
+  return catalog.sets.filter(
+    (set) =>
+      (!group || group === 'all' || set.group === group) &&
+      (!presentation || isAvailableForPresentation(set, presentation)),
+  );
 }
 
 /** Finds a single catalog item by exact `(slot, id)`, or `null` if absent. */
@@ -481,19 +515,36 @@ export function getHairFrontSheetUrl(
   return typeof url === 'string' && url.trim().length > 0 ? url : null;
 }
 
+function isEquippable(
+  slot: WardrobeSlot,
+  id: string,
+  presentation: WardrobePresentation,
+  catalog: WardrobeCatalog,
+): boolean {
+  const item = getCatalogItem(slot, id, catalog);
+  return item !== null && isAvailableForPresentation(item, presentation);
+}
+
+/**
+ * Resolves one equipped slot id. Unknown ids, and ids whose catalog item is not
+ * offered for `presentation` (for example a male-only jacket on a female avatar),
+ * fall back to `fallbackId` when that is valid for the presentation, then to the
+ * first item of the slot offered for it.
+ */
 function resolveValidSlotId(
   slot: WardrobeSlot,
   candidate: unknown,
   fallbackId: string,
   catalog: WardrobeCatalog,
+  presentation: WardrobePresentation,
 ): string {
   if (typeof candidate === 'string') {
     if (slot === 'accessory' && candidate === 'none') return 'none';
-    if (getCatalogItem(slot, candidate, catalog)) return candidate;
+    if (isEquippable(slot, candidate, presentation, catalog)) return candidate;
   }
   if (slot === 'accessory' && fallbackId === 'none') return 'none';
-  if (getCatalogItem(slot, fallbackId, catalog)) return fallbackId;
-  const first = getCatalogItemsBySlot(slot, undefined, catalog)[0];
+  if (isEquippable(slot, fallbackId, presentation, catalog)) return fallbackId;
+  const first = getCatalogItemsBySlot(slot, undefined, catalog, presentation)[0];
   if (first) return first.id;
   return slot === 'accessory' ? 'none' : fallbackId;
 }
@@ -526,31 +577,6 @@ export function validateEquippedOutfit(
         ? fallback.hairColor
         : DEFAULT_FALLBACK_OUTFIT.hairColor;
 
-  const hairStyle = resolveValidSlotId(
-    'hair',
-    Object.hasOwn(source, 'hairStyle') ? source.hairStyle : undefined,
-    fallback.hairStyle,
-    catalog,
-  );
-  const top = resolveValidSlotId(
-    'top',
-    Object.hasOwn(source, 'top') ? source.top : undefined,
-    fallback.top,
-    catalog,
-  );
-  const bottom = resolveValidSlotId(
-    'bottom',
-    Object.hasOwn(source, 'bottom') ? source.bottom : undefined,
-    fallback.bottom,
-    catalog,
-  );
-  const accessory = resolveValidSlotId(
-    'accessory',
-    Object.hasOwn(source, 'accessory') ? source.accessory : undefined,
-    fallback.accessory,
-    catalog,
-  );
-
   const rawPres = Object.hasOwn(source, 'presentation') ? source.presentation : undefined;
   const presentation: WardrobePresentation | undefined =
     rawPres === 'male' || rawPres === 'female'
@@ -558,6 +584,40 @@ export function validateEquippedOutfit(
       : fallback.presentation === 'male' || fallback.presentation === 'female'
         ? fallback.presentation
         : undefined;
+  const presentationForItems =
+    presentation ??
+    resolveOutfitPresentation({
+      bottom: Object.hasOwn(source, 'bottom') ? source.bottom : fallback.bottom,
+    });
+
+  const hairStyle = resolveValidSlotId(
+    'hair',
+    Object.hasOwn(source, 'hairStyle') ? source.hairStyle : undefined,
+    fallback.hairStyle,
+    catalog,
+    presentationForItems,
+  );
+  const top = resolveValidSlotId(
+    'top',
+    Object.hasOwn(source, 'top') ? source.top : undefined,
+    fallback.top,
+    catalog,
+    presentationForItems,
+  );
+  const bottom = resolveValidSlotId(
+    'bottom',
+    Object.hasOwn(source, 'bottom') ? source.bottom : undefined,
+    fallback.bottom,
+    catalog,
+    presentationForItems,
+  );
+  const accessory = resolveValidSlotId(
+    'accessory',
+    Object.hasOwn(source, 'accessory') ? source.accessory : undefined,
+    fallback.accessory,
+    catalog,
+    presentationForItems,
+  );
 
   return {
     ...(presentation ? { presentation } : {}),

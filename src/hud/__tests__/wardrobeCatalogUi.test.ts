@@ -94,10 +94,14 @@ describe('WardrobeSheet catalog-driven tabs, group filters & Short Curls (LIT-15
         expect(findButton(WARDROBE_GROUP_LABELS[group], filterBar!)).toBeDefined();
       }
 
-      // Every catalog item for the slot is shown under All
-      const expectedItems = getCatalogItemsBySlot(check.slot);
+      // Every catalog item offered for the default (male) presentation is shown under All
+      const expectedItems = getCatalogItemsBySlot(check.slot, undefined, undefined, 'male');
       for (const item of expectedItems) {
         expect(findButton(item.label)).toBeDefined();
+      }
+      if (check.slot === 'top') {
+        expect(findButton('Dinner Jacket')).toBeDefined();
+        expect(findButton('Structured Blazer')).toBeUndefined();
       }
 
       // Filtering by Classic keeps classic items visible
@@ -109,11 +113,16 @@ describe('WardrobeSheet catalog-driven tabs, group filters & Short Curls (LIT-15
       await click(findButton(check.pickLabel)!);
       expect(store().localPlayer.outfit[check.storeKey]).toBe(check.expectedId);
 
-      // Filtering by an empty group (e.g. Formal) renders a clean status empty-state message
+      // Formal: male sees the Dinner Jacket top; bottoms and accessories have no Formal items yet
       await click(findButton('Formal', filterBar!)!);
       expect(findButton(check.pickLabel)).toBeUndefined();
-      const emptyStatus = document.querySelector('[role="status"]');
-      expect(emptyStatus?.textContent).toContain('Formal');
+      if (check.slot === 'top') {
+        expect(findButton('Dinner Jacket')).toBeDefined();
+        expect(findButton('Structured Blazer')).toBeUndefined();
+      } else {
+        const emptyStatus = document.querySelector('[role="status"]');
+        expect(emptyStatus?.textContent).toContain('Formal');
+      }
     }
 
     // Switching to Sets resets the group filter back to All and shows all catalog sets
@@ -162,5 +171,26 @@ describe('WardrobeSheet catalog-driven tabs, group filters & Short Curls (LIT-15
 
     // Body & Hair falls back to Soft Bob as selected
     expect(findButton('Soft Bob')?.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('hides items not offered for the avatar presentation and falls back when switching', async () => {
+    store().setLocalOutfit({ ...DEFAULT_OUTFIT, presentation: 'female', top: 'dinner-jacket' });
+    mounted = await mount(createElement(WardrobeSheet, { onClose: () => {} }));
+
+    // A male-only jacket stored on a female avatar renders as the safe fallback top.
+    const dialog = byLabel('Wardrobe')!;
+    expect(dialog.textContent).toContain('Cream Cardigan');
+    expect(dialog.textContent).not.toContain('Dinner Jacket');
+
+    await click(findTab('Tops'));
+    expect(findButton('Structured Blazer')).toBeDefined();
+    expect(findButton('Dinner Jacket')).toBeUndefined();
+
+    await click(findTab('Body & Hair'));
+    const styleGroup = byLabel('Avatar style')!;
+    await click(findButton('Male', styleGroup)!);
+    await click(findTab('Tops'));
+    expect(findButton('Dinner Jacket')).toBeDefined();
+    expect(findButton('Structured Blazer')).toBeUndefined();
   });
 });

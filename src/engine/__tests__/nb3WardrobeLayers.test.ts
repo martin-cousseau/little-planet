@@ -253,8 +253,9 @@ describe('NB3 layered compositor order, hair-front restoration & fallback', () =
     );
     expect(withTopOnly.appliedLayers).toEqual(['hairBase', 'top']);
     expect(withTopOnly.usedProceduralAccessory).toBe(true);
-    // Uncovered hairBase top pixel (48,65) was NOT recolored because top patch owns the top slot
-    expect(getPixel(withTopOnly.data, NB3_CELL_WIDTH, 48, 65)).toEqual([85, 117, 150, 255]);
+    // Uncovered hairBase top pixel (48,65) is erased because the NB3 top patch owns the top
+    // region (erase-before-paste), so the painted garment can never show around the patch.
+    expect(getPixel(withTopOnly.data, NB3_CELL_WIDTH, 48, 65)).toEqual([0, 0, 0, 0]);
     // Covered top pixel (48,90) shows exact NB3 top patch color
     expect(getPixel(withTopOnly.data, NB3_CELL_WIDTH, 48, 90)).toEqual([10, 220, 30, 255]);
     // Bottom still recolored to indigo because no bottom patch was supplied

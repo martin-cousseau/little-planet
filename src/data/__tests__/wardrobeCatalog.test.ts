@@ -7,6 +7,8 @@ import {
   getLayerSheetUrl,
   getWardrobeCatalog,
   validateEquippedOutfit,
+  isAvailableForPresentation,
+  resolveOutfitPresentation,
   validateWardrobeCatalog,
   WARDROBE_CATALOG_VERSION,
   WARDROBE_COMPOSITE_ORDER,
@@ -326,5 +328,77 @@ describe('wardrobeCatalog lookup, group filtering & Short Curls (LIT-151)', () =
       accessory: 'none',
     });
     expect('presentation' in sanitized).toBe(false);
+  });
+
+  describe('presentation availability', () => {
+    it('lists formal pilots only for their presentation', () => {
+      expect(getCatalogItem('top', 'dinner-jacket')?.presentations).toEqual(['male']);
+      expect(getCatalogItem('top', 'blazer')?.presentations).toEqual(['female']);
+      const maleTops = getCatalogItemsBySlot('top', undefined, undefined, 'male').map((i) => i.id);
+      const femaleTops = getCatalogItemsBySlot('top', undefined, undefined, 'female').map((i) => i.id);
+      expect(maleTops).toContain('dinner-jacket');
+      expect(maleTops).not.toContain('blazer');
+      expect(femaleTops).toContain('blazer');
+      expect(femaleTops).not.toContain('dinner-jacket');
+      expect(getCatalogItemsBySlot('top', 'formal', undefined, 'female').map((i) => i.id)).toEqual([
+        'blazer',
+      ]);
+    });
+
+    it('filters sets by presentation', () => {
+      expect(getCatalogSets(undefined, undefined, 'male')).toHaveLength(getCatalogSets().length);
+      expect(isAvailableForPresentation({ presentations: ['male'] }, 'female')).toBe(false);
+      expect(resolveOutfitPresentation({ bottom: 'pleated-skirt' })).toBe('female');
+      expect(resolveOutfitPresentation({})).toBe('male');
+    });
+
+    it('falls back when a presentation-specific top is equipped on the other presentation', () => {
+      const female = validateEquippedOutfit({
+        presentation: 'female',
+        skinTone: 'warm-ivory',
+        hairStyle: 'soft-bob',
+        hairColor: 'espresso',
+        top: 'dinner-jacket',
+        bottom: 'charcoal-trousers',
+        accessory: 'none',
+      });
+      expect(female.top).toBe('cream-cardigan');
+      expect(female.presentation).toBe('female');
+
+      const male = validateEquippedOutfit({
+        presentation: 'male',
+        skinTone: 'warm-ivory',
+        hairStyle: 'soft-bob',
+        hairColor: 'espresso',
+        top: 'blazer',
+        bottom: 'charcoal-trousers',
+        accessory: 'none',
+      });
+      expect(male.top).toBe('cream-cardigan');
+
+      const kept = validateEquippedOutfit({
+        presentation: 'male',
+        skinTone: 'warm-ivory',
+        hairStyle: 'soft-bob',
+        hairColor: 'espresso',
+        top: 'dinner-jacket',
+        bottom: 'charcoal-trousers',
+        accessory: 'none',
+      });
+      expect(kept.top).toBe('dinner-jacket');
+    });
+
+    it('uses the skirt heuristic when presentation is omitted', () => {
+      const inferred = validateEquippedOutfit({
+        skinTone: 'warm-ivory',
+        hairStyle: 'soft-bob',
+        hairColor: 'espresso',
+        top: 'dinner-jacket',
+        bottom: 'pleated-skirt',
+        accessory: 'none',
+      });
+      expect(inferred.top).toBe('cream-cardigan');
+      expect('presentation' in inferred).toBe(false);
+    });
   });
 });

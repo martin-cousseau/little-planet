@@ -320,20 +320,26 @@ export function WardrobeSheet({ onClose, onOutfitChange, onRenamePartner }: Ward
     touchStartYRef.current = null;
   };
 
-  const hairStyles = useMemo(() => getCatalogItemsBySlot('hair'), []);
+  const hairStyles = useMemo(
+    () => getCatalogItemsBySlot('hair', undefined, undefined, presentation),
+    [presentation],
+  );
   const filteredTops = useMemo(
-    () => getCatalogItemsBySlot('top', groupFilter).map(catalogItemToSwatch),
-    [groupFilter],
+    () => getCatalogItemsBySlot('top', groupFilter, undefined, presentation).map(catalogItemToSwatch),
+    [groupFilter, presentation],
   );
   const filteredBottoms = useMemo(
-    () => getCatalogItemsBySlot('bottom', groupFilter).map(catalogItemToSwatch),
-    [groupFilter],
+    () => getCatalogItemsBySlot('bottom', groupFilter, undefined, presentation).map(catalogItemToSwatch),
+    [groupFilter, presentation],
   );
   const filteredAccessories = useMemo(
-    () => getCatalogItemsBySlot('accessory', groupFilter).map(catalogItemToSwatch),
-    [groupFilter],
+    () => getCatalogItemsBySlot('accessory', groupFilter, undefined, presentation).map(catalogItemToSwatch),
+    [groupFilter, presentation],
   );
-  const filteredSets = useMemo(() => getCatalogSets(groupFilter), [groupFilter]);
+  const filteredSets = useMemo(
+    () => getCatalogSets(groupFilter, undefined, presentation),
+    [groupFilter, presentation],
+  );
 
   const summary = useMemo(() => {
     const topLabel =

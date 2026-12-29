@@ -96,6 +96,17 @@ python3 tools/art-pipeline/wardrobe/process_garment.py \
   --item-id round-glasses \
   --group classic \
   --contact-sheet tools/art-pipeline/tmp/female_round_glasses_contact.png
+
+# Scope the accessory difference to the head (glasses, hats, headbands).
+# Use --roi torso for scarves, bags and held items; --roi full (default) keeps the whole cell.
+python3 tools/art-pipeline/wardrobe/process_garment.py \
+  --input tools/art-pipeline/raw/female_round_glasses_raw.jpeg \
+  --presentation female \
+  --slot accessory \
+  --item-id round-glasses \
+  --group classic \
+  --roi head \
+  --contact-sheet tools/art-pipeline/tmp/female_round_glasses_contact.png
 ```
 
 ### 3. Process a Full Hairstyle Sheet (`--slot hair-sheet`)
@@ -183,6 +194,25 @@ Each presentation (`male`, `female`) defines 12 per-cell entries in row-major or
   - `--extend-below N`: extends `top` downward past `waistY` (coats, tunics, dresses).
   - `--over-waist N`: extends `bottom` upward above `waistY` (high-waisted trousers, overalls).
 - **Accessories (`--slot accessory`):** Extracted per cell via alpha + RGB Euclidean delta thresholding against the base sheet, 1 px rim-jitter filtering, pure-NumPy connected-component speckle removal, and 1 px dark outline recovery.
+- **Accessory ROI (`--roi head|torso|full`):** Limits that difference to one body zone, so small redraw differences elsewhere on the body (hands, hems, silhouette jitter) are not kept as accessory pixels.
+  - `head`: rows above `neckY + overlapPx + 2` (glasses, hats, headbands, visors).
+  - `torso`: rows from `neckY - overlapPx - 2` down to the feet (scarves, bags, held items).
+  - `full`: the whole cell. This is the default and matches earlier output.
+  - The head and torso zones overlap by a few rows around the neck, so an item sitting on the neck line is not cut.
+
+## Runtime Compositing: Erase Before Paste
+
+Region patches are opaque only where the generated garment has pixels. A narrower or shorter garment (jeans under a flared skirt, a tee under a longer hem) would otherwise leave the painted base garment visible around the patch.
+
+At runtime, `compositeNb3LayerBuffers` in `src/engine/nb3OutfitRecolor.ts` therefore:
+
+1. Recolors the hair-style base sheet.
+2. Clears every pixel inside the `bottom` region when an NB3 bottom patch is loaded, and inside the `top` region when an NB3 top patch is loaded. Both regions are cleared **before** any patch is drawn, because clearing the top after pasting the bottom would remove bottom pixels in the waist overlap.
+3. Pastes layers in catalog order: bottom, top, shoes, hairFront, accessory.
+
+The region masks are rebuilt at runtime from `src/data/wardrobeRegions.json`, which mirrors this directory's `regions.json` for both the `288×576` sheet and the `96×144` preview cell. Hair that falls over an erased region is restored by the `hairFront` matte (`public/assets/characters/wardrobe/hair-front/`), and the accessory is composited last so glasses stay visible over hair.
+
+The contact sheet preview (`--contact-sheet`) applies the same erase-before-paste order, so panel 4 matches the runtime composite.
 
 ## Validation Rules
 
