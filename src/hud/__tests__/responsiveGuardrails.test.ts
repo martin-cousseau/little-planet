@@ -246,22 +246,6 @@ const KNOWN_VIOLATIONS: Record<string, readonly AllowlistEntry[]> = {
       note: 'goal pill button puts truncate on same element as after:-inset-y-2.5',
     },
   ],
-  'QA-20': [
-    {
-      rule: 'flex-wrap-zero-basis-title-beside-shrink-0',
-      file: 'src/features/analytics/AnalyticsPrimitives.tsx',
-      count: 1,
-      note: 'Card header uses min-w-0 flex-1 title beside shrink-0 action inside flex-wrap',
-    },
-  ],
-  'QA-22': [
-    {
-      rule: 'small-button-without-hit-area',
-      file: 'src/features/analytics/GymSection.tsx',
-      count: 2,
-      note: '32px weekly target stepper buttons',
-    },
-  ],
   'QA-26': [
     {
       rule: 'small-button-without-hit-area',
@@ -713,6 +697,140 @@ function scanAllTsxInSrc(): StaticViolation[] {
   return violations;
 }
 
+type AnalyticsGuardrailRuleId =
+  | 'analytics-flex-wrap-zero-basis-beside-sibling'
+  | 'analytics-small-mobile-button';
+
+interface AnalyticsStaticViolation {
+  rule: AnalyticsGuardrailRuleId;
+  file: string;
+  line: number;
+  detail: string;
+}
+
+function scanAnalyticsSourceFile(
+  sf: ts.SourceFile,
+  relFile: string,
+  consts: ReadonlyMap<string, string[]>,
+): AnalyticsStaticViolation[] {
+  const violations: AnalyticsStaticViolation[] = [];
+  const lineOf = (node: ts.Node) =>
+    sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+
+  const visit = (node: ts.Node) => {
+    if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const opening = getOpeningElement(node);
+      const tag = opening.tagName.getText(sf);
+      const variants = getClassVariantsFromAttributes(opening.attributes, consts);
+      const line = lineOf(opening);
+
+      // QA-22: every mobile analytics button must be >= 44px tall (no bare h-7..10 or min-h-7..10).
+      if (tag === 'button') {
+        const smallHit = variants.find((variant) => {
+          const toks = variant.split(/\s+/).filter(Boolean);
+          const hasSmallMobileHeight = toks.some((t) => /^(?:min-)?h-(?:7|8|9|10)$/.test(t));
+          if (!hasSmallMobileHeight) return false;
+          const hasEnlargedHitArea = toks.some((t) => /^after:-inset/.test(t));
+          const hasMobile44Floor = toks.some((t) => /^(?:min-)?h-(?:11|12|full)$/.test(t));
+          return !hasEnlargedHitArea && !hasMobile44Floor;
+        });
+        if (smallHit) {
+          const token =
+            smallHit.split(/\s+/).find((t) => /^(?:min-)?h-(?:7|8|9|10)$/.test(t)) ?? 'min-h-?';
+          violations.push({
+            rule: 'analytics-small-mobile-button',
+            file: relFile,
+            line,
+            detail: `<button> uses ${token} on mobile without a >=44px floor (min-h-11/h-11) or after:-inset-*`,
+          });
+        }
+      }
+
+      // QA-20 & QA-21: flex-wrap with a zero-basis flex-1 child beside ANY sibling (even without shrink-0).
+      if (
+        ts.isJsxElement(node) &&
+        variants.some((v) => v.split(/\s+/).includes('flex-wrap'))
+      ) {
+        const kids = getDirectJsxChildren(node);
+        if (kids.length > 1) {
+          const hasZeroBasisFlex1 = kids.some((kid) => {
+            const kidVariants = getClassVariantsFromAttributes(
+              getOpeningElement(kid).attributes,
+              consts,
+            );
+            return kidVariants.some((kv) => {
+              const toks = kv.split(/\s+/).filter(Boolean);
+              return toks.includes('flex-1') && !hasPositiveMinWidth(toks);
+            });
+          });
+          if (hasZeroBasisFlex1) {
+            violations.push({
+              rule: 'analytics-flex-wrap-zero-basis-beside-sibling',
+              file: relFile,
+              line,
+              detail: `<${tag}> uses flex-wrap with a zero-basis flex-1 child beside a sibling; give it a positive basis (e.g. flex-[1_1_12rem])`,
+            });
+          }
+        }
+      }
+    }
+
+    ts.forEachChild(node, visit);
+  };
+
+  visit(sf);
+  return violations;
+}
+
+function scanAnalyticsSnippet(source: string): AnalyticsStaticViolation[] {
+  const sf = ts.createSourceFile(
+    'analytics-fixture.tsx',
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX,
+  );
+  return scanAnalyticsSourceFile(sf, 'analytics-fixture.tsx', collectFileConsts(sf));
+}
+
+function scanAllAnalyticsTsx(): AnalyticsStaticViolation[] {
+  const absFiles = walkTsxFiles(path.join(ROOT, 'src', 'features', 'analytics'));
+  const parsed = absFiles.map((absFile) => {
+    const relFile = path.relative(ROOT, absFile).replaceAll('\\', '/');
+    const source = readFileSync(absFile, 'utf8');
+    const sf = ts.createSourceFile(relFile, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    return { relFile, sf };
+  });
+
+  const allFileConsts = new Map<string, ReadonlyMap<string, string[]>>();
+  for (const { relFile, sf } of parsed) {
+    allFileConsts.set(relFile, collectFileConsts(sf));
+  }
+
+  const violations: AnalyticsStaticViolation[] = [];
+  for (const { relFile, sf } of parsed) {
+    const consts = resolveImportedConsts(sf, relFile, allFileConsts);
+    violations.push(...scanAnalyticsSourceFile(sf, relFile, consts));
+  }
+  return violations;
+}
+
+function extractMediaBlock(css: string, mediaQueryPattern: RegExp): string {
+  const withoutComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const match = withoutComments.match(mediaQueryPattern);
+  if (!match || match.index === undefined) return '';
+  const openBrace = withoutComments.indexOf('{', match.index);
+  if (openBrace === -1) return '';
+  let depth = 1;
+  let i = openBrace + 1;
+  while (i < withoutComments.length && depth > 0) {
+    if (withoutComments[i] === '{') depth += 1;
+    else if (withoutComments[i] === '}') depth -= 1;
+    i += 1;
+  }
+  return withoutComments.slice(openBrace + 1, i - 1);
+}
+
 beforeEach(() => {
   useWorldStore.getState().resetStore();
   usePlanetRewardsStore.getState().reset();
@@ -1004,5 +1122,77 @@ describe('responsive mobile HUD guardrails (LIT-130)', () => {
     }
 
     expect(failures, failures.join('\n')).toEqual([]);
+  });
+});
+
+describe('analytics responsive guardrails (LIT-131)', () => {
+  it('catches zero-basis flex-1 beside non-shrink-0 siblings (QA-21) and small min-h chips (QA-22)', () => {
+    const badFixture = `
+      export function BadAnalytics() {
+        return (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="flex min-w-0 flex-1 items-center gap-2">
+              <span>Exercise</span>
+              <select className="min-h-11 min-w-0 flex-1" />
+            </label>
+            <span className="rounded-full px-2.5 py-1">Best 100 kg</span>
+            <button type="button" className="lp-analytics-chip min-h-9 px-2.5">
+              Chip
+            </button>
+            <button type="button" className="flex h-8 w-8 items-center">
+              +
+            </button>
+          </div>
+        );
+      }
+    `;
+    const badRules = scanAnalyticsSnippet(badFixture).map((v) => v.rule);
+    expect(badRules).toContain('analytics-flex-wrap-zero-basis-beside-sibling');
+    expect(badRules.filter((r) => r === 'analytics-small-mobile-button')).toHaveLength(2);
+
+    const goodFixture = `
+      export function GoodAnalytics() {
+        return (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="flex min-w-0 flex-[1_1_14rem] items-center gap-2">
+              <span>Exercise</span>
+              <select className="min-h-11 min-w-0 flex-1" />
+            </label>
+            <span className="max-w-full shrink-0 rounded-full px-2.5 py-1">Best 100 kg</span>
+            <button type="button" className="lp-analytics-chip min-h-11 px-3 sm:min-h-9 sm:px-2.5">
+              Chip
+            </button>
+            <button type="button" className="flex h-11 w-11 items-center sm:h-8 sm:w-8">
+              +
+            </button>
+          </div>
+        );
+      }
+    `;
+    expect(scanAnalyticsSnippet(goodFixture)).toEqual([]);
+  });
+
+  it('enforces zero flex-wrap zero-basis and mobile touch-target violations across src/features/analytics', () => {
+    const violations = scanAllAnalyticsTsx();
+    const formatted = violations.map((v) => `${v.rule} in ${v.file}:L${v.line} — ${v.detail}`);
+    expect(formatted, formatted.join('\n')).toEqual([]);
+  });
+
+  it('lets section tabs scroll away while keeping horizon chips sticky at max-height: 700px (QA-23)', () => {
+    const analyticsCss = readFileSync(
+      path.resolve(ROOT, 'src/features/analytics/analytics.css'),
+      'utf8',
+    );
+    const compactBlock = extractMediaBlock(analyticsCss, /@media\s*\(\s*max-height\s*:\s*700px\s*\)/i);
+    expect(compactBlock.length).toBeGreaterThan(0);
+
+    // Main region becomes the scroll container so tabs can scroll away while horizon stays sticky.
+    expect(compactBlock).toMatch(/\.lp-analytics-main\s*\{[^}]*overflow-y\s*:\s*auto/i);
+    expect(compactBlock).toMatch(/\.lp-analytics-nav-horizon\s*\{[^}]*position\s*:\s*sticky/i);
+    expect(compactBlock).toMatch(/\.lp-analytics-scroll\s*\{[^}]*overflow-y\s*:\s*visible/i);
+
+    // Section tabs must NOT be sticky or fixed inside the compact-height media block.
+    const tabsRule = compactBlock.match(/\.lp-analytics-nav-tabs\s*\{([^}]*)\}/i)?.[1] ?? '';
+    expect(tabsRule).not.toMatch(/position\s*:\s*(?:sticky|fixed)/i);
   });
 });

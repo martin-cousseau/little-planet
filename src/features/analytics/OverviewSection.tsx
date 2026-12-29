@@ -247,7 +247,7 @@ export function OverviewSection({
         subtitle="Monday-first calendar counts across your selected horizon."
         badge={<OnlyYouBadge />}
         action={
-          <div role="group" aria-label="Activity calendar source" className="flex gap-1.5">
+          <div role="group" aria-label="Activity calendar source" className="flex flex-wrap gap-1.5">
             {(
               [
                 ['checkins', 'Check-ins'],
@@ -260,7 +260,7 @@ export function OverviewSection({
                 type="button"
                 aria-pressed={activityMode === mode}
                 onClick={() => setActivityMode(mode)}
-                className="lp-analytics-chip min-h-9 px-2.5 text-xs font-semibold"
+                className="lp-analytics-chip min-h-11 px-3 text-xs font-semibold sm:min-h-9 sm:px-2.5"
               >
                 {label}
               </button>

@@ -3,6 +3,9 @@ import {
   calculateDomain,
   findGapSpanInRow,
   layoutChartRows,
+  measureSvgTextRect,
+  placeReferenceLabel,
+  rectOverlapArea,
   scaleY,
   slotCenterX,
   splitContinuousSegments,
@@ -68,5 +71,132 @@ describe('chartLayout math', () => {
     expect(
       findGapSpanInRow(row, { start: '2026-12-02', endExclusive: '2026-12-04', days: 2 }),
     ).toEqual({ startIndex: 1, endIndex: 2 });
+  });
+
+  it('places reference labels on the right above the line when clear and avoids colliding data labels and marks', () => {
+    const assertNoDataLabelOverlap = (
+      label: string,
+      placement: ReturnType<typeof placeReferenceLabel>,
+      dataLabels: readonly { cx: number; y: number; text: string }[],
+    ) => {
+      const refRect = measureSvgTextRect(placement.x, placement.y, label, placement.textAnchor);
+      for (const dl of dataLabels) {
+        const dlRect = measureSvgTextRect(dl.cx, dl.y, dl.text, 'middle');
+        expect(rectOverlapArea(refRect, dlRect, 4, 2)).toBe(0);
+      }
+    };
+
+    // 1. Collision-free chart keeps right-aligned default above reference line
+    const clearLabels = [
+      { cx: 50, y: 110, text: '1' },
+      { cx: 150, y: 110, text: '1' },
+      { cx: 270, y: 110, text: '1' },
+    ];
+    const clearPlacement = placeReferenceLabel({
+      label: 'Ref 4/wk',
+      refY: 40,
+      plotLeft: 12,
+      plotRight: 316,
+      minY: 12,
+      maxY: 136,
+      dataLabels: clearLabels,
+    });
+    expect(clearPlacement).toEqual({ x: 316, y: 36, textAnchor: 'end' });
+
+    // 2. Right-side data label within 14px flips reference label to clear left edge
+    const rightCollisionLabels = [
+      { cx: 50, y: 90, text: '2' },
+      { cx: 150, y: 95, text: '1' },
+      { cx: 278, y: 34, text: '4' },
+    ];
+    const leftFlip = placeReferenceLabel({
+      label: 'Ref 4/wk',
+      refY: 40,
+      plotLeft: 12,
+      plotRight: 316,
+      minY: 12,
+      maxY: 136,
+      dataLabels: rightCollisionLabels,
+    });
+    expect(leftFlip.textAnchor).toBe('start');
+    expect(leftFlip.x).toBe(12);
+    expect(leftFlip.y).toBe(36);
+    assertNoDataLabelOverlap('Ref 4/wk', leftFlip, rightCollisionLabels);
+
+    // 3. All bars at the reference level: offsets above data labels without overlapping bars
+    const allAtRefLabels = [
+      { cx: 50, y: 33.8, text: '4' },
+      { cx: 126, y: 33.8, text: '4' },
+      { cx: 202, y: 33.8, text: '4' },
+      { cx: 278, y: 33.8, text: '4' },
+    ];
+    const barMarks = allAtRefLabels.map((dl) => ({
+      x1: dl.cx - 14,
+      y1: 39.8,
+      x2: dl.cx + 14,
+      y2: 138,
+    }));
+    const barOffset = placeReferenceLabel({
+      label: 'Ref 4/wk',
+      refY: 39.8,
+      plotLeft: 12,
+      plotRight: 316,
+      minY: 12,
+      maxY: 136,
+      dataLabels: allAtRefLabels,
+      markRects: barMarks,
+    });
+    expect(barOffset.y).toBeGreaterThanOrEqual(12);
+    expect(barOffset.y).toBeLessThanOrEqual(33.8 - 15);
+    assertNoDataLabelOverlap('Ref 4/wk', barOffset, allAtRefLabels);
+    const barRefRect = measureSvgTextRect(barOffset.x, barOffset.y, 'Ref 4/wk', barOffset.textAnchor);
+    for (const mark of barMarks) {
+      expect(rectOverlapArea(barRefRect, mark, 2, 2)).toBe(0);
+    }
+
+    // 4. All points at top of explicit domain [1, 6] (refY = 26, labelY = 17): moves cleanly below
+    const topLabels = [
+      { cx: 50, y: 17, text: '6.0' },
+      { cx: 150, y: 17, text: '6.0' },
+      { cx: 278, y: 17, text: '6.0' },
+    ];
+    const topMarks = topLabels.map((dl) => ({
+      x1: dl.cx - 3.5,
+      y1: 26 - 3.5,
+      x2: dl.cx + 3.5,
+      y2: 26 + 3.5,
+    }));
+    const topPlacement = placeReferenceLabel({
+      label: 'Baseline 6.0 · Radiant (n=3)',
+      refY: 26,
+      plotLeft: 12,
+      plotRight: 316,
+      minY: 12,
+      maxY: 136,
+      dataLabels: topLabels,
+      markRects: topMarks,
+    });
+    expect(topPlacement.y).toBeGreaterThan(26);
+    expect(topPlacement.y).toBeLessThanOrEqual(136);
+    assertNoDataLabelOverlap('Baseline 6.0 · Radiant (n=3)', topPlacement, topLabels);
+
+    // 5. All points at bottom of domain (refY = 138, labelY = 129): stays within maxY and clears labels above
+    const bottomLabels = [
+      { cx: 50, y: 129, text: '1.0' },
+      { cx: 150, y: 129, text: '1.0' },
+      { cx: 278, y: 129, text: '1.0' },
+    ];
+    const bottomPlacement = placeReferenceLabel({
+      label: 'Baseline 1.0 (n=3)',
+      refY: 138,
+      plotLeft: 12,
+      plotRight: 316,
+      minY: 12,
+      maxY: 136,
+      dataLabels: bottomLabels,
+    });
+    expect(bottomPlacement.y).toBeLessThanOrEqual(136);
+    expect(bottomPlacement.y).toBeLessThanOrEqual(129 - 15);
+    assertNoDataLabelOverlap('Baseline 1.0 (n=3)', bottomPlacement, bottomLabels);
   });
 });

@@ -335,14 +335,14 @@ export function GymSection({
           action={
             <div className="flex flex-wrap items-center gap-1.5">
               {horizon !== '7D' && (
-                <div role="group" aria-label="Frequency grouping" className="flex gap-1">
+                <div role="group" aria-label="Frequency grouping" className="flex flex-wrap gap-1">
                   {(['week', 'month'] as const).map((mode) => (
                     <button
                       key={mode}
                       type="button"
                       aria-pressed={freqMode === mode}
                       onClick={() => setFreqOverride(mode)}
-                      className="lp-analytics-chip min-h-9 px-2.5 text-xs font-semibold capitalize"
+                      className="lp-analytics-chip min-h-11 px-3 text-xs font-semibold capitalize sm:min-h-9 sm:px-2.5"
                     >
                       {mode}
                     </button>
@@ -352,14 +352,14 @@ export function GymSection({
               <div
                 role="group"
                 aria-label="Weekly reference sessions"
-                className="flex items-center gap-1 rounded-full border border-[var(--lp-sheet-border)] bg-[var(--lp-sheet-card)] px-1.5 py-0.5 text-xs"
+                className="flex items-center gap-1 rounded-full border border-[var(--lp-sheet-border)] bg-[var(--lp-sheet-card)] px-0.5 text-xs sm:px-1.5 sm:py-0.5"
               >
                 <button
                   type="button"
                   aria-label="Decrease weekly reference"
                   disabled={weeklyReference <= 1}
                   onClick={() => setWeeklyReference((v) => Math.max(1, v - 1))}
-                  className="flex h-8 w-8 items-center justify-center rounded-full font-bold disabled:opacity-35"
+                  className="flex h-11 w-11 items-center justify-center rounded-full font-bold disabled:opacity-35 sm:h-8 sm:w-8"
                 >
                   −
                 </button>
@@ -371,7 +371,7 @@ export function GymSection({
                   aria-label="Increase weekly reference"
                   disabled={weeklyReference >= 7}
                   onClick={() => setWeeklyReference((v) => Math.min(7, v + 1))}
-                  className="flex h-8 w-8 items-center justify-center rounded-full font-bold disabled:opacity-35"
+                  className="flex h-11 w-11 items-center justify-center rounded-full font-bold disabled:opacity-35 sm:h-8 sm:w-8"
                 >
                   +
                 </button>
@@ -408,12 +408,12 @@ export function GymSection({
           badge={<OnlyYouBadge />}
           action={
             setsReady && gym.lifts.length > 0 ? (
-              <div role="group" aria-label="Lift metric mode" className="flex gap-1">
+              <div role="group" aria-label="Lift metric mode" className="flex flex-wrap gap-1">
                 <button
                   type="button"
                   aria-pressed={liftMode === 'e1rm'}
                   onClick={() => setLiftMode('e1rm')}
-                  className="lp-analytics-chip min-h-9 px-2.5 text-xs font-semibold"
+                  className="lp-analytics-chip min-h-11 px-3 text-xs font-semibold sm:min-h-9 sm:px-2.5"
                 >
                   e1RM
                 </button>
@@ -421,7 +421,7 @@ export function GymSection({
                   type="button"
                   aria-pressed={liftMode === 'topSet'}
                   onClick={() => setLiftMode('topSet')}
-                  className="lp-analytics-chip min-h-9 px-2.5 text-xs font-semibold"
+                  className="lp-analytics-chip min-h-11 px-3 text-xs font-semibold sm:min-h-9 sm:px-2.5"
                 >
                   Top set
                 </button>
@@ -445,7 +445,7 @@ export function GymSection({
             ) : (
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="flex min-w-0 flex-1 items-center gap-2 text-xs">
+                  <label className="flex min-w-0 flex-[1_1_14rem] items-center gap-2 text-xs">
                     <span className="shrink-0 font-semibold text-[var(--lp-sheet-muted)]">
                       Exercise
                     </span>
@@ -462,7 +462,7 @@ export function GymSection({
                       ))}
                     </select>
                   </label>
-                  <span className="lp-tabular rounded-full border border-[var(--lp-sheet-border)] bg-[var(--lp-sheet-card)] px-2.5 py-1 text-xs font-semibold text-[var(--lp-sheet-ink)]">
+                  <span className="lp-tabular max-w-full shrink-0 rounded-full border border-[var(--lp-sheet-border)] bg-[var(--lp-sheet-card)] px-2.5 py-1 text-xs font-semibold text-[var(--lp-sheet-ink)]">
                     Best{' '}
                     {liftMode === 'e1rm' && activeLift.bestE1rmKg !== null
                       ? formatKg(activeLift.bestE1rmKg)

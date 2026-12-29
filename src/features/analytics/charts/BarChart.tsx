@@ -6,6 +6,7 @@ import {
   estimateMinimumSlotWidth,
   findGapSpanInRow,
   layoutChartRows,
+  placeReferenceLabel,
   safeCoord,
   scaleY,
   slotCenterX,
@@ -148,6 +149,43 @@ export function BarChart({
               const rollingSegments = splitRollingSegments(row, false);
               const indexByKey = new Map(row.map((d, i) => [d.key, i]));
 
+              const rowBars = row.map((item, index) => {
+                const cx = slotCenterX(index, row.length, PAD_X, plotWidth);
+                const x = safeCoord(cx - barWidth / 2);
+                const value = item.value ?? 0;
+                const topY = scaleY(value, domain, PLOT_TOP, PLOT_HEIGHT);
+                const barHeight = safeCoord(Math.max(0, baselineY - topY));
+                const barY = barHeight > 0 ? topY : safeCoord(baselineY - 2);
+                const drawnHeight = barHeight > 0 ? barHeight : 2;
+                const labelY = safeCoord(
+                  Math.max(12, (barHeight > 0 ? topY : baselineY) - 6),
+                );
+                return { item, cx, x, value, barHeight, barY, drawnHeight, labelY };
+              });
+
+              const refLabelPlacement =
+                reference && refY !== null
+                  ? placeReferenceLabel({
+                      label: reference.label,
+                      refY,
+                      plotLeft: PAD_X,
+                      plotRight: safeCoord(width - PAD_X),
+                      minY: 12,
+                      maxY: safeCoord(PLOT_TOP + PLOT_HEIGHT - 2),
+                      dataLabels: rowBars.flatMap((bar) =>
+                        bar.item.displayValue
+                          ? [{ cx: bar.cx, y: bar.labelY, text: bar.item.displayValue }]
+                          : [],
+                      ),
+                      markRects: rowBars.map((bar) => ({
+                        x1: bar.x,
+                        y1: bar.barY,
+                        x2: safeCoord(bar.x + barWidth),
+                        y2: safeCoord(bar.barY + bar.drawnHeight),
+                      })),
+                    })
+                  : null;
+
               const rowTitleId = rowIdx === 0 ? titleId : `${titleId}-r${rowIdx}`;
               const rowDescId = rowIdx === 0 ? descId : `${descId}-r${rowIdx}`;
 
@@ -209,7 +247,7 @@ export function BarChart({
                     />
 
                     {/* Reference line */}
-                    {reference && refY !== null && (
+                    {reference && refY !== null && refLabelPlacement && (
                       <g data-chart-reference="true">
                         <line
                           x1={PAD_X}
@@ -221,9 +259,10 @@ export function BarChart({
                           strokeDasharray="2 4"
                         />
                         <text
-                          x={safeCoord(width - PAD_X)}
-                          y={safeCoord(Math.max(12, refY - 4))}
-                          textAnchor="end"
+                          data-chart-reference-label="true"
+                          x={refLabelPlacement.x}
+                          y={refLabelPlacement.y}
+                          textAnchor={refLabelPlacement.textAnchor}
                           fontSize={11}
                           fill="var(--lp-sheet-muted)"
                           className="lp-tabular"
@@ -234,61 +273,50 @@ export function BarChart({
                     )}
 
                     {/* Bars + direct numeric labels */}
-                    {row.map((item, index) => {
-                      const cx = slotCenterX(index, row.length, PAD_X, plotWidth);
-                      const x = safeCoord(cx - barWidth / 2);
-                      const value = item.value ?? 0;
-                      const topY = scaleY(value, domain, PLOT_TOP, PLOT_HEIGHT);
-                      const barHeight = safeCoord(Math.max(0, baselineY - topY));
-                      const labelY = safeCoord(
-                        Math.max(12, (barHeight > 0 ? topY : baselineY) - 6),
-                      );
+                    {rowBars.map(({ item, cx, x, value, barHeight, barY, drawnHeight, labelY }) => (
+                      <g key={item.key}>
+                        <rect
+                          data-chart-bar="true"
+                          data-partial={item.partial ? 'true' : 'false'}
+                          x={x}
+                          y={barY}
+                          width={barWidth}
+                          height={drawnHeight}
+                          rx={barHeight > 4 ? 5 : 1}
+                          fill="var(--lp-accent-sage)"
+                          fillOpacity={
+                            barHeight === 0 ? 0.25 : item.partial ? 0.35 : 0.88
+                          }
+                          stroke={item.partial ? 'var(--lp-accent-sage)' : 'none'}
+                          strokeWidth={item.partial ? 1.5 : 0}
+                          strokeDasharray={item.partial ? '3 2' : undefined}
+                        />
 
-                      return (
-                        <g key={item.key}>
-                          <rect
-                            data-chart-bar="true"
-                            data-partial={item.partial ? 'true' : 'false'}
-                            x={x}
-                            y={barHeight > 0 ? topY : safeCoord(baselineY - 2)}
-                            width={barWidth}
-                            height={barHeight > 0 ? barHeight : 2}
-                            rx={barHeight > 4 ? 5 : 1}
-                            fill="var(--lp-accent-sage)"
-                            fillOpacity={
-                              barHeight === 0 ? 0.25 : item.partial ? 0.35 : 0.88
-                            }
-                            stroke={item.partial ? 'var(--lp-accent-sage)' : 'none'}
-                            strokeWidth={item.partial ? 1.5 : 0}
-                            strokeDasharray={item.partial ? '3 2' : undefined}
-                          />
+                        <text
+                          data-chart-label="true"
+                          x={cx}
+                          y={labelY}
+                          textAnchor="middle"
+                          fontSize={11}
+                          fontWeight={600}
+                          fill={value === 0 ? 'var(--lp-sheet-muted)' : 'var(--lp-sheet-ink)'}
+                          className="lp-tabular"
+                        >
+                          {item.displayValue}
+                        </text>
 
-                          <text
-                            data-chart-label="true"
-                            x={cx}
-                            y={labelY}
-                            textAnchor="middle"
-                            fontSize={11}
-                            fontWeight={600}
-                            fill={value === 0 ? 'var(--lp-sheet-muted)' : 'var(--lp-sheet-ink)'}
-                            className="lp-tabular"
-                          >
-                            {item.displayValue}
-                          </text>
-
-                          <text
-                            x={cx}
-                            y={safeCoord(SVG_HEIGHT - 8)}
-                            textAnchor="middle"
-                            fontSize={11}
-                            fill="var(--lp-sheet-muted)"
-                            className="lp-tabular"
-                          >
-                            {item.label}
-                          </text>
-                        </g>
-                      );
-                    })}
+                        <text
+                          x={cx}
+                          y={safeCoord(SVG_HEIGHT - 8)}
+                          textAnchor="middle"
+                          fontSize={11}
+                          fill="var(--lp-sheet-muted)"
+                          className="lp-tabular"
+                        >
+                          {item.label}
+                        </text>
+                      </g>
+                    ))}
 
                     {/* Dashed moving-average / pace line */}
                     {rollingSegments.map((segment) => {

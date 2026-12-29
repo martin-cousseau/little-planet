@@ -249,3 +249,224 @@ export function findGapSpanInRow(
 
   return startIndex >= 0 ? { startIndex, endIndex } : null;
 }
+
+export interface ObstacleRect {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+export interface DataLabelGeometry {
+  cx: number;
+  y: number;
+  text: string;
+}
+
+export interface PlaceReferenceLabelInput {
+  label: string;
+  refY: number;
+  plotLeft: number;
+  plotRight: number;
+  minY: number;
+  maxY: number;
+  dataLabels: readonly DataLabelGeometry[];
+  /** Secondary visual marks (bars, data points, PR diamonds) to avoid when possible. */
+  markRects?: readonly ObstacleRect[];
+  fontSize?: number;
+}
+
+export interface ReferenceLabelPlacement {
+  x: number;
+  y: number;
+  textAnchor: 'start' | 'end';
+}
+
+const DEFAULT_LABEL_FONT_SIZE = 11;
+const DATA_LABEL_PAD_X = 4;
+const DATA_LABEL_PAD_Y = 2;
+const MARK_PAD = 2;
+
+export function estimateSvgTextWidth(
+  text: string,
+  fontSize = DEFAULT_LABEL_FONT_SIZE,
+): number {
+  if (!text) return 0;
+  return Math.max(12, Math.ceil(text.length * fontSize * 0.68));
+}
+
+export function measureSvgTextRect(
+  x: number,
+  y: number,
+  text: string,
+  anchor: 'start' | 'middle' | 'end',
+  fontSize = DEFAULT_LABEL_FONT_SIZE,
+): ObstacleRect {
+  const width = estimateSvgTextWidth(text, fontSize);
+  const ascent = Math.ceil(fontSize * 0.9);
+  const descent = Math.ceil(fontSize * 0.27);
+  const x1 = anchor === 'start' ? x : anchor === 'end' ? x - width : x - width / 2;
+  return {
+    x1,
+    y1: y - ascent,
+    x2: x1 + width,
+    y2: y + descent,
+  };
+}
+
+export function rectOverlapArea(
+  a: ObstacleRect,
+  b: ObstacleRect,
+  padX = 0,
+  padY = 0,
+): number {
+  const ox = Math.min(a.x2 + padX, b.x2) - Math.max(a.x1 - padX, b.x1);
+  const oy = Math.min(a.y2 + padY, b.y2) - Math.max(a.y1 - padY, b.y1);
+  return ox > 0 && oy > 0 ? ox * oy : 0;
+}
+
+/**
+ * Places a chart reference-line label (`Baseline ...`, `Ref ...`) without covering
+ * direct numeric data labels. Prefers right-aligned above the reference line when
+ * collision-free, then tries left-aligned above, below the line, and the nearest
+ * collision-free vertical offset within `[minY, maxY]`.
+ */
+export function placeReferenceLabel({
+  label,
+  refY,
+  plotLeft,
+  plotRight,
+  minY,
+  maxY,
+  dataLabels,
+  markRects = [],
+  fontSize = DEFAULT_LABEL_FONT_SIZE,
+}: PlaceReferenceLabelInput): ReferenceLabelPlacement {
+  const safeLeft = safeCoord(plotLeft);
+  const safeRight = safeCoord(Math.max(plotLeft, plotRight));
+  const safeMinY = safeCoord(minY);
+  const safeMaxY = safeCoord(Math.max(minY, maxY));
+  const clampY = (value: number) =>
+    safeCoord(Math.min(safeMaxY, Math.max(safeMinY, value)));
+
+  const ascent = Math.ceil(fontSize * 0.9);
+  const descent = Math.ceil(fontSize * 0.27);
+  const minBaselineGap = ascent + descent + DATA_LABEL_PAD_Y;
+
+  const preferredAbove = clampY(refY - 4);
+  const preferredBelowRaw = refY + ascent + 3;
+
+  const labelRects = dataLabels.map((dl) => ({
+    dl,
+    rect: measureSvgTextRect(dl.cx, dl.y, dl.text, 'middle', fontSize),
+  }));
+
+  let best: {
+    placement: ReferenceLabelPlacement;
+    dataLabelHits: number;
+    dataLabelOverlap: number;
+    markHits: number;
+    markOverlap: number;
+    proximity: number;
+    anchorPenalty: number;
+  } | null = null;
+
+  const anchors: readonly ('end' | 'start')[] = ['end', 'start'];
+
+  for (const anchor of anchors) {
+    const x = anchor === 'end' ? safeRight : safeLeft;
+    const sampleRect = measureSvgTextRect(x, preferredAbove, label, anchor, fontSize);
+    const rx1 = sampleRect.x1;
+    const rx2 = sampleRect.x2;
+
+    const candidateYs = new Set<number>();
+    const addCandidateY = (rawY: number) => {
+      if (!Number.isFinite(rawY)) return;
+      const y = safeCoord(rawY);
+      if (y >= safeMinY && y <= safeMaxY) {
+        candidateYs.add(y);
+      }
+    };
+
+    addCandidateY(preferredAbove);
+    addCandidateY(preferredBelowRaw);
+    addCandidateY(safeMinY);
+    addCandidateY(safeMaxY);
+    addCandidateY(refY - 4 - minBaselineGap);
+    addCandidateY(preferredBelowRaw + minBaselineGap);
+
+    for (const { dl, rect } of labelRects) {
+      if (rect.x2 >= rx1 - DATA_LABEL_PAD_X && rect.x1 <= rx2 + DATA_LABEL_PAD_X) {
+        addCandidateY(dl.y - minBaselineGap);
+        addCandidateY(dl.y + minBaselineGap);
+      }
+    }
+
+    for (const mr of markRects) {
+      if (mr.x2 >= rx1 - MARK_PAD && mr.x1 <= rx2 + MARK_PAD) {
+        addCandidateY(mr.y1 - descent - MARK_PAD);
+        addCandidateY(mr.y2 + ascent + MARK_PAD);
+      }
+    }
+
+    const anchorPenalty = anchor === 'end' ? 0 : 1;
+
+    for (const y of candidateYs) {
+      const refRect = measureSvgTextRect(x, y, label, anchor, fontSize);
+
+      let dataLabelHits = 0;
+      let dataLabelOverlap = 0;
+      for (const { rect } of labelRects) {
+        const area = rectOverlapArea(refRect, rect, DATA_LABEL_PAD_X, DATA_LABEL_PAD_Y);
+        if (area > 0) {
+          dataLabelHits += 1;
+          dataLabelOverlap += area;
+        }
+      }
+
+      let markHits = 0;
+      let markOverlap = 0;
+      for (const mr of markRects) {
+        const area = rectOverlapArea(refRect, mr, MARK_PAD, MARK_PAD);
+        if (area > 0) {
+          markHits += 1;
+          markOverlap += area;
+        }
+      }
+
+      const proximity = Math.min(
+        Math.abs(y - preferredAbove),
+        Math.abs(y - preferredBelowRaw) + 2,
+      );
+
+      const candidate = {
+        placement: { x, y, textAnchor: anchor },
+        dataLabelHits,
+        dataLabelOverlap,
+        markHits,
+        markOverlap,
+        proximity,
+        anchorPenalty,
+      };
+
+      if (
+        !best ||
+        candidate.dataLabelHits < best.dataLabelHits ||
+        (candidate.dataLabelHits === best.dataLabelHits &&
+          (candidate.dataLabelOverlap < best.dataLabelOverlap ||
+            (candidate.dataLabelOverlap === best.dataLabelOverlap &&
+              (candidate.markHits < best.markHits ||
+                (candidate.markHits === best.markHits &&
+                  (candidate.markOverlap < best.markOverlap ||
+                    (candidate.markOverlap === best.markOverlap &&
+                      (candidate.proximity < best.proximity ||
+                        (candidate.proximity === best.proximity &&
+                          candidate.anchorPenalty < best.anchorPenalty)))))))))
+      ) {
+        best = candidate;
+      }
+    }
+  }
+
+  return best?.placement ?? { x: safeRight, y: preferredAbove, textAnchor: 'end' };
+}

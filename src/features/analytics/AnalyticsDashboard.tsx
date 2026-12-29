@@ -296,83 +296,85 @@ export function AnalyticsDashboard({ onClose }: AnalyticsDashboardProps) {
           </div>
         </header>
 
-        <AnalyticsNavigation
-          horizon={horizon}
-          section={section}
-          onHorizonChange={handleHorizonChange}
-          onSectionChange={handleSectionChange}
-        />
+        <div className="lp-analytics-main">
+          <AnalyticsNavigation
+            horizon={horizon}
+            section={section}
+            onHorizonChange={handleHorizonChange}
+            onSectionChange={handleSectionChange}
+          />
 
-        <div className="lp-analytics-scroll">
-          <div
-            role="tabpanel"
-            id={`lp-analytics-panel-${section}`}
-            aria-labelledby={`lp-analytics-tab-${section}`}
-            className="lp-analytics-container space-y-4"
-          >
-            {isPreview && (
-              <div
-                role="status"
-                className="lp-analytics-subcard px-4 py-3 text-xs leading-relaxed text-[var(--lp-sheet-muted)]"
-              >
-                <strong className="font-semibold text-[var(--lp-sheet-ink)]">Local preview:</strong>{' '}
-                Sign in with a configured Supabase account to load your personal analytics and
-                shared room digests. No cached or demo records are shown here.
-              </div>
-            )}
+          <div className="lp-analytics-scroll">
+            <div
+              role="tabpanel"
+              id={`lp-analytics-panel-${section}`}
+              aria-labelledby={`lp-analytics-tab-${section}`}
+              className="lp-analytics-container space-y-4"
+            >
+              {isPreview && (
+                <div
+                  role="status"
+                  className="lp-analytics-subcard px-4 py-3 text-xs leading-relaxed text-[var(--lp-sheet-muted)]"
+                >
+                  <strong className="font-semibold text-[var(--lp-sheet-ink)]">Local preview:</strong>{' '}
+                  Sign in with a configured Supabase account to load your personal analytics and
+                  shared room digests. No cached or demo records are shown here.
+                </div>
+              )}
 
-            {section === 'overview' && (
-              <OverviewSection
-                selection={selection}
-                data={personalData}
-                isPreview={isPreview}
-                onRetryFeed={personalData.retryFeed}
-              />
-            )}
+              {section === 'overview' && (
+                <OverviewSection
+                  selection={selection}
+                  data={personalData}
+                  isPreview={isPreview}
+                  onRetryFeed={personalData.retryFeed}
+                />
+              )}
 
-            {section === 'journal' && (
-              <CheckinsJournalSection
-                selection={selection}
-                data={personalData}
-                isPreview={isPreview}
-                onRetryFeed={personalData.retryFeed}
-              />
-            )}
+              {section === 'journal' && (
+                <CheckinsJournalSection
+                  selection={selection}
+                  data={personalData}
+                  isPreview={isPreview}
+                  onRetryFeed={personalData.retryFeed}
+                />
+              )}
 
-            {section === 'gym' && (
-              <GymSection
-                selection={selection}
-                data={personalData}
-                horizon={horizon}
-                isPreview={isPreview}
-                selectedExercise={selectedExercise}
-                onSelectExercise={setSelectedExercise}
-                onRetryFeed={personalData.retryFeed}
-              />
-            )}
+              {section === 'gym' && (
+                <GymSection
+                  selection={selection}
+                  data={personalData}
+                  horizon={horizon}
+                  isPreview={isPreview}
+                  selectedExercise={selectedExercise}
+                  onSelectExercise={setSelectedExercise}
+                  onRetryFeed={personalData.retryFeed}
+                />
+              )}
 
-            {section === 'focus' && (
-              <FocusSection
-                window={selection.window}
-                horizon={horizon}
-                buckets={selection.buckets}
-                tasksGoals={selection.tasksGoals}
-                tasksSource={personalData.tasks}
-                goalsSource={personalData.goals}
-                isPreview={isPreview}
-                onRetryFeed={personalData.retryFeed}
-              />
-            )}
+              {section === 'focus' && (
+                <FocusSection
+                  window={selection.window}
+                  horizon={horizon}
+                  buckets={selection.buckets}
+                  tasksGoals={selection.tasksGoals}
+                  tasksSource={personalData.tasks}
+                  goalsSource={personalData.goals}
+                  isPreview={isPreview}
+                  onRetryFeed={personalData.retryFeed}
+                />
+              )}
 
-            {section === 'digest' && (
-              <WeeklyDigestSection
-                digestData={digestData}
-                clock={clock}
-                horizon={horizon}
-                isPreview={isPreview}
-                onRetryFeed={digestData.retryFeed}
-              />
-            )}
+              {section === 'digest' && (
+                <WeeklyDigestSection
+                  digestData={digestData}
+                  clock={clock}
+                  horizon={horizon}
+                  isPreview={isPreview}
+                  onRetryFeed={digestData.retryFeed}
+                />
+              )}
+            </div>
           </div>
         </div>
       </div>

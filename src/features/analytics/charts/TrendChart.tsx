@@ -6,6 +6,7 @@ import {
   estimateMinimumSlotWidth,
   findGapSpanInRow,
   layoutChartRows,
+  placeReferenceLabel,
   safeCoord,
   scaleY,
   slotCenterX,
@@ -157,6 +158,46 @@ export function TrendChart({
               const rollingSegments = splitRollingSegments(row, true);
               const indexByKey = new Map(row.map((d, i) => [d.key, i]));
 
+              const rowPoints = row.map((item, index) => {
+                const cx = slotCenterX(index, row.length, PAD_X, plotWidth);
+                const hasValue =
+                  typeof item.value === 'number' && Number.isFinite(item.value);
+                const cy = hasValue
+                  ? scaleY(item.value!, domain, PLOT_TOP, PLOT_HEIGHT)
+                  : null;
+                const labelY = cy !== null ? safeCoord(Math.max(12, cy - 9)) : null;
+                return { item, cx, hasValue, cy, labelY };
+              });
+
+              const refLabelPlacement =
+                reference && refY !== null
+                  ? placeReferenceLabel({
+                      label: reference.label,
+                      refY,
+                      plotLeft: PAD_X,
+                      plotRight: safeCoord(width - PAD_X),
+                      minY: 12,
+                      maxY: safeCoord(PLOT_TOP + PLOT_HEIGHT - 2),
+                      dataLabels: rowPoints.flatMap((pt) =>
+                        pt.labelY !== null && pt.item.displayValue
+                          ? [{ cx: pt.cx, y: pt.labelY, text: pt.item.displayValue }]
+                          : [],
+                      ),
+                      markRects: rowPoints.flatMap((pt) => {
+                        if (pt.cy === null) return [];
+                        const r = pt.item.isPr ? 6 : 3.5;
+                        return [
+                          {
+                            x1: pt.cx - r,
+                            y1: pt.cy - r,
+                            x2: pt.cx + r,
+                            y2: pt.cy + r,
+                          },
+                        ];
+                      }),
+                    })
+                  : null;
+
               const rowTitleId = rowIdx === 0 ? titleId : `${titleId}-r${rowIdx}`;
               const rowDescId = rowIdx === 0 ? descId : `${descId}-r${rowIdx}`;
 
@@ -215,7 +256,7 @@ export function TrendChart({
                     })}
 
                     {/* 3. Labeled reference line */}
-                    {reference && refY !== null && (
+                    {reference && refY !== null && refLabelPlacement && (
                       <g data-chart-reference="true">
                         <line
                           x1={PAD_X}
@@ -227,9 +268,10 @@ export function TrendChart({
                           strokeDasharray="2 4"
                         />
                         <text
-                          x={safeCoord(width - PAD_X)}
-                          y={safeCoord(Math.max(12, refY - 4))}
-                          textAnchor="end"
+                          data-chart-reference-label="true"
+                          x={refLabelPlacement.x}
+                          y={refLabelPlacement.y}
+                          textAnchor={refLabelPlacement.textAnchor}
                           fontSize={11}
                           fill="var(--lp-sheet-muted)"
                           className="lp-tabular"
@@ -299,72 +341,62 @@ export function TrendChart({
                     })}
 
                     {/* 6 & 7 & 8 & 9. Points, PR diamonds, direct numeric labels, date captions */}
-                    {row.map((item, index) => {
-                      const cx = slotCenterX(index, row.length, PAD_X, plotWidth);
-                      const hasValue =
-                        typeof item.value === 'number' && Number.isFinite(item.value);
-                      const cy = hasValue
-                        ? scaleY(item.value!, domain, PLOT_TOP, PLOT_HEIGHT)
-                        : null;
-                      const labelY = cy !== null ? safeCoord(Math.max(12, cy - 9)) : null;
+                    {rowPoints.map(({ item, cx, hasValue, cy, labelY }) => (
+                      <g key={item.key}>
+                        {hasValue && cy !== null && (
+                          <>
+                            {item.isPr ? (
+                              <polygon
+                                data-chart-pr="true"
+                                data-chart-point="true"
+                                points={`${cx},${safeCoord(cy - 6)} ${safeCoord(cx + 6)},${cy} ${cx},${safeCoord(cy + 6)} ${safeCoord(cx - 6)},${cy}`}
+                                fill="var(--lp-sheet-raised)"
+                                stroke="var(--lp-analytics-pr)"
+                                strokeWidth={2}
+                              />
+                            ) : (
+                              <circle
+                                data-chart-point="true"
+                                cx={cx}
+                                cy={cy}
+                                r={3.25}
+                                fill="var(--lp-accent-sage)"
+                                stroke="var(--lp-sheet-raised)"
+                                strokeWidth={1.25}
+                              />
+                            )}
 
-                      return (
-                        <g key={item.key}>
-                          {hasValue && cy !== null && (
-                            <>
-                              {item.isPr ? (
-                                <polygon
-                                  data-chart-pr="true"
-                                  data-chart-point="true"
-                                  points={`${cx},${safeCoord(cy - 6)} ${safeCoord(cx + 6)},${cy} ${cx},${safeCoord(cy + 6)} ${safeCoord(cx - 6)},${cy}`}
-                                  fill="var(--lp-sheet-raised)"
-                                  stroke="var(--lp-analytics-pr)"
-                                  strokeWidth={2}
-                                />
-                              ) : (
-                                <circle
-                                  data-chart-point="true"
-                                  cx={cx}
-                                  cy={cy}
-                                  r={3.25}
-                                  fill="var(--lp-accent-sage)"
-                                  stroke="var(--lp-sheet-raised)"
-                                  strokeWidth={1.25}
-                                />
-                              )}
+                            {labelY !== null && (
+                              <text
+                                data-chart-label="true"
+                                x={cx}
+                                y={labelY}
+                                textAnchor="middle"
+                                fontSize={11}
+                                fontWeight={item.isPr ? 700 : 600}
+                                fill={
+                                  item.isPr ? 'var(--lp-analytics-pr)' : 'var(--lp-sheet-ink)'
+                                }
+                                className="lp-tabular"
+                              >
+                                {item.displayValue}
+                              </text>
+                            )}
+                          </>
+                        )}
 
-                              {labelY !== null && (
-                                <text
-                                  data-chart-label="true"
-                                  x={cx}
-                                  y={labelY}
-                                  textAnchor="middle"
-                                  fontSize={11}
-                                  fontWeight={item.isPr ? 700 : 600}
-                                  fill={
-                                    item.isPr ? 'var(--lp-analytics-pr)' : 'var(--lp-sheet-ink)'
-                                  }
-                                  className="lp-tabular"
-                                >
-                                  {item.displayValue}
-                                </text>
-                              )}
-                            </>
-                          )}
-
-                          <text
-                            x={cx}
-                            y={safeCoord(SVG_HEIGHT - 8)}
-                            textAnchor="middle"
-                            fontSize={11}
-                            fill="var(--lp-sheet-muted)"
-                            className="lp-tabular"
-                          >
-                            {item.label}
-                          </text>
-                        </g>
-                      );
-                    })}
+                        <text
+                          x={cx}
+                          y={safeCoord(SVG_HEIGHT - 8)}
+                          textAnchor="middle"
+                          fontSize={11}
+                          fill="var(--lp-sheet-muted)"
+                          className="lp-tabular"
+                        >
+                          {item.label}
+                        </text>
+                      </g>
+                    ))}
                   </svg>
                 </div>
               );

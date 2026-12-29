@@ -203,7 +203,7 @@ export function WeeklyDigestSection({
         title={cardHeading}
         subtitle={`${rangeText} · Shared room sources only (never private journals, solo tasks, or cycle logs).`}
         action={
-          <div role="group" aria-label="Digest mode" className="flex gap-1.5">
+          <div role="group" aria-label="Digest mode" className="flex flex-wrap gap-1.5">
             <button
               type="button"
               aria-pressed={mode === 'live'}

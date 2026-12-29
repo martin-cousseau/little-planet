@@ -69,7 +69,7 @@ export function MetricCard({
   return (
     <section className={`lp-analytics-card p-3.5 sm:p-4 ${className}`}>
       <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-[1_1_12rem]">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-[17px] font-semibold leading-snug tracking-[-0.015em] text-[var(--lp-sheet-ink)] sm:text-[18px]">
               {title}
@@ -82,7 +82,7 @@ export function MetricCard({
             </p>
           )}
         </div>
-        {action && <div className="shrink-0">{action}</div>}
+        {action && <div className="max-w-full">{action}</div>}
       </div>
       {children}
     </section>

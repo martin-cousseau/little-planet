@@ -145,7 +145,7 @@ export function ActivityHeatmap({
               type="button"
               disabled={clampedPage <= 0}
               onClick={() => setPageOffset((prev) => Math.min(pageCount - 1, prev + 1))}
-              className="lp-analytics-chip min-h-9 px-2.5 text-xs font-semibold disabled:opacity-40"
+              className="lp-analytics-chip min-h-11 px-3 text-xs font-semibold disabled:opacity-40 sm:min-h-9 sm:px-2.5"
             >
               Earlier
             </button>
@@ -156,7 +156,7 @@ export function ActivityHeatmap({
               type="button"
               disabled={clampedPage >= pageCount - 1}
               onClick={() => setPageOffset((prev) => Math.max(0, prev - 1))}
-              className="lp-analytics-chip min-h-9 px-2.5 text-xs font-semibold disabled:opacity-40"
+              className="lp-analytics-chip min-h-11 px-3 text-xs font-semibold disabled:opacity-40 sm:min-h-9 sm:px-2.5"
             >
               Later
             </button>
