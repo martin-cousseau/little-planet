@@ -1632,5 +1632,31 @@ k34CkkDC43k
 k23k...k32k
 .kk.....kk.
 `,
+  },  'amber-pixel-specs': {
+    x: 9,
+    y: 20,
+    rows: `
+.....kkkkk.kkkkk
+....k5544kkk5544k
+kkkkk4EEEk4k4EEEk
+....k4EDDk.k4EDDk
+....k3333k.k3333k
+.....kkkk...kkkk
+`,
+  },
+  'pearl-studs-pendant': {
+    x: 9,
+    y: 24,
+    rows: `
+.kk.............
+k54k............
+.kk.............
+................
+.....k......k...
+......E....E....
+.......E54E.....
+.......k54k.....
+........kk......
+`,
   },
 };

@@ -1090,6 +1090,32 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_accessory_silk-evening-bowtie_nb3_4x3.png"
       }
+    },
+    {
+      "id": "amber-pixel-specs",
+      "slot": "accessory",
+      "label": "Amber Pixel Specs",
+      "presentations": [
+        "female"
+      ],
+      "group": "it",
+      "paletteHint": "#8C5432",
+      "sheets": {
+        "female": "/assets/characters/wardrobe/female_accessory_amber-pixel-specs_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "pearl-studs-pendant",
+      "slot": "accessory",
+      "label": "Pearl Studs & Pendant",
+      "presentations": [
+        "female"
+      ],
+      "group": "formal",
+      "paletteHint": "#F8F3EA",
+      "sheets": {
+        "female": "/assets/characters/wardrobe/female_accessory_pearl-studs-pendant_nb3_4x3.png"
+      }
     }
   ],
   "sets": [

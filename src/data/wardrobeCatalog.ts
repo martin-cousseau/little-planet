@@ -118,6 +118,8 @@ const ITEM_ACCENT_HEX: Readonly<Record<string, string>> = {
   'accessory:glowing-pocket-console': '#92C49A',
   'accessory:stickered-laptop-clutch': '#E0A854',
   'accessory:silk-evening-bowtie': '#4C1E2B',
+  'accessory:amber-pixel-specs': '#D98E46',
+  'accessory:pearl-studs-pendant': '#DDB55C',
 };
 
 const VALID_SKIN_TONE_IDS = new Set([
