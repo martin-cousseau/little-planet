@@ -49,7 +49,8 @@ export type SoundId =
   | 'tasks.uncheckTick'
   | 'tasks.goalProgressTick'
   | 'tasks.goalCompleteFanfare'
-  | 'tasks.allClearSparkle';
+  | 'tasks.allClearSparkle'
+  | 'checkin.promptChime';
 
 export interface SoundOptions {
   /** Coin count for `reward.coinCascade` (more coins, more clinks). */

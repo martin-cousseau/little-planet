@@ -810,8 +810,35 @@ const tasksAllClearSparkle: SynthRecipe = (v, at) => {
       to: air,
     });
   }
-
 };
+
+// --- Daily Check-in Prompt SFX (LIT-142) ---------------------------------------
+
+/** Gentle two-tone morning chime when the daily check-in prompt appears (~380ms, 2 voices). */
+const checkinPromptChime: SynthRecipe = (v, at, options) => {
+  const pitch = clampPitch(options.pitch);
+  const lp = v.filter('lowpass', 2200, 1.0);
+  lp.connect(v.output);
+  v.tone({
+    type: 'triangle',
+    at,
+    freq: NOTE.C5 * pitch,
+    peak: 0.16,
+    attack: 0.008,
+    decay: 0.24,
+    to: lp,
+  });
+  v.tone({
+    type: 'sine',
+    at: at + 0.075,
+    freq: NOTE.G5 * pitch,
+    peak: 0.13,
+    attack: 0.008,
+    decay: 0.28,
+    to: lp,
+  });
+};
+
 export const SOUND_DEFINITIONS: Record<SoundId, SoundDefinition> = {
   'ui.inspectorTap': { bus: 'ui', priority: 1, render: inspectorTap },
   'ui.drawerOpen': { bus: 'ui', priority: 1, render: drawerWhisper(380, 1150, 0.09) },
@@ -846,6 +873,7 @@ export const SOUND_DEFINITIONS: Record<SoundId, SoundDefinition> = {
   'tasks.goalProgressTick': { bus: 'ui', priority: 2, render: tasksGoalProgressTick },
   'tasks.goalCompleteFanfare': { bus: 'sfx', priority: 3, render: tasksGoalCompleteFanfare },
   'tasks.allClearSparkle': { bus: 'sfx', priority: 3, render: tasksAllClearSparkle },
+  'checkin.promptChime': { bus: 'sfx', priority: 2, render: checkinPromptChime },
 };
 
 export const SOUND_IDS = Object.keys(SOUND_DEFINITIONS) as SoundId[];

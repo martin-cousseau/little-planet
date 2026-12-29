@@ -2,9 +2,9 @@
 
 This guide supplements [`README.md`](../README.md) with the migration list, authentication settings, profile management, and troubleshooting.
 
-## 1. Migration Inventory (`001–016`)
+## 1. Migration Inventory (`001–017`)
 
-Apply all 16 files under [`supabase/migrations/`](../supabase/migrations/) **in strict numerical order** on a fresh Supabase database.
+Apply all 17 files under [`supabase/migrations/`](../supabase/migrations/) **in strict numerical order** on a fresh Supabase database.
 
 | # | Migration | What it creates | Privacy / Realtime notes |
 | --- | --- | --- | --- |
@@ -24,6 +24,7 @@ Apply all 16 files under [`supabase/migrations/`](../supabase/migrations/) **in 
 | `014` | `014_goals_and_daily_tasks.sql` | `daily_tasks`, `project_goals` v2 columns/triggers, task & goal coin reward RPCs | Adds `public.daily_tasks` and `public.project_goals` (`REPLICA IDENTITY FULL`) to `supabase_realtime`. |
 | `015` | `015_map_pinned_notes.sql` | `map_pinned_notes` (24h TTL), `award_pin_created` (`+1` coin) | Adds `public.map_pinned_notes` (`REPLICA IDENTITY FULL`) to `supabase_realtime`. |
 | `016` | `016_travel_trips.sql` | `travel_trips`, `travel_sync_versions`, `archive_completed_travel_trips` | Tier 3 owner-private `/travel` backend. Publishes **only** `public.travel_sync_versions` to `supabase_realtime`. |
+| `017` | `017_atomic_daily_checkin_rewards.sql` | `daily_checkins_award_coins` trigger, `is_eligible_daily_checkin_date`, updated `award_daily_checkin` | Atomically awards `+25` coins at most once per user per local day. Existing RLS policies are unchanged.
 
 ### Running Migrations with `psql`
 
@@ -42,7 +43,7 @@ export SUPABASE_DB_URL="postgresql://postgres:<db-password>@db.<your-project-ref
 
 The loop stops if any migration fails. Use it only on a fresh database.
 
-Alternatively, paste and run each file `001` through `016` in order in the Supabase Dashboard **SQL Editor**.
+Alternatively, paste and run each file `001` through `017` in order in the Supabase Dashboard **SQL Editor**.
 
 ## 2. Supabase Auth Configuration
 

@@ -145,12 +145,12 @@ For more detail, see [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) and [`docs
 
 The steps below set up a new instance. See [`docs/SELF_HOSTING.md`](./docs/SELF_HOSTING.md) for a list of migrations, email template details, and troubleshooting.
 
-### 1. Create a Supabase Project & Apply Migrations `001–016`
+### 1. Create a Supabase Project & Apply Migrations `001–017`
 
 1. Create a new project on [Supabase](https://supabase.com/dashboard) (Free tier).
 2. From **Project Settings -> API**, note your **Project URL**, **anon / publishable key**, and **service_role key**.
-3. Apply **all 16 SQL migrations** in [`supabase/migrations/`](./supabase/migrations/) **in numerical order (`001` through `016`)**:
-   - **Option A — Supabase SQL Editor:** Open **SQL Editor** and run each file from `001_core_spaces_worlds.sql` through `016_travel_trips.sql` in exact order (`001`, `002`, ..., `016`).
+3. Apply **all 17 SQL migrations** in [`supabase/migrations/`](./supabase/migrations/) **in numerical order (`001` through `017`)**:
+   - **Option A — Supabase SQL Editor:** Open **SQL Editor** and run each file from `001_core_spaces_worlds.sql` through `017_atomic_daily_checkin_rewards.sql` in exact order (`001`, `002`, ..., `017`).
    - **Option B — `psql`:** Set `SUPABASE_DB_URL` to the connection string from your project **Connect** dialog, then run this from the repository root:
      ```bash
      (

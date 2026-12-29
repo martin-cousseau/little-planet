@@ -9,7 +9,7 @@ import { usePinStore } from '@/features/pins/pinStore';
 import { LOCAL_PREVIEW_USER_ID, useMoodStore } from '@/features/mood/moodStore';
 import { CoinHudPill } from '@/features/rewards/CoinHudPill';
 import { RewardsPopover } from '@/features/rewards/RewardsPopover';
-import { useFeatureUi } from '@/features/shared/featureUi';
+import { openDailyCheckIn, useFeatureUi } from '@/features/shared/featureUi';
 import { DailyTasksHudButton } from '@/features/tasks/DailyTasksHudButton';
 import { QuickTasksSheet } from '@/features/tasks/QuickTasksSheet';
 import { useTasksSnapshot } from '@/features/tasks/useTasksSnapshot';
@@ -336,11 +336,6 @@ export function EspressoHud({
     }
   };
 
-  const handleOpenDailyCheckIn = () => {
-    setActiveSheet('none');
-    useFeatureUi.getState().open('life', 'checkin');
-  };
-
   const handleSubmitChat = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const trimmed = chatDraft.trim();
@@ -572,7 +567,7 @@ export function EspressoHud({
           id={rewardsPanelId}
           triggerRef={coinTriggerRef}
           onClose={() => setActiveSheet('none')}
-          onOpenCheckIn={handleOpenDailyCheckIn}
+          onOpenCheckIn={openDailyCheckIn}
         />
       )}
 

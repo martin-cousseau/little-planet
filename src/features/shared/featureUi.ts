@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { useWorldStore } from '@/store/worldStore';
 
 export type FeaturePanel = 'none' | 'build' | 'pets' | 'life';
 export type LifeTab = 'checkin' | 'health' | 'goals' | 'trips' | 'journal' | 'cycle';
@@ -19,3 +20,9 @@ export const useFeatureUi = create<FeatureUiState>()((set) => ({
   close: () => set({ panel: 'none' }),
   setLifeTab: (lifeTab) => set({ lifeTab }),
 }));
+
+/** Opens the existing Life Hub drawer directly on the Daily check-in tab, preserving unsaved drafts. */
+export function openDailyCheckIn(): void {
+  useWorldStore.getState().setActiveSheet('none');
+  useFeatureUi.getState().open('life', 'checkin');
+}

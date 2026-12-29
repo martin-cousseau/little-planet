@@ -276,6 +276,63 @@
   .lp-pin-unwrap {
     animation: lp-pin-unwrap 240ms var(--lp-ease-spring);
   }
+
+  /* Daily check-in first-visit prompt (LIT-142) */
+  .lp-checkin-prompt-dialog {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    width: 100%;
+    height: 100dvh;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    overflow: hidden;
+    background: transparent;
+    color: var(--lp-glass-ink);
+    pointer-events: auto;
+  }
+
+  .lp-checkin-prompt-dialog::backdrop {
+    background: rgba(18, 13, 11, 0.44);
+    -webkit-backdrop-filter: blur(4px);
+    backdrop-filter: blur(4px);
+  }
+
+  .lp-checkin-prompt-shell {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100%;
+    padding-top: calc(var(--safe-top) + 64px);
+    padding-right: calc(var(--safe-right) + 16px);
+    padding-bottom: calc(var(--safe-bottom) + 68px);
+    padding-left: calc(var(--safe-left) + 16px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  @media (max-height: 520px) {
+    .lp-checkin-prompt-shell {
+      padding-top: calc(var(--safe-top) + 16px);
+      padding-bottom: calc(var(--safe-bottom) + 16px);
+    }
+  }
+
+  .lp-checkin-prompt-card {
+    max-height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 32px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-color: rgb(255 218 115 / 22%);
+    background-image: radial-gradient(
+      240px 140px at 0% 0%,
+      rgb(255 218 115 / 12%),
+      transparent 72%
+    );
+  }
 }
 
 @keyframes lp-placing {

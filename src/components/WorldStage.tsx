@@ -997,7 +997,11 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
         />
         <TouchStickOverlay controller={controller} onTap={handleTap} allowMouse />
         <PetDeathOverlay ref={deathOverlayRef} />
-        <Phase23Layer rendererRef={rendererRef} grid={world.grid} />
+        <Phase23Layer
+          rendererRef={rendererRef}
+          grid={world.grid}
+          inspectorOpen={inspector !== null}
+        />
       </div>
       <SpeechLayer anchors={anchors} />
       {partnerMenu && (

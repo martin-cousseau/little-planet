@@ -9,6 +9,7 @@ import { BuildModeDrawer } from './build/BuildModeDrawer';
 import { BuildModeOverlay } from './build/BuildModeOverlay';
 import { useBuildStore } from './build/buildStore';
 import { GymTrackerModal } from './gym';
+import { DailyCheckInPrompt } from './life/DailyCheckInPrompt';
 import { useLifeStore } from './life/lifeStore';
 import { LifeModulesDrawer } from './life/LifeModulesDrawer';
 import { useMoodStore } from './mood/moodStore';
@@ -128,6 +129,8 @@ export interface Phase23LayerProps {
   /** Null until the stage has mounted its renderer. */
   rendererRef: RefObject<WorldView | null>;
   grid: WalkGrid;
+  /** True while the character inspector card is open in WorldStage. */
+  inspectorOpen?: boolean;
 }
 
 /**
@@ -135,7 +138,7 @@ export interface Phase23LayerProps {
  * Mount it inside the element that takes the camera gestures, after the canvas
  * and the touch stick.
  */
-export function Phase23Layer({ rendererRef, grid }: Phase23LayerProps) {
+export function Phase23Layer({ rendererRef, grid, inspectorOpen = false }: Phase23LayerProps) {
   const panel = useFeatureUi((state) => state.panel);
   const open = useFeatureUi((state) => state.open);
   const close = useFeatureUi((state) => state.close);
@@ -249,6 +252,7 @@ export function Phase23Layer({ rendererRef, grid }: Phase23LayerProps) {
       {panel === 'build' && <BuildModeDrawer onClose={close} />}
       {panel === 'pets' && <PetsDrawer onClose={close} />}
       {panel === 'life' && <LifeModulesDrawer onClose={close} />}
+      <DailyCheckInPrompt blocked={gymOpen || inspectorOpen} />
       <GymTrackerModal
         isOpen={gymOpen}
         onClose={() => setGymOpen(false)}

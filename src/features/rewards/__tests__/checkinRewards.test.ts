@@ -134,7 +134,7 @@ describe('daily check-in reward pure helpers', () => {
     expect(repeatB).toMatchObject({ awarded: false, balance: 50 });
   });
 
-  it('isolates balances across different spaces and preserves other ledger entries', () => {
+  it('enforces per-user per-day uniqueness across spaces while isolating balances per space', () => {
     const seed: SharedCoinLedgerEntry[] = [
       {
         spaceId: 'space-a',
@@ -149,17 +149,25 @@ describe('daily check-in reward pure helpers', () => {
       userId: 'user-a',
       date: '2026-03-10',
     });
-    const spaceB = applyDailyCheckinReward(spaceA.ledger, {
+    // Same user claiming the same day in a second space must NOT earn a second reward.
+    const sameUserSpaceB = applyDailyCheckinReward(spaceA.ledger, {
       spaceId: 'space-b',
       userId: 'user-a',
       date: '2026-03-10',
     });
+    // A different user in space-b earns their own +25 without touching space-a's balance.
+    const otherUserSpaceB = applyDailyCheckinReward(sameUserSpaceB.ledger, {
+      spaceId: 'space-b',
+      userId: 'user-b',
+      date: '2026-03-10',
+    });
 
     expect(spaceA).toMatchObject({ awarded: true, balance: 85 });
-    expect(spaceB).toMatchObject({ awarded: true, balance: 25 });
-    expect(getSpaceBalance(spaceB.ledger, 'space-a')).toBe(85);
-    expect(getSpaceBalance(spaceB.ledger, 'space-b')).toBe(25);
-    expect(getSpaceBalance(spaceB.ledger, 'space-empty')).toBe(0);
+    expect(sameUserSpaceB).toMatchObject({ awarded: false, balance: 0 });
+    expect(otherUserSpaceB).toMatchObject({ awarded: true, balance: 25 });
+    expect(getSpaceBalance(otherUserSpaceB.ledger, 'space-a')).toBe(85);
+    expect(getSpaceBalance(otherUserSpaceB.ledger, 'space-b')).toBe(25);
+    expect(getSpaceBalance(otherUserSpaceB.ledger, 'space-empty')).toBe(0);
   });
 });
 
@@ -243,6 +251,54 @@ describe('client wiring (local fallback and Supabase RPC)', () => {
       mode: 'local',
       toast: { message: DAILY_CHECKIN_TOAST_MESSAGE, balance: 25 },
     });
+  });
+
+  it('acknowledges a missing reward once when editing an existing previously-unrewarded check-in', async () => {
+    const scope = { spaceId: 'space-live', userId: 'user-live', worldId: 'world-live' };
+    let awardCalls = 0;
+    const existingRow = {
+      id: 'existing-ci-1',
+      space_id: 'space-live',
+      user_id: 'user-live',
+      checkin_date: '2026-03-10',
+      mood: 'calm',
+      energy: 3,
+      sleep_hours: 7,
+      note: null,
+      shared_with_partner: true,
+      created_at: '2026-03-10T00:05:00Z',
+      updated_at: '2026-03-10T00:05:00Z',
+    };
+
+    mockProxy((call) => {
+      const rpc = call as unknown as { action?: string; name?: string };
+      if (call.method === 'select' && call.table === 'daily_checkins') return [existingRow];
+      if (rpc.action === 'rpc') {
+        if (rpc.name === 'get_space_coin_balance') return 50;
+        if (rpc.name === 'award_daily_checkin') {
+          awardCalls += 1;
+          // Trigger minted +25 on edit and RPC acknowledges it once.
+          return [{ awarded: awardCalls === 1, balance: 75 }];
+        }
+      }
+      return undefined;
+    });
+
+    await useLifeStore.getState().hydrate(scope);
+    expect(usePlanetRewardsStore.getState().balance).toBe(50);
+
+    // First edit of the unrewarded check-in triggers one acknowledgement and shows toast once.
+    expect(await useLifeStore.getState().saveCheckin(checkin({ note: 'recovered' }))).toBe(true);
+    expect(awardCalls).toBe(1);
+    expect(usePlanetRewardsStore.getState()).toMatchObject({
+      balance: 75,
+      toast: { message: DAILY_CHECKIN_TOAST_MESSAGE, amount: 25, balance: 75 },
+    });
+
+    // Second edit skips RPC because the day is now confirmed claimed and clears toast.
+    expect(await useLifeStore.getState().saveCheckin(checkin({ note: 'second edit' }))).toBe(true);
+    expect(awardCalls).toBe(1);
+    expect(usePlanetRewardsStore.getState().toast).toBeNull();
   });
 });
 
@@ -380,5 +436,69 @@ describe('005_daily_checkin_shared_rewards.sql hygiene and RLS', () => {
   it('registers the reward RPCs on the /api/supabase proxy allowlist', () => {
     expect(route).toContain("name: z.literal('award_daily_checkin')");
     expect(route).toContain("name: z.literal('get_space_coin_balance')");
+  });
+});
+
+describe('017_atomic_daily_checkin_rewards.sql hygiene, trigger atomicity, timezone safety, and RLS', () => {
+  const raw = readFileSync(
+    path.resolve(process.cwd(), 'supabase/migrations/017_atomic_daily_checkin_rewards.sql'),
+    'utf8',
+  );
+  const sql = raw
+    .replace(/--.*$/gm, '')
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+  const all = (pattern: RegExp) => [...sql.matchAll(pattern)];
+
+  it('contains no hardcoded UUID literals, emails, personal data, or project secrets', () => {
+    expect(raw).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+    expect(raw).not.toMatch(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i);
+    expect(raw).not.toMatch(/\.supabase\.co|eyJ[A-Za-z0-9_-]{10}|sb_secret|sb_publishable/);
+  });
+
+  it('is idempotent, does not weaken RLS, and does not backfill historical rows', () => {
+    expect(all(/create (?:unique )?index (?!if not exists)/g)).toEqual([]);
+    expect(all(/create (?!or replace )function/g)).toEqual([]);
+    expect(sql).not.toMatch(/drop (table|column|policy)/);
+    expect(sql).not.toContain('disable row level security');
+    // No top-level backfill insert into space_currency_ledger outside functions.
+    const outsideFunctions = sql.replace(/\$function\$.*?\$function\$/g, '');
+    expect(outsideFunctions).not.toContain('insert into public.space_currency_ledger');
+  });
+
+  it('enforces cross-space per-user daily check-in uniqueness and atomic trigger awards', () => {
+    expect(sql).toMatch(
+      /create unique index if not exists \w+ on public\.space_currency_ledger \(user_id, source_ref\) where reason = 'daily_checkin' and source_ref is not null/,
+    );
+    expect(sql).toContain('drop trigger if exists daily_checkins_award_coins on public.daily_checkins;');
+    expect(sql).toContain(
+      'create trigger daily_checkins_award_coins after insert or update on public.daily_checkins for each row execute function public.trg_award_daily_checkin_on_save();',
+    );
+    expect(sql).toContain('on conflict do nothing');
+  });
+
+  it('handles positive/negative UTC offsets via Earth timezone bounds, preserving RPC contract and grants', () => {
+    expect(sql).toContain("interval '12 hours'");
+    expect(sql).toContain("interval '14 hours'");
+
+    const awardMatch = sql.match(
+      /create or replace function public\.award_daily_checkin\((.*?)\)\s*returns table \(awarded boolean, balance int\)(.*?)\$function\$(.*?)\$function\$;/,
+    );
+    expect(awardMatch).not.toBeNull();
+    const [, params, header, body] = awardMatch!;
+    expect(params).toContain('p_space_id uuid');
+    expect(params).toContain('p_checkin_date date default current_date');
+    expect(header).toContain('security definer set search_path = public');
+    expect(body).toContain('(select auth.uid())');
+    expect(body).toContain('public.is_space_member(p_space_id)');
+    expect(body).toContain('public.is_eligible_daily_checkin_date');
+    expect(body).toContain("client_notified");
+
+    expect(sql).toContain(
+      'revoke all on function public.is_eligible_daily_checkin_date(date, timestamptz), public.trg_award_daily_checkin_on_save() from public, anon, authenticated;',
+    );
+    expect(sql).toContain(
+      'grant execute on function public.award_daily_checkin(uuid, date) to authenticated, service_role;',
+    );
   });
 });

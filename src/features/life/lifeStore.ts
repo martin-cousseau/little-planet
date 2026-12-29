@@ -53,10 +53,16 @@ const KINDS = Object.keys(APIS) as Kind[];
 /** Journal entries are fetched on demand inside the Journal dashboard rather than on every Life refresh. */
 const REFRESH_KINDS = KINDS.filter((kind) => kind !== 'journal');
 
+export type CheckinsLoadStatus = 'idle' | 'loading' | 'ready' | 'error';
+
 interface LifeState extends Collections {
   /** Who "me" is in the rows: the user, or a stand-in for the local preview. */
   ownerId: string;
+  /** The live space currently scoped into this store, or null in local preview. */
+  scopeSpaceId: string | null;
   status: 'idle' | 'loading' | 'ready';
+  /** Dedicated load status for `daily_checkins`, published atomically with accepted rows. */
+  checkinsStatus: CheckinsLoadStatus;
   partnerCycle: Pick<CycleLog, 'start_date' | 'end_date'> | null;
   notice: string | null;
   /** Unsent forms, so that closing the drawer loses nothing. In memory only. */
@@ -102,7 +108,8 @@ const NO_SCOPE: FeatureScope = { spaceId: null, userId: null, worldId: null };
 function initialState(): LifeState {
   return {
     checkins: [], goals: [], trips: [], journal: [], cycleLogs: [],
-    ownerId: LOCAL_OWNER, status: 'idle', partnerCycle: null, notice: null, drafts: {},
+    ownerId: LOCAL_OWNER, scopeSpaceId: null, status: 'idle', checkinsStatus: 'idle',
+    partnerCycle: null, notice: null, drafts: {},
   };
 }
 
@@ -188,6 +195,8 @@ export const useLifeStore = create<LifeStore>()((set, get) => {
   let session = 0;
   /** Goes up with every local change, so that a slow list never overwrites one. */
   let revision = 0;
+  let inFlightRefresh: { promise: Promise<void>; session: number; revision: number } | null = null;
+  const MAX_STALE_CHECKINS_RETRIES = 3;
 
   function setRows<K extends Kind>(kind: K, change: (rows: RowOf<K>[]) => RowOf<K>[]) {
     set((state) => ({ [kind]: sorted(kind, change(state[kind] as RowOf<K>[])) }) as Partial<LifeStore>);
@@ -293,7 +302,12 @@ export const useLifeStore = create<LifeStore>()((set, get) => {
       if (next.spaceId !== scope.spaceId || next.userId !== scope.userId) {
         session++;
         queue = createSyncQueue();
-        set({ ...initialState(), ownerId: next.userId ?? LOCAL_OWNER });
+        inFlightRefresh = null;
+        set({
+          ...initialState(),
+          ownerId: next.userId ?? LOCAL_OWNER,
+          scopeSpaceId: next.spaceId && next.userId ? next.spaceId : null,
+        });
       }
       scope = next;
       usePlanetRewardsStore.getState().setScope(next);
@@ -302,31 +316,90 @@ export const useLifeStore = create<LifeStore>()((set, get) => {
 
     async refresh() {
       if (!scope.spaceId || !scope.userId) {
-        set({ status: 'ready' });
+        set({ status: 'ready', checkinsStatus: 'idle', scopeSpaceId: null });
         await usePlanetRewardsStore.getState().refresh();
         return;
       }
+
+      if (
+        inFlightRefresh &&
+        inFlightRefresh.session === session &&
+        inFlightRefresh.revision === revision
+      ) {
+        return inFlightRefresh.promise;
+      }
+
       const mine = session;
-      if (get().status === 'idle') set({ status: 'loading' });
-      await queue.idle();
-      const before = revision;
-      const target = scope;
-      const [lists, partner] = await Promise.all([
-        Promise.allSettled(REFRESH_KINDS.map((kind) => APIS[kind].list(target))),
-        cycleApi.partnerSummary(target).catch(() => null),
-        usePlanetRewardsStore.getState().refresh(),
-      ]);
-      if (mine !== session) return;
-      const failed = lists.find((result) => result.status === 'rejected');
-      set({
-        status: 'ready',
-        partnerCycle: partner,
-        ...(failed && { notice: syncMessage(failed.reason, 'Some of this couldn’t be loaded.') }),
+      const startedRevision = revision;
+
+      const runRefresh = async (attempt: number): Promise<void> => {
+        if (mine !== session) return;
+        set((state) => {
+          const nextStatus = state.status === 'idle' ? 'loading' : state.status;
+          const nextCheckinsStatus =
+            state.checkinsStatus === 'idle' || state.checkinsStatus === 'error'
+              ? 'loading'
+              : state.checkinsStatus;
+          if (nextStatus === state.status && nextCheckinsStatus === state.checkinsStatus) {
+            return state;
+          }
+          return { status: nextStatus, checkinsStatus: nextCheckinsStatus };
+        });
+        await queue.idle();
+        if (mine !== session) return;
+        const before = revision;
+        const target = scope;
+        const [lists, partner] = await Promise.all([
+          Promise.allSettled(REFRESH_KINDS.map((kind) => APIS[kind].list(target))),
+          cycleApi.partnerSummary(target).catch(() => null),
+          usePlanetRewardsStore.getState().refresh(),
+        ]);
+        if (mine !== session) return;
+        const failed = lists.find((result) => result.status === 'rejected');
+        const checkinsIndex = REFRESH_KINDS.indexOf('checkins');
+        const checkinsResult = lists[checkinsIndex];
+        const nextPatch: Partial<LifeState> = {
+          status: 'ready',
+          partnerCycle: partner,
+          ...(failed && { notice: syncMessage(failed.reason, 'Some of this couldn’t be loaded.') }),
+        };
+        let retryStaleCheckins = false;
+        if (before === revision) {
+          lists.forEach((result, i) => {
+            if (result.status === 'fulfilled') {
+              const kind = REFRESH_KINDS[i]!;
+              nextPatch[kind] = sorted(kind, result.value as never) as never;
+            }
+          });
+          nextPatch.checkinsStatus =
+            checkinsResult?.status === 'fulfilled' ? 'ready' : 'error';
+        } else if (checkinsResult?.status === 'rejected') {
+          nextPatch.checkinsStatus = 'error';
+        } else {
+          // Stale read discarded because a local mutation landed in flight.
+          // Retry once queued writes finish; never decide on a new visit from stale data.
+          if (attempt < MAX_STALE_CHECKINS_RETRIES) {
+            retryStaleCheckins = true;
+          } else {
+            nextPatch.checkinsStatus = 'idle';
+          }
+        }
+        set(nextPatch);
+        if (retryStaleCheckins && mine === session) {
+          return runRefresh(attempt + 1);
+        }
+      };
+
+      const entry = {
+        session: mine,
+        revision: startedRevision,
+        promise: Promise.resolve(),
+      };
+      entry.promise = runRefresh(0).finally(() => {
+        if (inFlightRefresh === entry) inFlightRefresh = null;
       });
-      if (before !== revision) return;
-      lists.forEach((result, i) => {
-        if (result.status === 'fulfilled') setRows(REFRESH_KINDS[i]!, () => result.value as never);
-      });
+      inFlightRefresh = entry;
+      return entry.promise;
     },
 
     // --- Daily check-in -----------------------------------------------------
@@ -335,11 +408,20 @@ export const useLifeStore = create<LifeStore>()((set, get) => {
       const { checkins, ownerId } = get();
       const same = checkins.find((item) =>
         item.user_id === ownerId && item.checkin_date === row.checkin_date);
+      const mine = session;
       if (same) {
         usePlanetRewardsStore.getState().dismissToast();
-        return updateRow('checkins', same.id, row);
+        const alreadyClaimed =
+          usePlanetRewardsStore.getState().confirmedClaims[row.checkin_date] === true;
+        return updateRow('checkins', same.id, row).then(async (saved) => {
+          // If an existing check-in for today wasn't previously rewarded, the DB trigger
+          // grants the missing reward on update and this RPC acknowledges it once for UI feedback.
+          if (saved && mine === session && !alreadyClaimed && scope.spaceId && scope.userId) {
+            await usePlanetRewardsStore.getState().awardDailyCheckin(row.checkin_date);
+          }
+          return saved;
+        });
       }
-      const mine = session;
       return createRow('checkins', { ...owned(), ...row }).then(async (saved) => {
         if (saved && mine === session) {
           await usePlanetRewardsStore.getState().awardDailyCheckin(row.checkin_date);
@@ -472,6 +554,7 @@ export const useLifeStore = create<LifeStore>()((set, get) => {
       session++;
       scope = NO_SCOPE;
       queue = createSyncQueue();
+      inFlightRefresh = null;
       usePlanetRewardsStore.getState().reset();
       set(initialState());
     },

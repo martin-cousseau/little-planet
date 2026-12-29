@@ -539,7 +539,8 @@ export function getSpaceBalance(
 /**
  * Pure in-memory ledger apply function for the daily check-in reward.
  * Awards `DAILY_CHECKIN_COIN_REWARD` (25) to the shared `spaceId` balance once
- * per `(spaceId, userId, date)`. Re-applying for the same user, space, and
+ * per `(userId, date)` across all spaces (matching migration 017's global
+ * per-user daily check-in uniqueness). Re-applying for the same user and
  * calendar day leaves the ledger and balance unchanged and returns `awarded: false`.
  */
 export function applyDailyCheckinReward(
@@ -556,9 +557,13 @@ export function applyDailyCheckinReward(
   if (!cleanSpace) {
     throw new Error('spaceId is required for applyDailyCheckinReward');
   }
-  const sourceRef = checkinSourceRef(userId, date);
+  const cleanUser = userId.trim();
+  const sourceRef = checkinSourceRef(cleanUser, date);
   const exists = ledger.some(
-    (entry) => entry.spaceId === cleanSpace && entry.sourceRef === sourceRef,
+    (entry) =>
+      entry.sourceRef === sourceRef &&
+      (entry.spaceId === cleanSpace ||
+        (entry.reason === DAILY_CHECKIN_REASON && entry.userId === cleanUser)),
   );
   if (exists) {
     return {
@@ -570,7 +575,7 @@ export function applyDailyCheckinReward(
   }
   const nextEntry: SharedCoinLedgerEntry = {
     spaceId: cleanSpace,
-    userId: userId.trim(),
+    userId: cleanUser,
     delta: amount,
     reason: DAILY_CHECKIN_REASON,
     sourceRef,

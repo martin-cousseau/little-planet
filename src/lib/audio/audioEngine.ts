@@ -239,17 +239,20 @@ export class AudioEngine {
   }
 
   /** Explicit unlock (call from a tap). Resolves true once audio is running; never rejects. */
-  unlock(): Promise<boolean> {
+  unlock(options?: { fromGesture?: boolean }): Promise<boolean> {
+    const fromGesture = options?.fromGesture ?? true;
     const ctx = this.ensureContext();
     if (!ctx) return Promise.resolve(false);
-    this.applyPlaybackAudioSession();
-    this.kickSilentBuffer(ctx);
-    this.kickSilentMediaElement();
+    if (fromGesture) {
+      this.applyPlaybackAudioSession();
+      this.kickSilentBuffer(ctx);
+      this.kickSilentMediaElement();
+    }
     if (stateOf(ctx) === 'running') {
       this.onRunning();
       return Promise.resolve(true);
     }
-    return this.safeResume(true);
+    return this.safeResume(fromGesture);
   }
 
   private readonly handleGesture = (): void => {
