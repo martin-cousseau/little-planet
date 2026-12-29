@@ -4,7 +4,7 @@ import { editsKey, NO_EDITS, type FurnitureHost, type LayoutEdits } from '@/engi
 import { tabletopsOf, type SmallThing, type TableTop } from '@/engine/layout/tabletops';
 import { bareRoom } from '@/engine/layout/validate';
 import type { WalkGrid } from '@/engine/pathfinding';
-import { resolveWalkGrid } from '@/engine/sunlitHubLevel';
+import { arrangeLevel, resolveWalkGrid, type SunlitHubLevel } from '@/engine/sunlitHubLevel';
 import { findCatalogItem } from './catalog';
 
 /** The room as the shared layout sees it, so that the browser and the route judge a spot the same way. */
@@ -16,12 +16,21 @@ export const LAYOUT_LEVELS: readonly { id: string; elevation: number }[] = level
 
 export const levelElevation = (levelId: string) => LAYOUT_LEVELS.find(({ id }) => id === levelId)?.elevation ?? 0;
 
-const stairLevels = new Map(levelJson.stairs.flatMap(({ fromLevel, toLevel, tiles }) =>
-  tiles.map(({ tileX, tileY }) => [`${tileX},${tileY}`, [fromLevel, toLevel]] as const)));
+const stairLevelsByLevel = new WeakMap<SunlitHubLevel, Map<string, readonly string[]>>();
 
-/** The two floors that a stair tile connects. */
-export function stairLevelsAt(x: number, y: number): readonly string[] {
-  return stairLevels.get(`${x},${y}`) ?? [];
+function stairLevelsMap(level: SunlitHubLevel): Map<string, readonly string[]> {
+  let map = stairLevelsByLevel.get(level);
+  if (!map) {
+    map = new Map(level.stairs.flatMap(({ fromLevel, toLevel, tiles }) =>
+      tiles.map(({ tileX, tileY }) => [`${tileX},${tileY}`, [fromLevel, toLevel]] as const)));
+    stairLevelsByLevel.set(level, map);
+  }
+  return map;
+}
+
+/** The two floors that a stair tile connects (reflects moved stairs and steps). */
+export function stairLevelsAt(x: number, y: number, edits: LayoutEdits = NO_EDITS): readonly string[] {
+  return stairLevelsMap(arrangeLevel(edits)).get(`${x},${y}`) ?? [];
 }
 
 /** The floor that a height belongs to. Boards and rugs differ from their floor by a hair. */
@@ -51,7 +60,7 @@ const rooms = new WeakMap<LayoutEdits, BuildRoom>();
 
 export function layoutRoom(edits: LayoutEdits): BuildRoom {
   let room = rooms.get(edits);
-  if (!room) rooms.set(edits, room = { grid: resolveWalkGrid(edits), edits, bare: bareRoom(), ...tabletopsOf(edits) });
+  if (!room) rooms.set(edits, room = { grid: resolveWalkGrid(edits), edits, bare: bareRoom(edits), ...tabletopsOf(edits) });
   return room;
 }
 
@@ -71,7 +80,9 @@ const MAX_RECENT = 8;
  * The same object as before for a layout that gives the same map.
  */
 export function layoutEdits(
-  { objects, deletedObjectIds, surfaces, furniture }: Pick<LayoutState, 'objects' | 'deletedObjectIds' | 'surfaces' | 'furniture'>,
+  { objects, deletedObjectIds, surfaces, platforms, furniture }: Pick<
+    LayoutState, 'objects' | 'deletedObjectIds' | 'surfaces' | 'platforms' | 'furniture'
+  >,
 ): LayoutEdits {
   const wanted = new Set(objects.flatMap((object) =>
     (object.state === 'placed' && object.host_key?.startsWith('u:') ? [object.host_key.slice(2)] : [])));
@@ -84,7 +95,7 @@ export function layoutEdits(
       turned: row.rotation % 2 === 1, surface: item.surface,
     }];
   });
-  const edits = { objects, deletedObjectIds, surfaces, ...(hosts.length > 0 && { hosts }) };
+  const edits = { objects, deletedObjectIds, surfaces, platforms, ...(hosts.length > 0 && { hosts }) };
   const key = editsKey(edits);
   if (key === editsKey(NO_EDITS)) return NO_EDITS;
   const known = recent.get(key) ?? edits;

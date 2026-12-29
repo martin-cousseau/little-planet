@@ -6,7 +6,11 @@ import {
   furnitureKey, invertOps, objectKey, opKey, rebaseOps, revisionOf, withBaseRevision,
 } from '@/engine/layout/ops';
 import { NO_EDITS, type LayoutEdits } from '@/engine/layout/resolve';
-import { surfaceLevel, type SurfaceOp, type SurfaceValue } from '@/engine/layout/surfaces';
+import {
+  cellId, isDefaultLoungeCell, LOUNGE_STEPS_HOME, loungeStepsPlacement, parsePlatformKey, resolvedLoungeCells,
+  type PlatformOp, type PlatformValue,
+} from '@/engine/layout/structure';
+import { surfaceLevelIn, type SurfaceOp, type SurfaceValue } from '@/engine/layout/surfaces';
 import { pointOn } from '@/engine/layout/tabletops';
 import { turnedBack } from '@/engine/layout/validate';
 import { arrangeLevel } from '@/engine/sunlitHubLevel';
@@ -72,7 +76,7 @@ export interface ResetQuestion {
 
 const NO_SCOPE: FeatureScope = { spaceId: null, userId: null, worldId: null };
 
-export type Brush = SurfaceValue | 'edges' | 'pan' | 'arrange';
+export type Brush = SurfaceValue | 'edges' | 'pan' | 'arrange' | 'platform-raise' | 'platform-lower';
 
 interface BuildState {
   brush: Brush;
@@ -123,6 +127,7 @@ interface BuildActions {
   setBrush: (brush: Brush) => void;
   toggleEdge: (id: string) => void;
   paint: (keys: string[], value: SurfaceValue) => void;
+  reshapePlatform: (keys: string[], value: PlatformValue) => boolean;
   hydrate: (scope: FeatureScope) => Promise<void>;
   /** Picks up what the partner has changed. */
   refresh: () => Promise<void>;
@@ -240,6 +245,8 @@ const workSetting = memoizeLast((
   const others = placements.filter(({ id }) => !along.has(furnitureKey(id)));
   if (!isObjectKey(key)) return { room: layoutRoom(edits), others };
   const objectId = key.slice(2);
+  // A route stays in the room until its replacement is validated.
+  if (!findAssembly(objectId)?.deletable) return { room: layoutRoom(edits), others };
   const objects = [
     ...edits.objects.filter(({ object_id }) => object_id !== objectId),
     { object_id: objectId, revision: 0, state: 'stored' as const },
@@ -284,7 +291,7 @@ function putBack({ layout, selectedKey, homeLevel }: BuildState): Partial<BuildS
 /** Whether players may delete something for good. The database has the last word. */
 export function isDeletable(key: string | null): key is string {
   const assembly = key !== null && isObjectKey(key) ? findAssembly(key.slice(2)) : undefined;
-  return assembly !== undefined && (isArrangeable(assembly) || (assembly.placement === 'edge' && assembly.deletable));
+  return assembly !== undefined && assembly.deletable && (isArrangeable(assembly) || assembly.placement === 'edge');
 }
 
 const isSameDeletion = (a: Deletion, b: Deletion) =>
@@ -334,12 +341,12 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
   function startSync(): LayoutSync {
     const live = liveScope(scope);
     return new LayoutSync(live && live.worldId, {
-      onChange({ furniture, objects, deletedObjectIds, surfaces, resetRevision }) {
+      onChange({ furniture, objects, deletedObjectIds, surfaces, platforms, resetRevision }) {
         // Settled heights are only for showing. What is saved comes from `sync.layout`.
-        const edits = layoutEdits({ furniture, objects, deletedObjectIds, surfaces });
+        const edits = layoutEdits({ furniture, objects, deletedObjectIds, surfaces, platforms });
         const placements = settlePlacements(layoutRoom(edits), visibleFurniture(furniture));
         const settled = new Map(placements.map((row) => [row.id, row]));
-        const layout = { furniture: furniture.map((row) => settled.get(row.id) ?? row), objects, deletedObjectIds, surfaces, resetRevision };
+        const layout = { furniture: furniture.map((row) => settled.get(row.id) ?? row), objects, deletedObjectIds, surfaces, platforms, resetRevision };
         set((state) => ({
           layout, placements, deletion: askedAgain(state.deletion, layout),
           ...(sync.ready ? { edits, loadError: null } : {}),
@@ -412,8 +419,8 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
       return row.stored ? null : { x: row.tile_x + width / 2, y: row.tile_y + depth / 2, z: row.elevation };
     }
     const { segments, props } = arrangeLevel(layoutEdits(layout));
-    const member = findAssembly(key.slice(2))?.members[0];
-    const part = [...segments, ...props].find(({ id }) => id === member);
+    const members = findAssembly(key.slice(2))?.members ?? [];
+    const part = [...segments, ...props].find(({ id }) => members.includes(id));
     return part ? {
       x: part.tileX + part.footprint.width / 2, y: part.tileY + part.footprint.depth / 2, z: levelElevation(part.levelId),
     } : null;
@@ -581,14 +588,62 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
 
     paint(keys, value) {
       const { layout } = sync;
+      const resolvedLevel = arrangeLevel(layoutEdits(layout));
       const ops: SurfaceOp[] = [];
       for (const key of new Set(keys)) {
-        if (surfaceLevel(key, value) !== get().level || (layout.surfaces?.[key]?.value ?? null) === value) continue;
+        if (surfaceLevelIn(resolvedLevel, key, value) !== get().level || (layout.surfaces?.[key]?.value ?? null) === value) continue;
         ops.push({ kind: 'surface.set', key, value, baseRevision: revisionOf(layout, key) ?? 0 });
       }
       if (!ops.length) return;
       const result = change(ops);
       if (!result.ok) refuse(result.notice);
+    },
+
+    reshapePlatform(keys, value) {
+      const { layout } = sync;
+      const currentCells = resolvedLoungeCells(layout.platforms);
+      const platformOps: PlatformOp[] = [];
+      for (const key of new Set(keys)) {
+        const pt = parsePlatformKey(key);
+        if (!pt) continue;
+        const stored = layout.platforms?.[key]?.value ?? null;
+        if (value === null) {
+          if (stored === null) continue;
+        } else {
+          const isNowLounge = currentCells.has(cellId(pt.x, pt.y));
+          if ((value === 'lounge') === isNowLounge) continue;
+        }
+        const canonicalValue: PlatformValue =
+          value !== null && (value === 'lounge') === isDefaultLoungeCell(pt.x, pt.y) ? null : value;
+        if (stored === canonicalValue) continue;
+        platformOps.push({ kind: 'platform.set', key, value: canonicalValue, baseRevision: revisionOf(layout, key) ?? 0 });
+      }
+      if (platformOps.length === 0) return false;
+
+      const ops: ArrangeOp[] = [...platformOps];
+      // If reshaping the platform edge moves the wall that `lounge_steps` sits against, carry
+      // `lounge_steps` onto the new exposed edge atomically in the same commit and undo step.
+      const nextPlatforms = { ...layout.platforms };
+      for (const op of platformOps) nextPlatforms[op.key] = { value: op.value, revision: op.baseRevision };
+      const targetCells = resolvedLoungeCells(nextPlatforms);
+      const curSteps = positionOf(layout, 'lounge_steps') ?? LOUNGE_STEPS_HOME;
+      if (!loungeStepsPlacement(targetCells, curSteps)) {
+        const stepShifts = curSteps.rotation === 0
+          ? [1, -1, 2, -2, 3, -3, 4, -4].map((dx) => ({ ...curSteps, pos_x: curSteps.pos_x + dx }))
+          : [1, -1, 2, -2, 3, -3, 4, -4].map((dy) => ({ ...curSteps, pos_y: curSteps.pos_y + dy }));
+        const shifted = stepShifts.find((candidate) => {
+          if (!loungeStepsPlacement(targetCells, candidate)) return false;
+          const trialOps: ArrangeOp[] = [...platformOps, ...moveObject(layout, 'lounge_steps', candidate)];
+          return planLayoutOps(layout, toRequestOps(trialOps)).ok;
+        });
+        if (shifted) ops.push(...moveObject(layout, 'lounge_steps', shifted));
+      }
+
+      const result = change(ops);
+      if (!result.ok) return refuse(result.notice);
+      set({ notice: null });
+      audioEngine.play('build.place');
+      return true;
     },
 
     selectCatalogItem: (id) =>
@@ -642,6 +697,9 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
             targetLevel = levels[0]!;
             targetHome = levels[0]!;
           }
+        } else if (isMapItem(found.item) && found.item.structureKind === 'column') {
+          targetLevel = 'ground';
+          targetHome = 'ground';
         }
         return {
           ...NOTHING_CHOSEN, selectedKey: key, moving: true, rotation: facingOf(key),
@@ -763,7 +821,13 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
         if (!canRotateItem(hand.item)) return false;
         const rotation = nextFacing(hand.rotation, hand.item);
         if (rotation === hand.rotation) return false;
-        set({ rotation, aim: aim && turnedOrigin(hand.item, aim, hand.rotation, rotation) });
+        let nextAim = aim && turnedOrigin(hand.item, aim, hand.rotation, rotation);
+        if (aim && isMapItem(hand.item) && (hand.item.structureKind === 'main_staircase' || hand.item.structureKind === 'lounge_steps')) {
+          const { room, others } = settingOf(get(), hand.key);
+          const targetLevel = hand.item.structureKind === 'main_staircase' ? 'ground' : 'lounge';
+          nextAim = nearestFit(room, others, hand.item, rotation, aim, targetLevel) ?? nextAim;
+        }
+        set({ rotation, aim: nextAim });
         audioEngine.play('build.rotate');
         return true;
       }
@@ -774,8 +838,14 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
       const facing = facingOf(key);
       const rotation = nextFacing(facing, held.item);
       if (rotation === facing) return false;
+      const candidates = [corner, turnedOrigin(held.item, corner, facing, rotation)];
+      if (isMapItem(held.item) && (held.item.structureKind === 'main_staircase' || held.item.structureKind === 'lounge_steps')) {
+        const { room, others } = settingOf(get(), key);
+        const fit = nearestFit(room, others, held.item, rotation, corner, level);
+        if (fit) candidates.push(fit);
+      }
       // Next to a wall a long item may only fit if it turns around its middle.
-      for (const spot of [corner, turnedOrigin(held.item, corner, facing, rotation)]) {
+      for (const spot of candidates) {
         const ops = moveTo(key, spot, rotation, level);
         if (!ops || !change(ops).ok) continue;
         set({ notice: null });
@@ -801,6 +871,9 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
     storeSelected() {
       const { selectedKey: key, layout } = get();
       if (!key || !selected()) return false;
+      if (isObjectKey(key) && !findAssembly(key.slice(2))?.deletable) {
+        return refuse('This route is needed to reach a level and can’t be removed.');
+      }
       // Taken out and put back, which changes nothing.
       if (levelOf(layout, key) === null) return get().stepBack();
       const at = centerOf(key);

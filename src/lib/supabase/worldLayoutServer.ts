@@ -3,10 +3,12 @@ import 'server-only';
 import { z } from 'zod';
 import { SUNLIT_LAYOUT } from '@/engine/layout/definitions';
 import { objectKey, rebaseOps } from '@/engine/layout/ops';
+import type { SpotProblem } from '@/engine/layout/validate';
 import { changedSince } from '@/features/build/arrange';
-import { planLayoutOps, type LayoutSqlOp } from '@/features/build/layoutCommit';
+import { planLayoutOps, requestKey, type LayoutSqlOp } from '@/features/build/layoutCommit';
 import {
   layoutSnapshotSchema,
+  MAX_LAYOUT_OPS,
   type LayoutCommitRequest,
   type LayoutDeletionRequest,
   type LayoutErrorCode,
@@ -14,6 +16,7 @@ import {
   type LayoutResetRequest,
   type LayoutSnapshot,
 } from '@/features/build/layoutContracts';
+import { findLayoutFault, recoverLayout } from '@/features/build/layoutRecovery';
 import { ApiError, supabase } from './server';
 
 /** How often a commit looks again after somebody else was faster. */
@@ -36,6 +39,7 @@ const rpcSnapshotSchema = z.object({
   reset_revision: z.unknown().optional(),
   furniture: z.unknown(),
   surfaces: z.unknown().optional(),
+  platforms: z.unknown().optional(),
   objects: z.unknown(),
   deleted_object_ids: z.unknown(),
   committed_revision: z.unknown(),
@@ -47,31 +51,141 @@ const rpcSnapshotSchema = z.object({
   ...(row.reset_revision !== undefined && { resetRevision: row.reset_revision }),
   furniture: row.furniture,
   ...(row.surfaces !== undefined && { surfaces: row.surfaces }),
+  ...(row.platforms !== undefined && { platforms: row.platforms }),
   objects: row.objects,
   deletedObjectIds: row.deleted_object_ids,
   committedRevision: row.committed_revision,
 })).pipe(layoutSnapshotSchema);
 
-async function callLayout(
-  token: string,
-  name: 'get_world_layout' | 'apply_world_layout_ops' | 'delete_layout_object_permanently' | 'reset_world_layout',
-  body: { p_world_id: string } & Record<string, unknown>,
-): Promise<LayoutSnapshot> {
-  const parsed = rpcSnapshotSchema.safeParse(await supabase(`/rest/v1/rpc/${name}`, { token, body }));
-  if (!parsed.success || parsed.data.worldId !== body.p_world_id) {
+function parseRoom(raw: unknown, worldId?: string): LayoutSnapshot {
+  const parsed = rpcSnapshotSchema.safeParse(raw);
+  if (!parsed.success || (worldId && parsed.data.worldId !== worldId)) {
     throw new ApiError(502, 'Unexpected layout response', 'LAYOUT_BAD_RESPONSE');
   }
   return parsed.data;
 }
 
-/** The layout of a world. With a mutation id, also whether that mutation has been applied. */
-export function fetchWorldLayout(
+const readRoom = async (token: string, worldId: string, mutationId: string | null = null) => parseRoom(
+  await supabase('/rest/v1/rpc/get_world_layout', { token, body: { p_world_id: worldId, p_mutation_id: mutationId } }),
+  worldId,
+);
+
+/**
+ * The layout of a world. With a mutation id, also whether that mutation has been applied.
+ * A stored layout that does not hold together is mended here, so that the room always
+ * opens. The next edit saves that along with itself.
+ */
+export async function fetchWorldLayout(
   token: string,
   worldId: string,
   mutationId: string | null = null,
 ): Promise<LayoutSnapshot> {
-  return callLayout(token, 'get_world_layout', { p_world_id: worldId, p_mutation_id: mutationId });
+  return recoverLayout(await readRoom(token, worldId, mutationId)).layout;
 }
+
+/** The player whose request this is. */
+export interface LayoutActor {
+  /** Their own access token, for everything that they may do by themselves. */
+  token: string;
+  /** Who that token belongs to, as Supabase Auth has just answered. Never taken from a request. */
+  userId: string;
+}
+
+type LayoutWrite = 'apply_world_layout_ops' | 'delete_layout_object_permanently' | 'reset_world_layout';
+type WriteBody = { p_world_id: string } & Record<string, unknown>;
+
+/** What PostgREST answers for a function that does not exist, or that it has not heard of yet. */
+const isUnknownFunction = (error: unknown) => error instanceof ApiError && error.code === 'PGRST202';
+/** What PostgreSQL answers to somebody who may not call a function. */
+const isForbiddenFunction = (error: unknown) =>
+  error instanceof ApiError && error.code === '42501' && error.message !== 'LAYOUT_OWNER_REQUIRED';
+
+/**
+ * Asks the writer of `026_layout_structure.sql`. Without `approved` it only tries the
+ * change and says what each room would look like. With it, the change is saved if the
+ * rooms still come out exactly like that. This is the only use of the service key here,
+ * and neither the key nor what is wrong with it leaves the server.
+ */
+async function callWriter(
+  serviceKey: string, { userId }: LayoutActor, name: LayoutWrite, body: WriteBody, approved: unknown,
+): Promise<unknown[]> {
+  let rooms: unknown;
+  try {
+    rooms = await supabase('/rest/v1/rpc/write_world_layout', {
+      apiKey: serviceKey, token: serviceKey,
+      body: { p_actor: userId, p_action: name, p_request: body, p_approved: approved },
+    });
+  } catch (error) {
+    // The player is signed in all right. It is the key that was turned down.
+    if (error instanceof ApiError && error.code !== 'P0001' && (error.status === 401 || isForbiddenFunction(error))) {
+      throw new ApiError(503, 'The service key was turned down', 'LAYOUT_NOT_MIGRATED');
+    }
+    throw error;
+  }
+  if (!Array.isArray(rooms) || rooms.length === 0) {
+    throw new ApiError(502, 'Unexpected layout response', 'LAYOUT_BAD_RESPONSE');
+  }
+  return rooms;
+}
+
+/**
+ * Makes a change to the layout, in the name of a player whom PostgreSQL checks again.
+ *
+ * Nobody but the server can write, because only the server knows the floor plan: it looks at
+ * the rooms that would come out of the change before it lets them be saved. Until
+ * `026_layout_structure.sql` has been applied there is no such writer, and the
+ * player's own token still opens the functions from before. Afterwards it no longer
+ * does, so this is no way around the check.
+ */
+async function writeLayout(actor: LayoutActor, name: LayoutWrite, body: WriteBody): Promise<LayoutSnapshot> {
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (serviceKey) {
+    try {
+      const preview = await callWriter(serviceKey, actor, name, body, null);
+      for (const [index, raw] of preview.entries()) {
+        const room = parseRoom(raw, index === 0 ? body.p_world_id : undefined);
+        const fault = findLayoutFault(room);
+        if (!fault) continue;
+        // Deleting something takes it out of every room of the space. One that was
+        // not in order before gets no worse by that, and must not hold it up.
+        const wasFaulty = name === 'delete_layout_object_permanently' &&
+          findLayoutFault(await readRoom(actor.token, room.worldId)) !== null;
+        if (!wasFaulty) throw new LayoutFaultError(fault.problem);
+      }
+      const [saved] = await callWriter(serviceKey, actor, name, body, preview);
+      return recoverLayout(parseRoom(saved, body.p_world_id)).layout;
+    } catch (error) {
+      if (!isUnknownFunction(error)) throw error;
+    }
+  }
+  const raw = await supabase(`/rest/v1/rpc/${name}`, { token: actor.token, body: legacyBody(body) });
+  return recoverLayout(parseRoom(raw, body.p_world_id)).layout;
+}
+
+/** The rooms that would come out of a change do not hold together. */
+class LayoutFaultError extends ApiError {
+  constructor(readonly problem: SpotProblem) {
+    super(422, 'The room would not hold together', 'LAYOUT_REFUSED');
+    this.name = 'LayoutFaultError';
+  }
+}
+
+/** The same request without what only `026_layout_structure.sql` understands. */
+function legacyBody(body: WriteBody): WriteBody {
+  if (!Array.isArray(body.p_ops)) return body;
+  const [first, ...rest] = body.p_ops as WriterOp[];
+  const ops = first?.op === 'geometry.recover' ? rest as LayoutSqlOp[] : body.p_ops as LayoutSqlOp[];
+  if (ops.some(({ op }) => op === 'platform.set')) {
+    throw new ApiError(503, 'The platform cannot be reshaped yet', 'LAYOUT_NOT_MIGRATED');
+  }
+  // Where a repair does not fit in, the room is mended again whenever it is read.
+  const repaired = first?.op === 'geometry.recover' ? [...first.changes, ...ops] : ops;
+  const fits = repaired.length <= MAX_LAYOUT_OPS && !ops.some(({ op }) => op === 'surfaces.set');
+  return { ...body, p_ops: fits ? repaired : ops };
+}
+
+/** What the writer applies. A repair goes in front, and does not count as an edit of the player. */
+type WriterOp = LayoutSqlOp | { op: 'geometry.recover'; changes: LayoutSqlOp[] };
 
 /** Whether one of the functions in PostgreSQL raised this. */
 const isRaised = (error: unknown, ...names: string[]): error is ApiError =>
@@ -87,12 +201,12 @@ const isRetryable = (error: unknown): error is ApiError =>
  * in between. Otherwise all of that happens again.
  */
 export async function commitWorldLayout(
-  token: string,
+  actor: LayoutActor,
   { worldId, mutationId, baseVersion, ops }: LayoutCommitRequest,
 ): Promise<LayoutSnapshot> {
   let last: ApiError | undefined;
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-    const snapshot = await fetchWorldLayout(token, worldId, mutationId);
+    const { layout: snapshot, repair } = recoverLayout(await readRoom(actor.token, worldId, mutationId));
     // An earlier attempt got through, and only its answer was lost.
     if (snapshot.committedRevision !== null) return snapshot;
     // This server only knows the floor plan of one map.
@@ -115,8 +229,20 @@ export async function commitWorldLayout(
     }
 
     try {
-      return await applyOps(token, { worldId, mutationId, baseVersion, revision: snapshot.revision, ops: plan.ops });
+      const sqlOps: WriterOp[] = repair.length > 0 ? [{ op: 'geometry.recover', changes: repair }, ...plan.ops] : plan.ops;
+      return await writeLayout(actor, 'apply_world_layout_ops', {
+        p_world_id: worldId,
+        p_expected_revision: snapshot.revision,
+        p_mutation_id: mutationId,
+        p_base_version: baseVersion,
+        p_ops: sqlOps,
+      });
     } catch (error) {
+      if (error instanceof LayoutFaultError) {
+        throw new LayoutRejectionError(422, 'LAYOUT_REFUSED', { snapshot, keys: ops.map(requestKey), reason: error.problem });
+      }
+      // The old functions are closed, and there is no service key to use the writer with.
+      if (isForbiddenFunction(error)) throw new ApiError(503, 'Layout writes are closed', 'LAYOUT_NOT_MIGRATED');
       if (!isRetryable(error)) throw error;
       last = error;
     }
@@ -125,34 +251,20 @@ export async function commitWorldLayout(
   throw new ApiError(503, 'The layout keeps changing', 'LAYOUT_BUSY');
 }
 
-function applyOps(
-  token: string,
-  { worldId, mutationId, baseVersion, revision, ops }:
-    Omit<LayoutCommitRequest, 'action' | 'ops'> & { revision: number; ops: LayoutSqlOp[] },
-): Promise<LayoutSnapshot> {
-  return callLayout(token, 'apply_world_layout_ops', {
-    p_world_id: worldId,
-    p_expected_revision: revision,
-    p_mutation_id: mutationId,
-    p_base_version: baseVersion,
-    p_ops: ops,
-  });
-}
-
 /**
  * Deletes an object of the original map for good, if it is still as the player was told.
  * PostgreSQL decides who may do that and to what. Here nothing is carried over to a newer
  * layout: a change to the object, or to what stands on it, goes back to the player.
  */
 export async function deleteWorldObject(
-  token: string,
+  actor: LayoutActor,
   { worldId, mutationId, baseVersion, objectId, expectedObjectRevision, expectedChildKeys }: LayoutDeletionRequest,
 ): Promise<LayoutSnapshot> {
   // What an older map calls by this name may be something else by now.
   if (baseVersion !== SUNLIT_LAYOUT.version) throw new ApiError(409, 'Another map', 'LAYOUT_CLIENT_OUTDATED');
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     try {
-      const snapshot = await callLayout(token, 'delete_layout_object_permanently', {
+      const snapshot = await writeLayout(actor, 'delete_layout_object_permanently', {
         p_world_id: worldId,
         p_object_id: objectId,
         p_expected_object_revision: expectedObjectRevision,
@@ -165,14 +277,14 @@ export async function deleteWorldObject(
       return snapshot;
     } catch (error) {
       if (isRaised(error, 'LAYOUT_CONFLICT')) {
-        const snapshot = await fetchWorldLayout(token, worldId);
+        const snapshot = await fetchWorldLayout(actor.token, worldId);
         // The partner has deleted it in this very moment.
         if (snapshot.deletedObjectIds.includes(objectId)) return snapshot;
         const told = { revision: expectedObjectRevision, childKeys: expectedChildKeys };
         throw new LayoutRejectionError(409, 'LAYOUT_CONFLICT', { snapshot, keys: changedSince(snapshot, objectId, told) });
       }
       // Until 023_permanent_object_deletion.sql, nobody may call the function.
-      if (error instanceof ApiError && error.code === '42501') {
+      if (isForbiddenFunction(error)) {
         throw new ApiError(503, 'Deletion is not enabled', 'LAYOUT_NOT_MIGRATED');
       }
       // Somebody is writing to a row that this concerns. Nothing has been compared yet.
@@ -187,13 +299,13 @@ export async function deleteWorldObject(
  * furniture moves to Stored; permanently deleted tombstones are never touched.
  */
 export async function resetWorldLayout(
-  token: string,
+  actor: LayoutActor,
   { worldId, mutationId, baseVersion }: LayoutResetRequest,
 ): Promise<LayoutSnapshot> {
   if (baseVersion !== SUNLIT_LAYOUT.version) throw new ApiError(409, 'Another map', 'LAYOUT_CLIENT_OUTDATED');
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     try {
-      return await callLayout(token, 'reset_world_layout', {
+      return await writeLayout(actor, 'reset_world_layout', {
         p_world_id: worldId,
         p_mutation_id: mutationId,
       });
@@ -245,7 +357,7 @@ const NOT_MIGRATED = new Set(['PGRST202', 'PGRST205', '42P01', '42883']);
 
 function failureCode(error: unknown): FailureCode {
   if (!(error instanceof ApiError)) return 'LAYOUT_UNAVAILABLE';
-  // What the functions in 020, 023, and 024 raise.
+  // What the functions in 020, 023, 024 and 026 raise.
   if (error.code === 'P0001') {
     if (error.message === 'FORBIDDEN') return 'SPACE_FORBIDDEN';
     return isFailureCode(error.message) ? error.message : 'INVALID_LAYOUT_INPUT';

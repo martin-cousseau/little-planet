@@ -144,8 +144,8 @@ describe('something that stands on the floor', () => {
     expect(database.deletedObjectIds).toEqual([]);
   });
 
-  it('cannot be chosen if it belongs to the building', () => {
-    for (const id of ['main_staircase', 'entrance_arch', 'shell_walls', 'railing_east_0']) {
+  it('cannot be chosen if it belongs to the shell or edges', () => {
+    for (const id of ['entrance_arch', 'shell_walls', 'loft_fascia', 'floor_edges', 'railing_east_0', 'lounge_platform']) {
       store().select(objectKey(id));
       expect(store().selectedKey).toBeNull();
     }

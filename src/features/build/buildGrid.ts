@@ -6,7 +6,10 @@ import {
 import { tilesIn, type TileBox } from '@/engine/layout/occupancy';
 import type { ObjectPosition } from '@/engine/layout/ops';
 import { LEVEL_TOLERANCE } from '@/engine/layout/reachability';
-import { NO_EDITS } from '@/engine/layout/resolve';
+import { NO_EDITS, type LayoutEdits } from '@/engine/layout/resolve';
+import {
+  LOFT_BOUNDS, loungeStepsPlacement, mainStairPlacement, PLATFORM_BOUNDS, resolvedLoungeCells,
+} from '@/engine/layout/structure';
 import { carries, offsetOn, type TableTop } from '@/engine/layout/tabletops';
 import { checkObjectSpot, isStairLanding, outlineOf, turnedBack, type SpotProblem } from '@/engine/layout/validate';
 import type { WalkGrid } from '@/engine/pathfinding';
@@ -134,6 +137,7 @@ export function previewPlacement(
 ): PlacementPreview {
   if (isMapItem(item)) {
     if (item.mounted) return previewMounted(room, placements, item, origin, rotation, level);
+    if (item.structureKind) return previewStructure(room, placements, item, origin, rotation, level);
     return item.stackable
       ? previewOnTable(room, placements, item, origin, rotation, level)
       : previewObject(room, placements, item, origin, rotation, level);
@@ -231,6 +235,47 @@ function previewMounted(
   };
 }
 
+function previewStructure(
+  room: BuildRoom, placements: readonly Placed[], item: MapItem, origin: ScreenPoint, rotation: Rotation, level: string,
+): PlacementPreview {
+  const edits = room.edits ?? NO_EDITS;
+  const around = surroundingsOf(placements);
+  const posX = Math.round(origin.x);
+  const posY = Math.round(origin.y);
+
+  if (item.structureKind === 'column') {
+    return previewObject(room, placements, item, { x: posX, y: posY }, rotation, level);
+  }
+
+  if (item.structureKind === 'main_staircase') {
+    const position: ObjectPosition = { level_id: 'ground', pos_x: posX, pos_y: posY, rotation, host_key: null };
+    const wrong = checkObjectSpot(edits, item.objectId, position, around);
+    const placed = mainStairPlacement(position);
+    const tiles = placed
+      ? placed.bodyTiles
+      : outlineOf(item.objectId, rotation)!.tiles.map(({ x, y }) => ({ x: posX + x, y: posY + y }));
+    return {
+      ok: !wrong, reason: wrong?.problem ?? null, elevation: 0,
+      cells: markTiles(tiles, wrong?.tiles ?? []), position,
+    };
+  }
+
+  if (item.structureKind === 'lounge_steps') {
+    const position: ObjectPosition = { level_id: 'lounge', pos_x: posX, pos_y: posY, rotation, host_key: null };
+    const wrong = checkObjectSpot(edits, item.objectId, position, around);
+    const placed = loungeStepsPlacement(resolvedLoungeCells(edits.platforms), position);
+    const tiles = placed
+      ? placed.bodyTiles
+      : outlineOf(item.objectId, rotation)!.tiles.map(({ x, y }) => ({ x: posX + x, y: posY + y }));
+    return {
+      ok: !wrong, reason: wrong?.problem ?? null, elevation: 0,
+      cells: markTiles(tiles, wrong?.tiles ?? []), position,
+    };
+  }
+
+  return previewObject(room, placements, item, { x: posX, y: posY }, rotation, level);
+}
+
 /** Everywhere that a small thing can stand on a table, in half tiles. */
 function tableSpots(top: TableTop, { width, depth }: { width: number; depth: number }): ScreenPoint[] {
   return top.boxes.flatMap(({ tileX, tileY, ...box }) => {
@@ -256,7 +301,28 @@ export function nearestFit(
   const wanted = isFine(item) ? { x: around.x + 0.5 - size.width / 2, y: around.y + 0.5 - size.depth / 2 }
     : originForTile(item, rotation, around);
   const spots: ScreenPoint[] = [];
-  if (isMapItem(item) && item.mounted) {
+  if (isMapItem(item) && item.structureKind) {
+    if (item.structureKind === 'main_staircase') {
+      if (rotation % 2 === 0) {
+        for (let x = 1; x <= 11; x++) spots.push({ x, y: 17 });
+      } else {
+        for (let y = 1; y <= 12; y++) spots.push({ x: 16, y });
+      }
+    } else if (item.structureKind === 'lounge_steps') {
+      const loungeCells = resolvedLoungeCells(room.edits?.platforms);
+      for (let y = PLATFORM_BOUNDS.minY; y <= PLATFORM_BOUNDS.maxY; y++) {
+        for (let x = PLATFORM_BOUNDS.minX; x <= PLATFORM_BOUNDS.maxX + 1; x++) {
+          if (loungeStepsPlacement(loungeCells, { level_id: 'lounge', pos_x: x, pos_y: y, rotation, host_key: null })) {
+            spots.push({ x, y });
+          }
+        }
+      }
+    } else if (item.structureKind === 'column' && level === 'ground') {
+      for (let y = LOFT_BOUNDS.minY; y <= LOFT_BOUNDS.maxY; y++) {
+        for (let x = LOFT_BOUNDS.minX; x <= LOFT_BOUNDS.maxX; x++) spots.push({ x, y });
+      }
+    }
+  } else if (isMapItem(item) && item.mounted) {
     const edits = room.edits ?? NO_EDITS;
     const kind = mountKindOf(item.objectId);
     if (kind === 'bar_frame') {
@@ -332,6 +398,10 @@ export function aimAtPoint(
     const snapped = snapMountedPoint(point, camera, room, placements, item, rotation, level);
     if (snapped) return snapped;
   }
+  if (isMapItem(item) && (item.structureKind === 'main_staircase' || item.structureKind === 'lounge_steps')) {
+    const snapped = snapStructurePoint(point, camera, room, placements, item, rotation);
+    if (snapped) return snapped;
+  }
   const seen = pickTile(point);
   const throughDeck = !isDeck(level) && seen !== null && isDeck(levelIdAt(seen.z));
   if (item.stackable) {
@@ -370,6 +440,55 @@ function snapOnto(top: TableTop, { x, y }: ScreenPoint, size: { width: number; d
   if (spots.length === 0) return { x: Math.round(wanted.x * 2) / 2, y: Math.round(wanted.y * 2) / 2 };
   const far = (spot: ScreenPoint) => Math.hypot(spot.x - wanted.x, spot.y - wanted.y);
   return spots.reduce((best, spot) => (far(spot) < far(best) ? spot : best));
+}
+
+/** Max distance (in tiles) within which a dragged stair or step snaps to a legal edge spot. */
+const STRUCTURE_SNAP_TILES = 4;
+
+function snapStructurePoint(
+  point: ScreenPoint,
+  camera: CameraState,
+  room: BuildRoom,
+  placements: readonly Placed[],
+  item: MapItem,
+  rotation: Rotation,
+): { origin: ScreenPoint; level: string } | null {
+  const worldPt = screenToWorld(point, camera, 0);
+  const { width, depth } = rotatedSize(item, rotation);
+  const wantedX = worldPt.x - width / 2;
+  const wantedY = worldPt.y - depth / 2;
+  const candidates: { origin: ScreenPoint; level: string; dist: number }[] = [];
+
+  if (item.structureKind === 'main_staircase') {
+    const spots: ScreenPoint[] = rotation % 2 === 0
+      ? Array.from({ length: 11 }, (_, i) => ({ x: i + 1, y: 17 }))
+      : Array.from({ length: 12 }, (_, i) => ({ x: 16, y: i + 1 }));
+    for (const origin of spots) {
+      const dist = Math.hypot(origin.x - wantedX, origin.y - wantedY);
+      if (dist <= STRUCTURE_SNAP_TILES) {
+        candidates.push({ origin, level: 'ground', dist });
+      }
+    }
+  } else if (item.structureKind === 'lounge_steps') {
+    const loungeCells = resolvedLoungeCells(room.edits?.platforms);
+    for (let y = PLATFORM_BOUNDS.minY; y <= PLATFORM_BOUNDS.maxY; y++) {
+      for (let x = PLATFORM_BOUNDS.minX; x <= PLATFORM_BOUNDS.maxX + 1; x++) {
+        const placed = loungeStepsPlacement(loungeCells, { level_id: 'lounge', pos_x: x, pos_y: y, rotation, host_key: null });
+        if (!placed) continue;
+        const cx = rotation % 2 === 0 ? x + 0.5 : x + placed.span / 2;
+        const cy = rotation % 2 === 0 ? y + placed.span / 2 : y + 0.5;
+        const dist = Math.hypot(worldPt.x - cx, worldPt.y - cy);
+        if (dist <= STRUCTURE_SNAP_TILES) {
+          candidates.push({ origin: { x, y }, level: 'lounge', dist });
+        }
+      }
+    }
+  }
+
+  candidates.sort((a, b) => a.dist - b.dist);
+  const best = candidates.find(({ origin, level }) =>
+    previewStructure(room, placements, item, origin, rotation, level).ok) ?? candidates[0];
+  return best ? { origin: best.origin, level: best.level } : null;
 }
 
 /** Max distance (in tiles) within which a dragged mounted fixture snaps to a legal mount track or host. */
@@ -476,7 +595,7 @@ export interface LevelTiles {
  * Sorts the tiles of one level by what they are good for. What lies below the loft is only
  * shown if one can see through it, or past its edge.
  */
-export function levelTiles(grid: WalkGrid, level: string, throughDeck = true): LevelTiles {
+export function levelTiles(grid: WalkGrid, level: string, throughDeck = true, edits?: LayoutEdits): LevelTiles {
   const result: LevelTiles = { open: [], blocked: [], stairs: [], landings: [] };
   const isOpen = (x: number, y: number) =>
     Boolean(floorTile(grid, { x, y }, level)?.walkable) || Boolean(grid.tiles[y]?.[x]?.stairSlope);
@@ -484,7 +603,7 @@ export function levelTiles(grid: WalkGrid, level: string, throughDeck = true): L
     for (let x = 0; x < grid.width; x++) {
       const top = grid.tiles[y]![x]!;
       if (top.stairSlope) {
-        if (stairLevelsAt(x, y).includes(level)) result.stairs.push({ x, y });
+        if (stairLevelsAt(x, y, edits).includes(level)) result.stairs.push({ x, y });
         continue;
       }
       const tile = floorTile(grid, { x, y }, level);

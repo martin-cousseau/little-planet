@@ -25,8 +25,7 @@ describe('POST /api/world-layout action: reset', () => {
     vi.unstubAllGlobals();
   });
 
-  it('resets as the space owner with the player JWT (never service key), preserving tombstones', async () => {
-    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'service-test-key');
+  it('resets as the space owner through the validated writer, preserving tombstones', async () => {
     const spy = vi.spyOn(globalThis, 'fetch');
     const body = resetBody();
     const answer = await send(body);
@@ -43,9 +42,10 @@ describe('POST /api/world-layout action: reset', () => {
     expect(answer.body.furniture).toMatchObject([{ id: testId(1), stored: true, host_key: null }]);
     expect(answer.headers.get('cache-control')).toBe('private, no-store');
     const [url, init] = spy.mock.calls.at(-1)!;
-    expect(url).toBe(`${UPSTREAM}/rest/v1/rpc/reset_world_layout`);
-    expect(init!.headers).toMatchObject({ apikey: 'publishable-test-key', Authorization: expect.stringMatching(/^Bearer h\./) });
-    expect(JSON.stringify(spy.mock.calls)).not.toContain('service-test-key');
+    expect(url).toBe(`${UPSTREAM}/rest/v1/rpc/write_world_layout`);
+    expect(init!.headers).toMatchObject({ apikey: 'service-test-key', Authorization: 'Bearer service-test-key' });
+    expect(JSON.parse(init!.body as string).p_approved).toHaveLength(1);
+    expect(JSON.stringify(answer.body)).not.toContain('service-test-key');
 
     // Idempotent retry with same mutationId returns same committedRevision without bumping revision.
     const retry = await send(body);
@@ -82,7 +82,7 @@ describe('POST /api/world-layout action: reset', () => {
   it('distinguishes missing migration 42501 permission denied (503) from non-owner (403)', async () => {
     const real = globalThis.fetch;
     vi.stubGlobal('fetch', async (url: string, init: RequestInit) =>
-      String(url).includes('/rpc/reset_world_layout')
+      String(url).includes('/rpc/write_world_layout')
         ? Response.json({ code: '42501', message: 'permission denied for function reset_world_layout' }, { status: 403 })
         : real(url, init));
     expect(await send(resetBody())).toMatchObject({ status: 503, body: { error: { code: 'LAYOUT_NOT_MIGRATED' } } });

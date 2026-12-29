@@ -8,11 +8,15 @@ import { MATERIALS } from '@/engine/layout/surfaces';
 export const MAX_LAYOUT_OPS = 64;
 /** Per-cell revisions travel together as one bounded SQL operation. */
 const MAX_STROKE_CELLS = 2048;
+/** Maximum platform cells in the editable lounge region (19 * 17). */
+const MAX_PLATFORM_CELLS = 323;
 
 const uuid = z.uuid().toLowerCase();
 const revision = z.int().nonnegative();
 const surfaceValue = z.enum(Object.keys(MATERIALS) as (keyof typeof MATERIALS)[]).nullable();
 const surfaceKey = z.string().regex(/^f:[a-z_]{1,40}:\d{1,2}:\d{1,2}$/);
+const platformValue = z.enum(['lounge', 'ground']).nullable();
+const platformKey = z.string().regex(/^p:([1-9]|1[0-9]):(1[7-9]|2[0-9]|3[0-3])$/);
 const rotation = z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]);
 const tile = z.int().min(0).max(63);
 const variant = z.string().regex(/^[a-z0-9_-]{1,40}$/).nullable();
@@ -30,6 +34,7 @@ const offset = z.int().min(0).max(127);
  */
 const requestOpSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('surface.set'), key: surfaceKey, value: surfaceValue, baseRevision: revision }),
+  z.strictObject({ kind: z.literal('platform.set'), key: platformKey, value: platformValue, baseRevision: revision }),
   z.strictObject({
     kind: z.literal('furniture.insert'),
     item: z.strictObject({
@@ -65,8 +70,17 @@ export const layoutRequestSchema = z.discriminatedUnion('action', [
     /** The same for every attempt at one change, so that it is applied once. */
     mutationId: uuid,
     baseVersion: z.int().positive(),
-    ops: z.array(requestOpSchema).min(1).max(MAX_STROKE_CELLS).refine(ops =>
-      ops.every(op => op.kind === 'surface.set') || ops.length <= MAX_LAYOUT_OPS),
+    ops: z.array(requestOpSchema).min(1).max(MAX_STROKE_CELLS).refine((ops) => {
+      if (ops.every(op => op.kind === 'surface.set')) return true;
+      if (ops.some(op => op.kind === 'surface.set')) return false;
+      let platformCount = 0;
+      let otherCount = 0;
+      for (const op of ops) {
+        if (op.kind === 'platform.set') platformCount++;
+        else otherCount++;
+      }
+      return platformCount <= MAX_PLATFORM_CELLS && (otherCount + (platformCount > 0 ? 1 : 0)) <= MAX_LAYOUT_OPS;
+    }),
   }),
   z.strictObject({
     action: z.literal('reset'),
@@ -136,6 +150,7 @@ export const layoutSnapshotSchema = z.object({
   baseVersion: z.int().positive(),
   revision,
   surfaces: z.record(surfaceKey, z.object({ value: surfaceValue, revision })).optional(),
+  platforms: z.record(platformKey, z.object({ value: platformValue, revision })).optional(),
   resetRevision: revision.default(0),
   furniture: z.array(layoutPlacementSchema),
   objects: z.array(objectSchema),
@@ -184,7 +199,8 @@ export type LayoutErrorCode =
 export function toRequestOps(ops: readonly LayoutOp[]): LayoutRequestOp[] {
   return ops.map((op): LayoutRequestOp => {
     switch (op.kind) {
-      case 'surface.set': return op;
+      case 'surface.set':
+      case 'platform.set': return op;
       case 'furniture.insert': {
         const { id, catalog_item_id, variant, tile_x, tile_y, rotation, level_id, stored } = op.item;
         return {

@@ -1,3 +1,4 @@
+import type { Platforms } from '@/engine/layout/structure';
 import type { Surfaces } from '@/engine/layout/surfaces';
 import { SUNLIT_LAYOUT } from '@/engine/layout/definitions';
 import type { ObjectOverride } from '@/engine/layout/ops';
@@ -34,6 +35,7 @@ function withoutKind<Op extends { op: string }>(op: Op): Omit<Op, 'op'> {
 export class FakeDatabase {
   revision = 0;
   surfaces: Surfaces = {};
+  platforms: Platforms = {};
   resetRevision = 0;
   /** Whether the simulated caller is the space owner (required for `reset_world_layout`). */
   isOwner = true;
@@ -45,6 +47,17 @@ export class FakeDatabase {
   readonly calls: { name: string; body: RpcBody }[] = [];
   /** Runs before a call, to throw, or to let somebody else be faster. */
   before: (name: string, body: RpcBody) => void = () => undefined;
+  /** Whether `026_layout_structure.sql` has been applied: only its writer may write from then on. */
+  hasWriter = true;
+  /** Runs after the server has seen the preview of a change, and before it asks to save it. */
+  beforeSave: () => void = () => undefined;
+
+  /** Tries a change on a copy, as the writer does before it saves anything. */
+  preview(name: string, request: RpcBody): RpcBody {
+    const contents = Object.entries(this).filter(([, value]) => typeof value !== 'function');
+    const trial = Object.assign(new FakeDatabase(), structuredClone(Object.fromEntries(contents)));
+    return trial.call(name, request, true);
+  }
 
   /** An edit by somebody else. */
   change(edit: (furniture: LayoutPlacement[], revision: number) => LayoutPlacement[]): void {
@@ -113,7 +126,7 @@ export class FakeDatabase {
     return structuredClone({
       world_id: WORLD, space_id: SPACE, layout_id: 'sunlit-conservatory-coffee-loft', base_version: 1,
       revision: this.revision, reset_revision: this.resetRevision, furniture: this.furniture,
-      surfaces: this.surfaces,
+      surfaces: this.surfaces, platforms: this.platforms,
       objects: this.objects, deleted_object_ids: this.deletedObjectIds,
       committed_revision: this.receipts.get(mutationId as string)?.revision ?? null,
     });
@@ -130,6 +143,7 @@ export class FakeDatabase {
     this.change((rows, revision) => {
       this.resetRevision = revision;
       this.surfaces = {};
+      this.platforms = {};
       this.objects = SUNLIT_LAYOUT.assemblies
         .filter(({ id, movable }) => movable && !this.deletedObjectIds.includes(id))
         .map(({ id, host }): ObjectOverride => ({
@@ -143,9 +157,11 @@ export class FakeDatabase {
     return this.snapshot(mutationId);
   }
 
-  call(name: string, body: RpcBody): RpcBody {
-    this.calls.push({ name, body: structuredClone(body) });
-    this.before(name, body);
+  call(name: string, body: RpcBody, approved = false): RpcBody {
+    if (!approved) {
+      this.calls.push({ name, body: structuredClone(body) });
+      this.before(name, body);
+    }
     if (name === 'get_world_layout') return this.snapshot(body.p_mutation_id);
     if (name === 'delete_layout_object_permanently') return this.deleteForever(body);
     if (name === 'reset_world_layout') return this.resetLayout(body);
@@ -168,6 +184,9 @@ export class FakeDatabase {
       case 'surfaces.set':
         for (const [key, value] of Object.entries(op.changes)) this.surfaces[key] = { value, revision };
         return rows;
+      case 'platform.set':
+        for (const [key, value] of Object.entries(op.changes)) this.platforms[key] = { value, revision };
+        return rows;
       case 'furniture.insert': {
         return [...rows, placed({ ...withoutKind(op), layout_revision: revision })];
       }
@@ -179,6 +198,11 @@ export class FakeDatabase {
       case 'furniture.delete': return rows.filter(({ id }) => id !== op.id);
       default: {
         const { object_id } = op;
+        const def = SUNLIT_LAYOUT.assemblies.find(({ id }) => id === object_id);
+        if (!def) throw new Error('LAYOUT_OBJECT_UNKNOWN');
+        if ((op.op === 'object.set' && !def.movable) || (op.op === 'object.store' && !def.deletable)) {
+          throw new Error('LAYOUT_OBJECT_LOCKED');
+        }
         if (this.deletedObjectIds.includes(object_id)) throw new Error('LAYOUT_OBJECT_DELETED');
         const others = this.objects.filter((object) => object.object_id !== object_id);
         if (op.op === 'object.set') {

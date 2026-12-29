@@ -10,8 +10,13 @@ import {
 } from './mounts';
 import { takenBy, tileBlock, tilesIn, type TileRect } from './occupancy';
 import { objectKey, type LayoutRotation, type ObjectPosition } from './ops';
-import { LEVEL_TOLERANCE, withBlocked, wouldCutOff } from './reachability';
+import { allLevelsReachable, cutsOff, LEVEL_TOLERANCE, withBlocked, wouldCutOff } from './reachability';
 import { NO_EDITS, type LayoutEdits } from './resolve';
+import {
+  cellId, isDraggableStructure, isLoungeConnected, isUnderLoft, LOUNGE_ELEVATION, LOUNGE_STEPS_HOME,
+  loungeStepsPlacement, type LoungeStepsPlacement, MAIN_STAIR_HOME, type MainStairPlacement,
+  mainStairPlacement, MEZZANINE_ELEVATION, resolvedLoungeCells, structureKindOf,
+} from './structure';
 import { carries, isTaken, pointOn, tabletopsOf, type SmallThing, type TableTop } from './tabletops';
 
 /**
@@ -42,13 +47,18 @@ export type SpotProblem =
 
 /** Open floor at the foot or the head of a flight of stairs. It has to stay clear. */
 export function isStairLanding(grid: WalkGrid, { x, y, elevation }: WalkTile): boolean {
-  return ([[1, 0], [-1, 0], [0, 1], [0, -1]] as const).some(([dx, dy]) => {
+  return landingEdges(grid, { x, y, elevation }) !== '';
+}
+
+function landingEdges(grid: WalkGrid, { x, y, elevation }: Pick<WalkTile, 'x' | 'y' | 'elevation'>): string {
+  const edges: string[] = [];
+  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
     const slope = grid.tiles[y + dy]?.[x + dx]?.stairSlope;
-    if (!slope || slope.axis !== (dx ? 'x' : 'y')) return false;
-    // The edge that the two tiles share: the start of the slope if it lies behind this tile's far side.
+    if (!slope || slope.axis !== (dx ? 'x' : 'y')) continue;
     const edge = dx + dy > 0 ? slope.zStart : slope.zEnd;
-    return Math.abs(edge - elevation) < LEVEL_TOLERANCE;
-  });
+    if (Math.abs(edge - elevation) < LEVEL_TOLERANCE) edges.push(`${dx},${dy}:${slope.flight}`);
+  }
+  return edges.join('|');
 }
 
 const FLOOR_RULES: readonly [SpotProblem, (tile: WalkTile | undefined, floor: number, grid: WalkGrid) => boolean][] = [
@@ -95,6 +105,10 @@ export interface Obstacle extends TileRect {
 export interface Surroundings {
   /** What stands on the floor. */
   obstacles?: readonly Obstacle[];
+  /** Rugs may lie under furniture but cannot cover a stair slope. */
+  rugs?: readonly Obstacle[];
+  /** Compare commits against the previously walkable room, even after applying the draft. */
+  previous?: LayoutEdits;
   tops?: readonly TableTop[];
   things?: readonly SmallThing[];
 }
@@ -132,9 +146,16 @@ function homeOf(objectId: string): Home | null {
       outline: { width, depth, height, tiles: [], solid: false },
       corner: { x: first.tileX, y: first.tileY }, levelId: first.levelId,
     };
-  } else if (first && assembly?.movable && (assembly.placement === 'floor' || assembly.placement === 'mounted')) {
-    const solid = parts.some((part) => part.solid);
-    const rects = parts.filter((part) => part.solid || !solid).map((part) =>
+  } else if (first && assembly?.movable && (assembly.placement === 'floor' || assembly.placement === 'mounted' || isDraggableStructure(objectId))) {
+    const structureKind = structureKindOf(objectId);
+    const used = structureKind === 'main_staircase'
+      ? [first]
+      : (() => {
+        const hasSolid = parts.some((part) => part.solid);
+        return parts.filter((part) => part.solid || !hasSolid);
+      })();
+    const solid = used.some((part) => part.solid);
+    const rects = used.map((part) =>
       takenBy(part) ?? tileBlock([{ tileX: part.tileX, tileY: part.tileY, ...part.footprint }]));
     const corner = { x: Math.min(...rects.map(({ x }) => x)), y: Math.min(...rects.map(({ y }) => y)) };
     const blockWidth = Math.max(...rects.map(({ x, width }) => x + width)) - corner.x;
@@ -188,19 +209,37 @@ function roomWithout(edits: LayoutEdits, objectId: string): WalkGrid {
 }
 
 let bare: WalkGrid | undefined;
+const bareByEdits = new WeakMap<LayoutEdits, WalkGrid>();
 
-/** The floor and the walls, for a rug, which may lie under anything that can be moved. */
-export function bareRoom(): WalkGrid {
-  return bare ??= resolveWalkGrid({
-    objects: SUNLIT_LAYOUT.assemblies.filter(({ movable, deletable }) => movable && deletable)
-      .map(({ id }) => ({ object_id: id, revision: 0, state: 'stored' })),
-    deletedObjectIds: [],
-  });
+const ALL_DELETABLE_STORED = SUNLIT_LAYOUT.assemblies
+  .filter(({ movable, deletable }) => movable && deletable)
+  .map(({ id }) => ({ object_id: id, revision: 0, state: 'stored' as const }));
+
+/** The floor and the walls (with any platform or stair changes), for a rug, which may lie under anything movable. */
+export function bareRoom(edits?: LayoutEdits): WalkGrid {
+  if (!edits || (!edits.platforms && !edits.objects.some(({ object_id, state }) =>
+    state === 'placed' && (object_id === 'main_staircase' || object_id === 'lounge_steps')))) {
+    return bare ??= resolveWalkGrid({ objects: ALL_DELETABLE_STORED, deletedObjectIds: [] });
+  }
+  let grid = bareByEdits.get(edits);
+  if (!grid) {
+    const structural = edits.objects.filter(({ object_id, state }) =>
+      state === 'placed' && (object_id === 'main_staircase' || object_id === 'lounge_steps'));
+    grid = resolveWalkGrid({
+      objects: [...ALL_DELETABLE_STORED, ...structural],
+      deletedObjectIds: [],
+      platforms: edits.platforms,
+    });
+    bareByEdits.set(edits, grid);
+  }
+  return grid;
 }
+
+const ALL_LEVEL_ELEVATIONS: readonly number[] = arrangeLevel(NO_EDITS).levels.map(({ elevationSteps }) => elevationSteps);
 
 /**
  * Whether an object of the default map can stand or hang somewhere: on open floor, on a
- * table if it is small, or along a legal mount track/host if it is mounted.
+ * table if it is small, along a legal mount track/host, or as a constrained structure.
  */
 export function checkObjectSpot(
   edits: LayoutEdits, objectId: string, position: ObjectPosition, around: Surroundings = {},
@@ -212,6 +251,7 @@ export function checkObjectSpot(
       edits.deletedObjectIds.includes(objectId)) return refuse('unknown');
   if (assembly.placement === 'surface') return checkTableSpot(edits, objectId, position, around);
   if (assembly.placement === 'mounted') return checkMountedSpot(edits, objectId, position, outline, around);
+  if (assembly.placement === 'structure') return checkStructureSpot(edits, objectId, position, outline, around);
   if (position.host_key !== null) return refuse('unknown');
 
   return checkFloorStandingSpot(edits, objectId, position, outline, around);
@@ -225,10 +265,11 @@ function checkFloorStandingSpot(
   const tiles = outline.tiles.map(({ x, y }) => ({ x: position.pos_x + x, y: position.pos_y + y }));
   if (level === undefined) return refuse('outside', tiles);
   const { solid } = outline;
-  const room = solid ? roomWithout(edits, objectId) : bareRoom();
+  const room = solid ? roomWithout(edits, objectId) : bareRoom(edits);
   // The default map was drawn by hand, with a pot on a landing and flower beds outside. What
   // stood in nobody's way at first can always go back, unless something has come there since.
-  const spot = checkFloor(room, isHome(objectId, position) ? tilesFreeAtHome(objectId, tiles, level, solid) : tiles, { solid, level });
+  const checked = isHome(objectId, position) ? tilesFreeAtHome(objectId, tiles, level, solid, room) : tiles;
+  const spot = checkFloor(room, checked, { solid, level });
   if (spot || !solid) return spot;
   const { obstacles = [] } = around;
   const taken = tiles.filter((tile) => obstacles.some(({ x, y, width, depth, floor }) =>
@@ -238,6 +279,214 @@ function checkFloorStandingSpot(
   let before = room;
   for (const item of obstacles) if (item.solid) before = withBlocked(before, tilesIn(item), item.floor);
   return wouldCutOff(before, tiles, level) ? refuse('cutoff', tiles) : null;
+}
+
+function hitObstacles(
+  tiles: readonly ScreenPoint[], obstacles: readonly Obstacle[], elevation: number,
+): ScreenPoint[] {
+  return tiles.filter((tile) => obstacles.some(({ x, y, width, depth, floor }) =>
+    Math.abs(floor - elevation) <= LEVEL_TOLERANCE &&
+    tile.x >= x && tile.x < x + width && tile.y >= y && tile.y < y + depth));
+}
+
+function withSolidObstacles(grid: WalkGrid, obstacles: readonly Obstacle[]): WalkGrid {
+  let result = grid;
+  for (const item of obstacles) if (item.solid) result = withBlocked(result, tilesIn(item), item.floor);
+  return result;
+}
+
+function objectTiles(edits: LayoutEdits, levelId: string, layer: 'solid' | 'rug'): Set<string> {
+  const level = arrangeLevel(edits);
+  const taken = new Set<string>();
+  for (const obj of [...level.segments, ...level.props]) {
+    if (obj.levelId !== levelId || (layer === 'solid' ? !obj.solid : obj.layer !== 'floor_decal')) continue;
+    const rect = takenBy(obj);
+    if (!rect) continue;
+    for (const pt of tilesIn(rect)) taken.add(cellId(pt.x, pt.y));
+  }
+  return taken;
+}
+
+function otherStairTiles(edits: LayoutEdits, ownFlight: string): Set<string> {
+  const taken = new Set<string>();
+  for (const link of arrangeLevel(edits).stairs) {
+    if (link.id === ownFlight) continue;
+    for (const { tileX, tileY } of link.tiles) taken.add(cellId(tileX, tileY));
+  }
+  return taken;
+}
+
+function checkStructureSpot(
+  edits: LayoutEdits, objectId: string, position: ObjectPosition, outline: Outline, around: Surroundings,
+): FloorCheck | null {
+  const refuse = (problem: SpotProblem, tiles: ScreenPoint[] = []): FloorCheck => ({ problem, tiles });
+  const kind = structureKindOf(objectId);
+  if (kind === 'column') {
+    const tiles = outline.tiles.map(({ x, y }) => ({ x: position.pos_x + x, y: position.pos_y + y }));
+    if (position.host_key !== null || position.level_id !== 'ground') return refuse('unknown', tiles);
+    const outsideLoft = tiles.filter(({ x, y }) => !isUnderLoft(x, y));
+    if (outsideLoft.length > 0) return refuse('unknown', outsideLoft);
+    return checkFloorStandingSpot(edits, objectId, position, outline, around);
+  }
+
+  const { obstacles = [] } = around;
+  const loungeCells = resolvedLoungeCells(edits.platforms);
+  const main = kind === 'main_staircase';
+  const placement = main ? mainStairPlacement(position)
+    : kind === 'lounge_steps' ? loungeStepsPlacement(loungeCells, position) : null;
+  if (!placement) return refuse('unknown');
+
+  const wrong = checkFlightClearance(edits, placement, main, around);
+  if (wrong) return wrong;
+
+  const nextEdits: LayoutEdits = {
+    ...edits,
+    objects: [
+      ...edits.objects.filter(({ object_id }) => object_id !== objectId),
+      { object_id: objectId, revision: 0, state: 'placed', ...position },
+    ],
+  };
+  const before = withSolidObstacles(resolveWalkGrid(around.previous ?? edits), obstacles);
+  const after = withSolidObstacles(resolveWalkGrid(nextEdits), obstacles);
+  return !reachesEveryLevel(after) || cutsOff(before, after)
+    ? refuse('cutoff', [...placement.bodyTiles]) : null;
+}
+
+function checkFlightClearance(
+  edits: LayoutEdits, placement: MainStairPlacement | LoungeStepsPlacement, main: boolean, around: Surroundings,
+): FloorCheck | null {
+  const refuse = (problem: SpotProblem, tiles: ScreenPoint[]): FloorCheck => ({ problem, tiles });
+  const loungeCells = resolvedLoungeCells(edits.platforms);
+  const { obstacles = [] } = around;
+  // Inspect the objects directly. A slope makes its grid tile walkable even over a solid.
+  const groundSolids = objectTiles(edits, 'ground', 'solid');
+  const foreign = otherStairTiles(edits, main ? 'stairs_ground_mezzanine' : 'stairs_ground_lounge');
+  const ground = [...placement.bodyTiles, ...placement.footLandingTiles];
+  const onStairs = ground.filter(({ x, y }) => foreign.has(cellId(x, y)));
+  if (onStairs.length) return refuse('stairs', onStairs);
+  const uneven = ground.filter(({ x, y }) => loungeCells.has(cellId(x, y)));
+  if (uneven.length) return refuse('uneven', uneven);
+  const blocked = ground.filter(({ x, y }) => groundSolids.has(cellId(x, y)));
+  if (blocked.length) return refuse('blocked', blocked);
+  const rugs = objectTiles(edits, 'ground', 'rug');
+  const taken = [
+    ...hitObstacles(ground, obstacles, 0),
+    ...hitObstacles(placement.bodyTiles, around.rugs ?? [], 0),
+    ...placement.bodyTiles.filter(({ x, y }) => rugs.has(cellId(x, y))),
+  ];
+  if (taken.length) return refuse('occupied', taken);
+
+  const heads = placement.headLandingTiles;
+  const solids = objectTiles(edits, main ? 'mezzanine' : 'lounge', 'solid');
+  const occupied = hitObstacles(heads, obstacles, main ? MEZZANINE_ELEVATION : LOUNGE_ELEVATION);
+  const closed = heads.filter(pt => solids.has(cellId(pt.x, pt.y)) || occupied.includes(pt));
+  // The authored lounge has furnishings along part of its wide landing.
+  if (closed.length && (main || closed.length * 2 >= heads.length)) {
+    return refuse(occupied.length ? 'occupied' : 'blocked', closed);
+  }
+
+  return null;
+}
+
+/**
+ * Validates a reshaped lounge platform (`afterEdits`) against all standing objects,
+ * furniture, stairs, lounge steps, and walkability so no object floats and no actor is stranded.
+ */
+export function checkPlatformLayout(
+  beforeEdits: LayoutEdits,
+  afterEdits: LayoutEdits,
+  around: Surroundings = {},
+  furnitureFootprints: readonly { levelId: string; tiles: readonly ScreenPoint[] }[] = [],
+): FloorCheck | null {
+  const wrong = checkStructure(afterEdits, around, furnitureFootprints);
+  if (wrong) return wrong;
+  // The walk grid must stay connected and reach every level without stranding any area.
+  const { obstacles = [] } = around;
+  const before = withSolidObstacles(resolveWalkGrid(beforeEdits), obstacles);
+  const after = withSolidObstacles(resolveWalkGrid(afterEdits), obstacles);
+  return reachesEveryLevel(after) && !cutsOff(before, after) ? null : { problem: 'cutoff', tiles: [] };
+}
+
+/** Whether every floor of the map can still be reached on foot. */
+export const reachesEveryLevel = (grid: WalkGrid) => allLevelsReachable(grid, ALL_LEVEL_ELEVATIONS);
+
+/**
+ * Whether the platform and both flights hold together as they are: nothing floats above
+ * the platform or sinks into it, and each flight has a clear foot and head. Looks at a
+ * single layout, so it can also judge one that is already stored.
+ */
+export function checkStructure(
+  afterEdits: LayoutEdits,
+  around: Surroundings = {},
+  furnitureFootprints: readonly { levelId: string; tiles: readonly ScreenPoint[] }[] = [],
+): FloorCheck | null {
+  const refuse = (problem: SpotProblem, tiles: ScreenPoint[] = []): FloorCheck => ({ problem, tiles });
+  const loungeCells = resolvedLoungeCells(afterEdits.platforms);
+  if (!isLoungeConnected(loungeCells)) return refuse('cutoff');
+
+  const resolved = arrangeLevel(afterEdits);
+  const objectsById = new Map([...resolved.segments, ...resolved.props].map((item) => [item.id, item]));
+
+  // No authored floor/column/bar_frame/post object may float over lowered floor or sink into raised platform.
+  for (const assembly of SUNLIT_LAYOUT.assemblies) {
+    if (assembly.placement === 'shell' || assembly.placement === 'edge' || assembly.placement === 'surface') continue;
+    const structureKind = structureKindOf(assembly.id);
+    if (structureKind === 'main_staircase' || structureKind === 'lounge_steps' || structureKind === 'lounge_platform') continue;
+    const parts = assembly.members.flatMap((id) => objectsById.get(id) ?? []);
+    if (parts.length === 0) continue;
+    const levelId = parts[0]!.levelId;
+    if (levelId !== 'lounge' && levelId !== 'ground') continue;
+
+    // Wall-mounted posts touching the floor on the lounge left wall (`x = 1`) cannot float when x = 1 lowers.
+    if (assembly.placement === 'mounted') {
+      if (assembly.id === 'bar_frame') {
+        const solidParts = parts.filter((part) => part.solid);
+        const bad = solidParts
+          .flatMap((part) => tilesIn(takenBy(part) ?? tileBlock([{ tileX: part.tileX, tileY: part.tileY, ...part.footprint }])))
+          .filter(({ x, y }) => loungeCells.has(cellId(x, y)));
+        if (bad.length > 0) return refuse('occupied', bad);
+      } else if (levelId === 'lounge' && parts[0]!.zOffset === 0) {
+        const bad: ScreenPoint[] = [];
+        for (const part of parts) {
+          const rect = tileBlock([{ tileX: part.tileX, tileY: part.tileY, ...part.footprint }]);
+          for (const pt of tilesIn(rect)) {
+            if (!loungeCells.has(cellId(pt.x, pt.y))) bad.push(pt);
+          }
+        }
+        if (bad.length > 0) return refuse('occupied', bad);
+      }
+      continue;
+    }
+
+    const solidParts = parts.filter((part) => part.solid);
+    const checked = solidParts.length > 0 ? solidParts : parts;
+    const footprintTiles = checked.flatMap((part) =>
+      tilesIn(takenBy(part) ?? tileBlock([{ tileX: part.tileX, tileY: part.tileY, ...part.footprint }])));
+    const bad = footprintTiles.filter(({ x, y }) =>
+      levelId === 'lounge' ? !loungeCells.has(cellId(x, y)) : loungeCells.has(cellId(x, y)));
+    if (bad.length > 0) return refuse('occupied', bad);
+  }
+
+  // No placed catalog furniture (including rugs) may float or sink.
+  for (const item of furnitureFootprints) {
+    if (item.levelId !== 'lounge' && item.levelId !== 'ground') continue;
+    const bad = item.tiles.filter(({ x, y }) =>
+      item.levelId === 'lounge' ? !loungeCells.has(cellId(x, y)) : loungeCells.has(cellId(x, y)));
+    if (bad.length > 0) return refuse('occupied', bad);
+  }
+
+  // Both routes (main staircase and lounge steps) must remain valid on the reshaped platform.
+  for (const [id, home] of [['main_staircase', MAIN_STAIR_HOME], ['lounge_steps', LOUNGE_STEPS_HOME]] as const) {
+    const row = afterEdits.objects.find(item => item.object_id === id);
+    if (row?.state === 'stored' || afterEdits.deletedObjectIds.includes(id)) return refuse('cutoff');
+    const position = row?.state === 'placed' ? row : home;
+    const main = id === 'main_staircase';
+    const placement = main ? mainStairPlacement(position) : loungeStepsPlacement(loungeCells, position);
+    if (!placement) return refuse('unknown');
+    const wrong = checkFlightClearance(afterEdits, placement, main, around);
+    if (wrong) return wrong;
+  }
+  return null;
 }
 
 function checkMountedSpot(
@@ -290,9 +539,19 @@ function isHome(objectId: string, position: ObjectPosition): boolean {
   return home !== null && (Object.keys(home) as (keyof ObjectPosition)[]).every((key) => home[key] === position[key]);
 }
 
-function tilesFreeAtHome(objectId: string, tiles: ScreenPoint[], level: number, solid: boolean): ScreenPoint[] {
-  const room = roomWithout(NO_EDITS, objectId);
-  return tiles.filter((tile) => checkFloor(room, [tile], { solid, level }) === null);
+function tilesFreeAtHome(
+  objectId: string, tiles: ScreenPoint[], level: number, solid: boolean, current: WalkGrid,
+): ScreenPoint[] {
+  const original = roomWithout(NO_EDITS, objectId);
+  return tiles.filter(tile => {
+    const exception = checkFloor(original, [tile], { solid, level })?.problem;
+    if (!exception || checkFloor(current, [tile], { solid, level })?.problem !== exception) return true;
+    const before = tileAt(original, tile.x, tile.y, level);
+    const after = tileAt(current, tile.x, tile.y, level);
+    if (before?.elevation !== after?.elevation || after?.stairSlope) return true;
+    // A landing exemption belongs to the same end of the same flight.
+    return exception === 'landing' && landingEdges(original, before!) !== landingEdges(current, after!);
+  });
 }
 
 function checkTableSpot(

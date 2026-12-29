@@ -238,7 +238,7 @@ describe('DELETE /api/world-layout', () => {
   const upstream = (response: () => Response) => {
     const real = globalThis.fetch;
     vi.stubGlobal('fetch', async (url: string, init: RequestInit) =>
-      (String(url).includes('/rpc/delete_') ? response() : real(url, init)));
+      (/\/rpc\/(write|delete)_/.test(String(url)) ? response() : real(url, init)));
   };
 
   it('turns down anything that is not exactly one confirmed deletion, before it asks Supabase', async () => {
@@ -273,8 +273,7 @@ describe('DELETE /api/world-layout', () => {
     expect(await erase(deletion('sofa'))).toMatchObject({ status: 503, body: { error: { code: 'SUPABASE_NOT_CONFIGURED' } } });
   });
 
-  it('deletes as the player, never with a service key, and answers with the room as it is now', async () => {
-    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'service-test-key');
+  it('deletes through the validated writer and answers with the room as it is now', async () => {
     const spy = vi.spyOn(globalThis, 'fetch');
     const body = deletion('study_desk', DESK);
     const answer = await erase(body);
@@ -283,9 +282,10 @@ describe('DELETE /api/world-layout', () => {
     expect(answer.body.objects).toEqual(
       ['desk_lamp', 'desk_papers'].map((object_id) => ({ object_id, revision: 1, state: 'stored' })));
     const [url, init] = spy.mock.calls.at(-1)!;
-    expect(url).toBe(`${UPSTREAM}/rest/v1/rpc/delete_layout_object_permanently`);
-    expect(init!.headers).toMatchObject({ apikey: 'publishable-test-key', Authorization: expect.stringMatching(/^Bearer h\./) });
-    expect(JSON.stringify(spy.mock.calls)).not.toContain('service-test-key');
+    expect(url).toBe(`${UPSTREAM}/rest/v1/rpc/write_world_layout`);
+    expect(init!.headers).toMatchObject({ apikey: 'service-test-key', Authorization: 'Bearer service-test-key' });
+    expect(JSON.parse(init!.body as string).p_approved).toHaveLength(1);
+    expect(JSON.stringify(answer.body)).not.toContain('service-test-key');
     expect(database.deletions).toEqual([{
       p_world_id: WORLD, p_object_id: 'study_desk', p_expected_object_revision: 0, p_expected_child_keys: DESK,
       p_mutation_id: body.mutationId,

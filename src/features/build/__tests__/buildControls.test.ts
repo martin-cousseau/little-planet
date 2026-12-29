@@ -478,6 +478,29 @@ describe('the toolbar and the palette', () => {
     expect(byLabel('Furniture')).toBeNull();
     expect(document.body.textContent).not.toMatch(/delete|forever/i);
   });
+
+  it('hides Store and Delete on non-deletable routes while exposing Raise/Lower lounge tools', async () => {
+    await act(async () => { store().select(objectKey('main_staircase')); });
+    expect(button('Move')).not.toBeNull();
+    expect(button('Rotate')).not.toBeNull();
+    expect(button('Store')).toBeNull();
+    expect(button('More')).toBeNull();
+
+    await act(async () => { store().select(objectKey('lounge_steps')); });
+    expect(button('Move')).not.toBeNull();
+    expect(button('Store')).toBeNull();
+    expect(button('More')).toBeNull();
+
+    await act(async () => { store().select(objectKey('column_0')); });
+    expect(button('Store')).not.toBeNull();
+    expect(button('More')).not.toBeNull();
+
+    await click(button('Floors'));
+    await click(button('Raise lounge'));
+    expect(page.container.querySelector('[data-platform-overlay="platform-raise"]')).not.toBeNull();
+    await click(button('Lower lounge'));
+    expect(page.container.querySelector('[data-platform-overlay="platform-lower"]')).not.toBeNull();
+  });
 });
 
 it('keeps the player still in build mode', () => {

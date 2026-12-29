@@ -1,6 +1,7 @@
 import { projectAABBToScreenBounds, worldToScreen, type ScreenPoint, type WorldPoint } from '@/engine/isoMath';
 import type { Assembly } from '@/engine/layout/definitions';
 import { furnitureKey, objectKey } from '@/engine/layout/ops';
+import { structureKindOf } from '@/engine/layout/structure';
 import { outlineOf } from '@/engine/layout/validate';
 import { drawObjects } from '@/engine/sunlitHubLevel';
 import type { AABB3D, MapObjectPlacement, ScreenBounds } from '@/engine/types';
@@ -63,7 +64,8 @@ function ofObject(
     zMin: Math.min(a.zMin, b.zMin), zMax: Math.max(a.zMax, b.zMax),
   }));
   const small = placement === 'surface' || (placement === 'mounted' && host !== undefined);
-  const position = placement === 'floor' ? positionOf(layout, id) : null;
+  const tileAligned = placement === 'floor' || structureKindOf(id) === 'column';
+  const position = tileAligned ? positionOf(layout, id) : null;
   const outline = position && outlineOf(id, position.rotation);
   // On the floor it takes whole tiles, and is drawn somewhere in the middle of them.
   // Surface and mounted fixtures place their ring directly around their elevated box.

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Two and more real connections against migrations 020, 023, 024 and 025 (LIT-157, LIT-161, LIT-162):
- * conflicting commits, commits against direct writes, and moving against deleting.
+ * Two and more real connections against migrations 020, 023, 024, 025 and 026 (LIT-157, LIT-161, LIT-162, LIT-163, LIT-164):
+ * conflicting commits, commits against direct writes, moving against deleting, and structure/platform edits.
  *
  * Usage:
  *   TEST_DATABASE_URL=postgresql://postgres@localhost/postgres \
@@ -94,6 +94,13 @@ const destroy = (object, revision, children = []) =>
   `select public.delete_layout_object_permanently('${world}', '${object}', ${revision}, '{${children}}', '${randomUUID()}') ->> 'revision'`;
 const reset = (id = randomUUID()) =>
   `select public.reset_world_layout('${world}', '${id}') ->> 'committed_revision'`;
+/** The server asks for a preview, and has exactly that saved. Both are transactions of their own. */
+const write = (action, request, approved = null, actor = member) =>
+  `begin; set local role service_role; select public.write_world_layout('${actor}', '${action}', ` +
+  `'${JSON.stringify({ p_world_id: world, ...request })}', ${approved ? `'${approved}'` : 'null'}); commit`;
+const edit = (at, ops, mutation = randomUUID()) => ({
+  p_expected_revision: at, p_mutation_id: mutation, p_base_version: 1, p_ops: ops,
+});
 const revision = async () =>
   Number(await admin.ok(`select revision from public.world_layouts where world_id = '${world}'`));
 const count = async (query) => Number(await admin.ok(`select count(*) from ${query}`));
@@ -345,6 +352,79 @@ const tests = {
     assert.equal(committed + refused, 320);
     assert.equal(await revision(), at + committed);
     console.log(`     ${committed} writes went through, ${refused} were asked to look again`);
+  },
+
+  async 'platform + steps commit serializes with stair moves, column deletion, and reset'() {
+    const at = await revision();
+    const platformAndSteps = [
+      { op: 'platform.set', changes: Object.fromEntries(
+        Array.from({ length: 9 }, (_, i) => [`p:16:${25 + i}`, 'lounge']),
+      ) },
+      { op: 'object.set', object_id: 'lounge_steps', level_id: 'lounge', pos_x: 17, pos_y: 25, rotation: 0, host_key: null },
+    ];
+    const moveStairs = [
+      { op: 'object.set', object_id: 'main_staircase', level_id: 'ground', pos_x: 16, pos_y: 4, rotation: 1, host_key: null },
+    ];
+    await b.as(member);
+    try {
+      const [first, stale] = await overlap(commit(at, platformAndSteps), commit(at, moveStairs));
+      assert.equal(first.result, String(at + 1));
+      assert.equal(stale.error, 'LAYOUT_REVISION_CHANGED');
+      await b.ok(commit(at + 1, moveStairs));
+      await b.as(owner);
+      const [deletedCol, resetAfter] = await overlap(destroy('column_0', 0), reset());
+      assert.equal(deletedCol.result, String(at + 3));
+      assert.equal(resetAfter.result, String(at + 4));
+      assert.equal(await count(`public.world_platform_overrides where world_id='${world}'`), 0);
+      assert.equal(await count(`public.space_layout_tombstones where space_id='${space}' and object_id='column_0'`), 1);
+      assert.equal(await count(`public.world_object_overrides where world_id='${world}' and object_id='column_0'`), 0);
+    } finally {
+      await b.as(owner);
+    }
+  },
+
+  async 'a preview saves nothing, holds no lock, and is good for exactly one result'() {
+    const at = await revision();
+    const id = randomUUID();
+    const request = edit(at, [insert(id, 21)]);
+    const preview = await a.ok(write('apply_world_layout_ops', request));
+    assert.equal(JSON.parse(preview)[0].revision, at + 1);
+    assert.equal(await revision(), at);
+    assert.equal(await count(`public.world_placements where id = '${id}'`), 0);
+    assert.equal(await count(`pg_locks where locktype in ('advisory', 'tuple')`), 0);
+
+    // The time has moved on, but nothing else has.
+    const saved = await a.ok(write('apply_world_layout_ops', request, preview));
+    assert.equal(JSON.parse(saved)[0].committed_revision, at + 1);
+    assert.equal(await count(`public.world_placements where id = '${id}'`), 1);
+    // The answer was lost, and the server asks again.
+    const again = await a.ok(write('apply_world_layout_ops', request));
+    assert.equal(JSON.parse(again)[0].committed_revision, at + 1);
+    assert.equal(await revision(), at + 1);
+  },
+
+  async 'an approval is void once somebody else has changed the room, or an old tab has'() {
+    const at = await revision();
+    const chair = randomUUID();
+    const first = edit(at, [insert(chair, 23)]);
+    const second = edit(at, [insert(randomUUID(), 25)]);
+    const [mine, theirs] = [await a.ok(write('apply_world_layout_ops', first)), await b.ok(write('apply_world_layout_ops', second))];
+    const [won, lost] = await Promise.all([
+      a.run(write('apply_world_layout_ops', first, mine)), b.run(write('apply_world_layout_ops', second, theirs)),
+    ]);
+    const errors = [won.error, lost.error].filter(Boolean);
+    assert.deepEqual(errors, ['LAYOUT_REVISION_CHANGED']);
+    await a.run('rollback');
+    await b.run('rollback');
+    assert.equal(await revision(), at + 1);
+
+    const wipe = { p_mutation_id: randomUUID() };
+    const cleared = await a.ok(write('reset_world_layout', wipe, null, owner));
+    await admin.ok(`update public.world_placements set tile_x = 27 where world_id = '${world}' and not stored`);
+    assert.equal((await a.run(write('reset_world_layout', wipe, cleared, owner))).error, 'LAYOUT_REVISION_CHANGED');
+    await a.run('rollback');
+    await a.ok(write('reset_world_layout', wipe, await a.ok(write('reset_world_layout', wipe, null, owner)), owner));
+    assert.equal(await count(`public.world_placements where world_id = '${world}' and not stored`), 0);
   },
 
   async 'a stroke and reset serialize with partner edge changes'() {

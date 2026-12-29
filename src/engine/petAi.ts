@@ -1584,6 +1584,13 @@ export function stepPetAi(state: PetAiState, dtSeconds: number, ctx: PetStepCont
     };
   }
 
+  // If a platform edit raised or lowered the floor directly beneath a grounded pet, settle cleanly onto it.
+  const surfaceZ = getElevationAt(ctx.grid, next.position.x, next.position.y, next.groundZ);
+  if (Math.abs(surfaceZ - next.groundZ) > 0.01) {
+    next.groundZ = surfaceZ;
+    next.position = { ...next.position, z: surfaceZ + next.arcOffsetZ };
+  }
+
   const isGroundMoving =
     next.routineState === 'walk' ||
     next.routineState === 'prowl' ||

@@ -22,7 +22,7 @@ import { isDeck, levelIdAt } from './layoutWorld';
 import { furnitureHitPath } from './nb3Furniture';
 import { rotatedSize } from './placement';
 import { selectables, type Selectable } from './selectable';
-import { EdgeHandles, PaintOverlay } from './SurfaceOverlay';
+import { EdgeHandles, PaintOverlay, PlatformOverlay } from './SurfaceOverlay';
 import { TileGrid } from './TileGridOverlay';
 
 interface HitAreaProps {
@@ -326,6 +326,7 @@ function ActiveBuildOverlay({ view, children }: BuildModeOverlayProps) {
         <div ref={worldRef} className="lp-world">
           <TileGrid
             grid={room.grid}
+            edits={room.edits}
             level={level}
             throughDeck={!isDeck(homeLevel)}
             placements={others}
@@ -342,7 +343,10 @@ function ActiveBuildOverlay({ view, children }: BuildModeOverlayProps) {
           {held && hit && preview && <HeldHandle held={held} hit={hit} reason={preview.reason} />}
         </div>
       </div>
-      {brush !== 'arrange' && brush !== 'pan' && brush !== 'edges' && (
+      {(brush === 'platform-raise' || brush === 'platform-lower') && (
+        <PlatformOverlay key={`${brush}:${layout.resetRevision}`} mode={brush} view={view} />
+      )}
+      {brush !== 'arrange' && brush !== 'pan' && brush !== 'edges' && brush !== 'platform-raise' && brush !== 'platform-lower' && (
         <PaintOverlay key={`${level}:${brush}:${layout.resetRevision}`} level={level} brush={brush} view={view} />
       )}
       {tooSmall && !dragging && (

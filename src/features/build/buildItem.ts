@@ -1,6 +1,7 @@
 import { findAssembly } from '@/engine/layout/definitions';
 import { distinctAssemblyRotations } from '@/engine/layout/mountTracks';
 import { NO_EDITS } from '@/engine/layout/resolve';
+import { structureKindOf, type StructureKind } from '@/engine/layout/structure';
 import { outlineOf } from '@/engine/layout/validate';
 import { arrangeLevel } from '@/engine/sunlitHubLevel';
 import type { CatalogItem, Rotation } from './catalog';
@@ -18,6 +19,10 @@ export interface MapItem {
   stackable: boolean;
   /** Hangs on a wall, loft edge, ceiling beam, or fixture host. */
   mounted: boolean;
+  /** Structural classification (`main_staircase`, `lounge_steps`, `column`), or null. */
+  structureKind: StructureKind | null;
+  /** Whether this assembly may be stored or permanently deleted. False for the last route to a level. */
+  deletable: boolean;
   /** Distinct legal rotations for this assembly (excludes visual no-op turns). */
   rotations: readonly Rotation[];
 }
@@ -62,6 +67,8 @@ export function mapItem(objectId: string): MapItem | null {
       layer: isRug ? 'floor' : 'world',
       stackable: assembly.placement === 'surface',
       mounted: assembly.placement === 'mounted',
+      structureKind: structureKindOf(objectId),
+      deletable: assembly.deletable,
       rotations: distinctAssemblyRotations(assembly),
     } : null;
     known.set(objectId, item);

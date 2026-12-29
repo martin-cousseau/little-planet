@@ -73,8 +73,26 @@ export function isReachable(grid: WalkGrid, { x, y, z }: WorldPoint): boolean {
   return tile !== undefined && tile.walkable && labels[indexOf(grid, tile)] === main;
 }
 
+/** Whether every required level elevation has at least one walkable tile in the main connected region. */
+export function allLevelsReachable(grid: WalkGrid, elevations: readonly number[]): boolean {
+  const { labels, main } = regionsOf(grid);
+  if (main === undefined) return false;
+  const reached = new Set<number>();
+  for (const floor of floorsOf(grid)) {
+    for (const row of floor) {
+      for (const tile of row) {
+        if (!tile?.walkable || tile.stairSlope || labels[indexOf(grid, tile)] !== main) continue;
+        for (const z of elevations) {
+          if (Math.abs(tile.elevation - z) <= LEVEL_TOLERANCE) reached.add(z);
+        }
+      }
+    }
+  }
+  return elevations.every(z => reached.has(z));
+}
+
 /** Whether a change to the room cuts off part of what could be reached before. Both grids are of the same size. */
-export function cutsOff(before: WalkGrid, after: WalkGrid): boolean {
+export function cutsOff(before: WalkGrid, after: WalkGrid, pocket = MAX_POCKET): boolean {
   const old = regionsOf(before);
   const { labels, main } = regionsOf(after);
   const lost = new Map<number, number>();
@@ -82,7 +100,7 @@ export function cutsOff(before: WalkGrid, after: WalkGrid): boolean {
     const region = labels[i]!;
     if (region === -1 || region === main || old.labels[i] !== old.main) continue;
     const size = (lost.get(region) ?? 0) + 1;
-    if (size > MAX_POCKET) return true;
+    if (size > pocket) return true;
     lost.set(region, size);
   }
   return false;

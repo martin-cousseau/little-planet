@@ -72,6 +72,10 @@ create temp table pg_temp.test_ids (
   id uuid not null
 ) on commit drop;
 
+-- Players committed layouts by themselves until migration 026. The rooms seeded below
+-- are from before that, and the grant is rolled back along with them.
+grant execute on function public.apply_world_layout_ops(uuid, bigint, uuid, integer, jsonb) to authenticated;
+
 -- ----------------------------------------------------------------------------
 -- 1. Seed pre-022 upgrade fixtures (legacy, renamed, customized, custom shells,
 --    unrelated worlds, edited 020 layouts, tombstones, and pets)

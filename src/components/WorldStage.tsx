@@ -5,12 +5,12 @@ import { useStore } from 'zustand';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { createAtriumWorld, type AtriumWorld } from '@/engine/atriumWorld';
 import type { LoadStatus } from '@/engine/imageRetry';
-import { nearestReachable, stepOut } from '@/engine/layout/reachability';
+import { isReachable, nearestReachable, stepOut } from '@/engine/layout/reachability';
 import { UnifiedMovementController } from '@/engine/input/stickController';
 import type { ScreenPoint, WorldPoint } from '@/engine/isoMath';
 import { OfflinePartnerAi } from '@/engine/offlinePartnerAi';
 import { resolveNb3Presentation } from '@/engine/paperDoll';
-import { findPath, type WalkGrid } from '@/engine/pathfinding';
+import { findPath, getElevationAt, type WalkGrid } from '@/engine/pathfinding';
 import { PetSimulationController } from '@/engine/petSimController';
 import { IsoRenderer } from '@/engine/renderer';
 import { TimeOfDayTintTracker } from '@/engine/timeOfDay';
@@ -632,6 +632,12 @@ export function WorldStage({ quietLoading, outfitRev = 0, timeOfDayTint, onSessi
       arranged = placements;
       floor = avatarGrid(room.grid, placements);
       floorRef.current = floor;
+      if (isReachable(floor, local.position)) {
+        const surfaceZ = getElevationAt(floor, local.position.x, local.position.y, local.position.z);
+        if (Math.abs(surfaceZ - local.position.z) > 0.01) {
+          local.position = { ...local.position, z: surfaceZ };
+        }
+      }
       controller.reroute(local.position, floor);
     }
 

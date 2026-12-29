@@ -175,6 +175,21 @@ function buildOrderedAnimatedEntries(
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
+// A reshape can split tile regions and change the depth-sorted back slabs.
+// Repaint the old and new extents together, including the vertical risers.
+function platformBounds(level: ModularLevelDef): ScreenBounds[] {
+  const z = level.elevationSteps;
+  return [
+    ...level.tileRegions.map(({ x, y, width, depth }) => projectAABBToScreenBounds({
+      xMin: x, xMax: x + width, yMin: y, yMax: y + depth, zMin: z, zMax: z,
+    }, logical)),
+    ...level.platformFaces.map(({ tileX, tileY, axis, length, drop }) => projectAABBToScreenBounds({
+      xMin: tileX, xMax: tileX + (axis === 'x' ? length : 0),
+      yMin: tileY, yMax: tileY + (axis === 'y' ? length : 0), zMin: z - drop, zMax: z,
+    }, logical)),
+  ];
+}
+
 function boundsUnion(areas: readonly ScreenBounds[]): ScreenBounds {
   let result = areas[0]!;
   for (let i = 1; i < areas.length; i++) result = unionBounds(result, areas[i]!);
@@ -391,7 +406,10 @@ export class ModularHubArt {
     this.sprites = new WeakMap();
     this.missing = layout.requiredUrls.filter(url => !this.image(url));
 
-    const ground = ({ levels, slabs, backdropColor }: ModularWorldLayout) => [levels, slabs, backdropColor];
+    const ground = ({ levels, slabs, backdropColor }: ModularWorldLayout) => [
+      levels.map(level => level.id === 'lounge' ? { ...level, tileRegions: [], platformFaces: [] } : level),
+      slabs.filter(slab => slab.levelId !== 'lounge'), backdropColor,
+    ];
     if (!same(ground(before.layout), ground(layout))) {
       this.forgetRoom();
       return;
@@ -411,6 +429,22 @@ export class ModularHubArt {
     const previousPaint = before.layout.paint ?? {};
     const paint = layout.paint ?? {};
     const floorDamage: ScreenBounds[] = [];
+    const lounge = (room: ModularWorldLayout) => room.levels.find(level => level.id === 'lounge');
+    const previousLounge = lounge(before.layout);
+    const nextLounge = lounge(layout);
+    if (previousLounge && nextLounge && !same(previousLounge, nextLounge)) {
+      floorDamage.push(...platformBounds(previousLounge), ...platformBounds(nextLounge));
+    }
+    const previousSlabs = new Map(before.layout.slabs.map(slab => [slab.id, slab]));
+    for (const slab of layout.slabs) {
+      const previous = previousSlabs.get(slab.id);
+      if (!same(previous, slab)) {
+        floorDamage.push(slab.screenBounds);
+        if (previous) floorDamage.push(previous.screenBounds);
+      }
+      previousSlabs.delete(slab.id);
+    }
+    for (const slab of previousSlabs.values()) floorDamage.push(slab.screenBounds);
     for (const key of new Set([...Object.keys(previousPaint), ...Object.keys(paint)])) {
       if (previousPaint[key]?.assetId !== paint[key]?.assetId) {
         floorDamage.push((paint[key] ?? previousPaint[key])!.bounds);

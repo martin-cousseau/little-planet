@@ -89,7 +89,9 @@ export function BuildActionCard() {
   if (!item) return null;
 
   // The room for buttons is small. In hand, furniture that can be had again from the catalog has only one way out.
-  const canStore = selected !== null && levelOf(layout, selectedKey!) !== null && (!hand || isMapItem(item));
+  // Non-deletable structural routes (stairs, lounge steps) can be moved, never stored or deleted.
+  const canStore = selected !== null && levelOf(layout, selectedKey!) !== null &&
+    (!isMapItem(item) ? !hand : item.deletable);
 
   // Away from Store, which can be undone.
   const canDelete = !hand && isDeletable(selectedKey);
@@ -97,7 +99,12 @@ export function BuildActionCard() {
   const canRotate = canRotateItem(item);
 
   const status = !hand ? 'Placed'
-    : !preview ? (isMapItem(item) && item.mounted ? 'Tap a wall or mount to place it' : 'Tap the floor to place it')
+    : !preview
+      ? (isMapItem(item) && item.mounted ? 'Tap a wall or mount to place it'
+        : isMapItem(item) && item.structureKind === 'main_staircase' ? 'Tap a loft edge to place the stairs'
+          : isMapItem(item) && item.structureKind === 'lounge_steps' ? 'Tap a lounge edge to place the steps'
+            : isMapItem(item) && item.structureKind === 'column' ? 'Tap under the loft to place it'
+              : 'Tap the floor to place it')
       : preview.ok ? 'Fits here'
         : PREVIEW_REASONS[preview.reason!];
   const tone = !preview ? 'text-[var(--lp-glass-muted)]' : preview.ok ? 'text-[var(--lp-live)]' : 'text-[#ffa595]';

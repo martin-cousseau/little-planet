@@ -36,7 +36,7 @@ export function configured(): boolean {
 type RequestOptions = {
   /** Player access token. Omit it to call as anon. */
   token?: string;
-  /** Replaces the publishable key. Only passkeyAdmin and the cron pass this. */
+  /** Replaces the publishable key. Only passkeyAdmin, the cron and the writer in worldLayoutServer pass this. */
   apiKey?: string;
   body?: unknown;
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
@@ -44,8 +44,8 @@ type RequestOptions = {
 };
 
 /**
- * Calls Supabase with a server-chosen path. Data requests run as the player,
- * under the same grants and RLS policies as a direct PostgREST client.
+ * Calls Supabase with a server-chosen path. Unless `apiKey` says otherwise, data requests
+ * run as the player, under the same grants and RLS policies as a direct PostgREST client.
  */
 export async function supabase(path: string, options: RequestOptions = {}): Promise<unknown> {
   const config = supabaseConfig();

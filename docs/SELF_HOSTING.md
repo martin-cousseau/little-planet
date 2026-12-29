@@ -2,9 +2,9 @@
 
 This guide supplements [`README.md`](../README.md) with the migration list, authentication settings, profile management, and troubleshooting.
 
-## 1. Migration Inventory (`001–025`)
+## 1. Migration Inventory (`001–026`)
 
-Apply all 25 files under [`supabase/migrations/`](../supabase/migrations/) **in strict numerical order** on a fresh Supabase database.
+Apply all 26 files under [`supabase/migrations/`](../supabase/migrations/) **in strict numerical order** on a fresh Supabase database.
 
 | # | Migration | What it creates | Privacy / Realtime notes |
 | --- | --- | --- | --- |
@@ -33,6 +33,17 @@ Apply all 25 files under [`supabase/migrations/`](../supabase/migrations/) **in 
 | `023` | `023_permanent_object_deletion.sql` | `delete_layout_object_permanently` RPC (same signature as in `020`) | Lets signed-in members of a space delete an object of the original map forever, in all of its worlds. Granted to `authenticated` only, never to `anon` or `service_role`. What stood on the object moves to storage. **There is no way back**, not even through a reset. Safe to run again. If you ever re-run `020`, run `023` again after it: `020` closes deletion. |
 | `024` | `024_layout_reset.sql` | `reset_world_layout` RPC | Owner-only (`space_members.role = 'owner'`). Resets one world's moved/stored original map objects back to default and moves placed catalog furniture to Stored. Granted to `authenticated` only, never to `anon` or `service_role`. **Never** touches `space_layout_tombstones`: permanently deleted objects remain deleted forever. Objects whose default host was deleted stay in Stored. Reapply `024` after rerunning `020` so snapshots include `reset_revision`. |
 | `025` | `025_floor_and_edge_overrides.sql` | Floor and edge overrides | Adds atomic strokes to layout commits and snapshots. Room reset clears overrides and preserves permanent deletions. Reapply after rerunning 020 or 024. |
+| `026` | `026_layout_structure.sql` | Lounge platform overrides (`world_platform_overrides`), `write_world_layout` RPC | Adds `platform.set` to layout commits and snapshots, also together with the steps in one commit. A room reset clears it and keeps permanent deletions. Takes the write functions of `020`, `023` and `024` away from `authenticated`: only `service_role` may call `write_world_layout`, on behalf of a player. Read [the upgrade steps](#upgrading-an-existing-instance-to-026) first, and run it again after `020`, `023`, `024` or `025`. |
+
+#### Upgrading an existing instance to `026`
+
+1. Set `SUPABASE_SERVICE_ROLE_KEY` on the server and deploy the application. It works with and without `026`: until then, everything but the platform can be edited as before.
+2. Apply `026_layout_structure.sql`. From then on an application from before `026` can still show the room, but can no longer save changes to it.
+3. If you ever run `020`, `023`, `024` or `025` again, run `026` again after them. They hand the write functions back to the players.
+
+**How writes work.** `/api/world-layout` asks Supabase Auth who the player is, and calls `write_world_layout` with the service role key in their name. PostgreSQL checks membership and ownership for that player, tries the change, rolls it back and returns the rooms that would come out of it. The server checks that everything in them is supported, that both flights of stairs are clear and that every floor can be reached, and has exactly those rooms saved. If anything has changed in between, it starts over. Players cannot call the function, and the key never leaves the server.
+
+**A stored layout that does not hold together** never keeps a room from opening. Whatever does not fit goes back to its default place or to storage, the latest change first, and everything else stays. The next edit saves that along with itself. Objects that were deleted forever stay deleted, and furniture is never lost. Old tabs can still write to `world_placements` directly, which is covered by the same recovery.
 
 ### Running Migrations with `psql`
 
@@ -51,7 +62,7 @@ export SUPABASE_DB_URL="postgresql://postgres:<db-password>@db.<your-project-ref
 
 The loop stops if any migration fails. Use it only on a fresh database.
 
-Alternatively, paste and run each file `001` through `025` in order in the Supabase Dashboard **SQL Editor**.
+Alternatively, paste and run each file `001` through `026` in order in the Supabase Dashboard **SQL Editor**.
 
 To verify pet adoption, shared layouts, starter-hub tile-world seeding, RLS, and revision triggers against a disposable PostgreSQL database with all migrations applied (all files roll back cleanly):
 
@@ -165,8 +176,10 @@ group by s.id, s.name;
 | Passkey login fails with `403` | `WEBAUTHN_ORIGIN` does not match browser origin, or user's `email_confirmed_at` is null | Ensure `WEBAUTHN_ORIGIN` exactly matches the browser origin and confirm the user's email in Supabase Auth. |
 | API requests return `403` locally with `npm start` | Production build enforces HTTPS origins and `Secure` cookies | Use `npm run dev` on `http://localhost:3000`. |
 | Two players each see an empty partner slot | Each player bootstrapped their own solo space | Run the couple pairing SQL in Section 4 so both users share one `space_id` in `space_members` and `wardrobe_state`. |
-| Realtime changes (pets, coins, outfits, furniture, tasks, pins, `/travel`) do not arrive | Missing later migrations (`006`, `007`, `010`, `014`, `015`, `016`, `018`, `020`) or Realtime disabled | Confirm all 25 migrations ran without errors and check **Database -> Publications -> `supabase_realtime`** includes `public.pets`, `public.space_sync_versions`, and `public.world_layouts`. |
+| Realtime changes (pets, coins, outfits, furniture, tasks, pins, `/travel`) do not arrive | Missing later migrations (`006`, `007`, `010`, `014`, `015`, `016`, `018`, `020`) or Realtime disabled | Confirm all 26 migrations ran without errors and check **Database -> Publications -> `supabase_realtime`** includes `public.pets`, `public.space_sync_versions`, and `public.world_layouts`. |
 | Signed-in players see “We couldn’t load your room” | Migration `020` is missing | Apply `020_world_layouts.sql` before you deploy. The room opens only once its layout is known. Until then `/api/world-layout` answers `503 LAYOUT_NOT_MIGRATED`. |
+| The room opens, but no change to it is saved (`503 LAYOUT_NOT_MIGRATED`) | Migration `026` is applied, but `SUPABASE_SERVICE_ROLE_KEY` is missing on the server or wrong | Set the key of the same project and redeploy. |
+| The lounge platform cannot be reshaped, everything else in build mode works | Migration `026` is missing | Apply `026_layout_structure.sql`. |
 | “Delete forever” always fails, everything else in build mode works | Migration `023` is missing, or `020` was run again after it | Apply `023_permanent_object_deletion.sql`. Until then `DELETE /api/world-layout` answers `503 LAYOUT_NOT_MIGRATED`, and nothing is deleted. |
 | “Reset room” always fails for the owner | Migration `024` is missing | Apply `024_layout_reset.sql`. Until then `POST /api/world-layout` (`action: 'reset'`) answers `503 LAYOUT_NOT_MIGRATED`. |
 | `/api/feedback` returns `503 FEEDBACK_NOT_CONFIGURED` | Optional Linear variables not set | Expected on self-hosted instances without Linear; set `LINEAR_API_KEY` + `LINEAR_TEAM_ID` only if you want Linear triage. |

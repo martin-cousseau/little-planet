@@ -7,6 +7,7 @@
  * or the shape of the room.
  */
 
+import type { PlatformOp, Platforms } from './structure';
 import type { SurfaceOp, Surfaces } from './surfaces';
 
 export type LayoutRotation = 0 | 1 | 2 | 3;
@@ -66,6 +67,7 @@ export type ObjectOverride = {
 
 export interface LayoutState<F extends FurnitureItem = FurnitureItem> {
   surfaces?: Surfaces;
+  platforms?: Platforms;
   resetRevision?: number;
   revision: number;
   furniture: readonly F[];
@@ -83,6 +85,7 @@ export type FurniturePatch = Partial<FurnitureGeometry & Pick<FurnitureItem, 'va
  */
 export type LayoutOp<F extends FurnitureItem = FurnitureItem> =
   | SurfaceOp
+  | PlatformOp
   | { kind: 'furniture.insert'; item: F }
   | { kind: 'furniture.update'; id: string; baseRevision: number; patch: FurniturePatch }
   | { kind: 'furniture.delete'; id: string; baseRevision: number }
@@ -96,7 +99,8 @@ export const objectKey = (id: string) => `a:${id}`;
 /** What an operation changes. Two operations conflict only if their keys are the same. */
 export function opKey(op: LayoutOp): string {
   switch (op.kind) {
-    case 'surface.set': return op.key;
+    case 'surface.set':
+    case 'platform.set': return op.key;
     case 'furniture.insert': return furnitureKey(op.item.id);
     case 'furniture.update':
     case 'furniture.delete': return furnitureKey(op.id);
@@ -107,6 +111,7 @@ export function opKey(op: LayoutOp): string {
 /** The revision that last touched a key: 0 for a default object, null for furniture that is not there. */
 export function revisionOf(state: LayoutState, key: string): number | null {
   if (key.startsWith('f:')) return state.surfaces?.[key]?.revision ?? state.resetRevision ?? 0;
+  if (key.startsWith('p:')) return state.platforms?.[key]?.revision ?? state.resetRevision ?? 0;
   const id = key.slice(2);
   if (key.startsWith('u:')) return state.furniture.find((item) => item.id === id)?.layout_revision ?? null;
   return state.objects.find((object) => object.object_id === id)?.revision ?? 0;
@@ -118,8 +123,9 @@ export const newlyDeleted = (before: LayoutState, after: LayoutState): string[] 
 
 /** Everything that was added, removed or changed between two confirmed layouts. */
 export function changedKeys(before: LayoutState, after: LayoutState): Set<string> {
-  const revisions = ({ furniture, objects, surfaces = {} }: LayoutState) => new Map([
+  const revisions = ({ furniture, objects, surfaces = {}, platforms = {} }: LayoutState) => new Map([
     ...Object.entries(surfaces).map(([key, row]) => [key, row.revision] as const),
+    ...Object.entries(platforms).map(([key, row]) => [key, row.revision] as const),
     ...furniture.map((item) => [furnitureKey(item.id), item.layout_revision] as const),
     ...objects.map((object) => [objectKey(object.object_id), object.revision] as const),
   ]);
@@ -137,6 +143,10 @@ function applyOp<F extends FurnitureItem>(state: LayoutState<F>, op: LayoutOp<F>
     case 'surface.set': {
       const row = { value: op.value, revision: revisionOf(state, op.key) ?? 0 };
       return { ...state, surfaces: { ...state.surfaces, [op.key]: row } };
+    }
+    case 'platform.set': {
+      const row = { value: op.value, revision: revisionOf(state, op.key) ?? 0 };
+      return { ...state, platforms: { ...state.platforms, [op.key]: row } };
     }
     case 'furniture.insert':
       // Already there once the server has answered on another path.
@@ -171,17 +181,23 @@ export function applyOps<F extends FurnitureItem>(
   state: LayoutState<F>,
   ops: readonly LayoutOp<F>[],
 ): LayoutState<F> {
-  // A pending queue may include both furniture and several large strokes.
-  // Copy the surface map once across the whole queue.
+  // A pending queue may include furniture, platform edits and several large strokes.
+  // Copy the surface/platform maps once across the whole queue.
   let surfaces: Surfaces | undefined;
+  let platforms: Platforms | undefined;
   for (const op of ops) {
-    if (op.kind !== 'surface.set') state = applyOp(state, op);
-    else {
+    if (op.kind === 'surface.set') {
       surfaces ??= { ...state.surfaces };
       surfaces[op.key] = { value: op.value, revision: revisionOf(state, op.key) ?? 0 };
+    } else if (op.kind === 'platform.set') {
+      platforms ??= { ...state.platforms };
+      platforms[op.key] = { value: op.value, revision: revisionOf(state, op.key) ?? 0 };
+    } else {
+      state = applyOp(state, op);
     }
   }
-  return surfaces ? { ...state, surfaces } : state;
+  if (!surfaces && !platforms) return state;
+  return { ...state, ...(surfaces && { surfaces }), ...(platforms && { platforms }) };
 }
 
 const GEOMETRY = [
@@ -191,6 +207,7 @@ const GEOMETRY = [
 function invertOp<F extends FurnitureItem>(before: LayoutState<F>, op: LayoutOp<F>): LayoutOp<F> | null {
   switch (op.kind) {
     case 'surface.set': return { ...op, value: before.surfaces?.[op.key]?.value ?? null };
+    case 'platform.set': return { ...op, value: before.platforms?.[op.key]?.value ?? null };
     case 'furniture.insert':
       if (before.furniture.some(({ id }) => id === op.item.id)) return null;
       return { kind: 'furniture.delete', id: op.item.id, baseRevision: op.item.layout_revision };
@@ -267,6 +284,7 @@ export interface RebaseResult<Op> {
 /** The part of an operation that rebasing looks at, so that requests can be rebased as they come in. */
 export type RebasableOp =
   | SurfaceOp
+  | PlatformOp
   | { kind: 'furniture.insert'; item: { id: string } }
   | { kind: 'furniture.update'; id: string; baseRevision: number }
   | { kind: 'furniture.delete'; id: string; baseRevision: number }
@@ -286,7 +304,7 @@ export function rebaseOps<Op extends RebasableOp>(state: LayoutState, ops: reado
   const kept: Op[] = [];
   for (const op of ops) {
     const rebasable: RebasableOp = op;
-    if (rebasable.kind === 'surface.set') {
+    if (rebasable.kind === 'surface.set' || rebasable.kind === 'platform.set') {
       if (revisionOf(state, rebasable.key) !== rebasable.baseRevision) conflicts.add(rebasable.key);
     } else if (rebasable.kind === 'furniture.insert') {
       const key = furnitureKey(rebasable.item.id);

@@ -4,6 +4,12 @@ import type { Assembly, LayoutDefinitions } from './definitions';
 import { mountTrackRise } from './mountTracks';
 import { takenBy, tileBlock, type TileBox, type TileRect } from './occupancy';
 import type { LayoutState, ObjectOverride, ObjectPosition } from './ops';
+import {
+  adaptMezzanineRailings, buildLoungePlatformEdges, buildLoungeStepsSegments, cellId, DEFAULT_LOUNGE_CELLS,
+  isDefaultLoungeCell, isLoungeConnected, isLoungeStepsHome, isMainStairHome, isMainStairSpot, LOUNGE_STEPS_HOME,
+  loungeStepsPlacement, loungeTileRegions, MAIN_STAIR_HOME, mainStairPlacement, MAX_LOUNGE_STEPS_SPAN,
+  parsePlatformKey, resolvedLoungeCells, sameLoungeAsDefault, structureKindOf,
+} from './structure';
 
 /**
  * Works a space's edits into the default map. Pure, and done before anything is
@@ -27,7 +33,7 @@ export interface FurnitureHost {
 }
 
 /** The part of a shared layout that changes the map itself. Catalog furniture stands on top of the result. */
-export type LayoutEdits = Pick<LayoutState, 'objects' | 'deletedObjectIds' | 'surfaces'> & {
+export type LayoutEdits = Pick<LayoutState, 'objects' | 'deletedObjectIds' | 'surfaces' | 'platforms'> & {
   /** The furniture that carries something of the default map. */
   hosts?: readonly FurnitureHost[];
 };
@@ -38,7 +44,7 @@ export const NO_EDITS: LayoutEdits = { objects: [], deletedObjectIds: [] };
  * The same for edits that give the same map. Objects that were put back are left out,
  * and so are revisions, so that saving an edit is not mistaken for another one.
  */
-export function editsKey({ objects, deletedObjectIds, surfaces = {}, hosts = [] }: LayoutEdits): string {
+export function editsKey({ objects, deletedObjectIds, surfaces = {}, platforms = {}, hosts = [] }: LayoutEdits): string {
   return JSON.stringify([
     objects.flatMap((object) => {
       if (object.state !== 'placed') return object.state === 'stored' ? [[object.object_id]] : [];
@@ -47,6 +53,12 @@ export function editsKey({ objects, deletedObjectIds, surfaces = {}, hosts = [] 
     }).sort(([a], [b]) => (String(a) < String(b) ? -1 : 1)),
     [...deletedObjectIds].sort(),
     Object.keys(surfaces).sort().flatMap(key => surfaces[key]!.value ? [[key, surfaces[key]!.value]] : []),
+    Object.keys(platforms).sort().flatMap((key) => {
+      const value = platforms[key]!.value;
+      const point = parsePlatformKey(key);
+      if (!value || !point) return [];
+      return (value === 'lounge') !== isDefaultLoungeCell(point.x, point.y) ? [[key, value]] : [];
+    }),
     hosts.map(({ id, levelId, x, y, width, depth, turned, surface }) => [id, levelId, x, y, width, depth, turned, surface])
       .sort(([a], [b]) => (String(a) < String(b) ? -1 : 1)),
   ]);
@@ -88,8 +100,8 @@ export interface ResolvedLevel {
 /** What furniture from the catalog is called among everything that is drawn. */
 export const furnitureSpriteId = (id: string) => `furniture/${id}`;
 
-/** Stairs, platforms and walls hold the floors together. Nothing may take them away, whatever a request says. */
-export const isFixed = ({ movable, deletable }: Pick<Assembly, 'movable' | 'deletable'>) => !movable || !deletable;
+/** The outer shell holds the room together. Nothing may move or remove it, whatever a request says. */
+export const isFixed = ({ movable }: Pick<Assembly, 'movable'>) => !movable;
 
 const box = ({ tileX, tileY, footprint }: LevelObject): TileBox => ({ tileX, tileY, ...footprint });
 
@@ -164,6 +176,7 @@ class DefaultMap {
   /** The tiles that its position refers to. What is solid says where something stands. A tree is wider than its pot. */
   blockOf(assembly: Assembly) {
     const parts = this.partsOf(assembly);
+    if (assembly.id === 'main_staircase' && parts[0]) return tileBlock([box(parts[0])]);
     const solid = parts.filter((part) => part.solid);
     return tileBlock((solid.length > 0 ? solid : parts).map(box));
   }
@@ -193,9 +206,12 @@ class Placer {
     const authored: Placing = { moves: [], levelId: this.map.levelOf(assembly), rise: 0, group: '' };
     if (isFixed(assembly)) return authored;
     // The database already lists what replaces a deleted object. This also holds without it.
-    if (this.deleted.has(assembly.id) || (assembly.replaces && this.deleted.has(assembly.replaces))) return null;
+    // Non-deletable routes (main staircase, lounge steps, lounge platform) can never be stored or deleted.
+    if (assembly.deletable && (this.deleted.has(assembly.id) || (assembly.replaces && this.deleted.has(assembly.replaces)))) {
+      return null;
+    }
     const edit = this.edits.get(assembly.id);
-    if (edit?.state === 'stored') return null;
+    if (assembly.deletable && edit?.state === 'stored') return null;
     if (edit?.state === 'placed') {
       const moved = this.moved(assembly, edit);
       if (moved !== 'nowhere') return moved;
@@ -206,6 +222,10 @@ class Placer {
 
   /** A place that this map does not have says nothing. Then the default is as good as any. */
   private moved(assembly: Assembly, position: ObjectPosition): Placing | null | 'nowhere' {
+    const structureKind = structureKindOf(assembly.id);
+    if (structureKind === 'lounge_platform' || structureKind === 'lounge_steps') return 'nowhere';
+    if (structureKind === 'main_staircase' && !isMainStairSpot(position)) return 'nowhere';
+    if (structureKind === 'column' && (position.host_key !== null || position.level_id !== 'ground')) return 'nowhere';
     const parts = this.map.partsOf(assembly);
     const turned = assembly.rotations.includes(position.rotation) && position.rotation % 2 === 1;
     if (position.host_key === null) {
@@ -276,7 +296,37 @@ export function resolveLevel(
   };
   const isHere = (id: string) => placingOf(id) !== null;
   const isChanged = (placing: Placing | null | undefined) => placing === null || (placing !== undefined && placing.group !== '');
-  if (!definitions.assemblies.some((assembly) => isChanged(placer.placingOf(assembly)))) return { level, moved: [] };
+
+  // Resolve lounge platform shape and steps first, falling back to default if a direct DB write left an invalid shape.
+  const candidateLounge = resolvedLoungeCells(edits.platforms);
+  let loungeCells: ReadonlySet<string> = isLoungeConnected(candidateLounge) ? candidateLounge : DEFAULT_LOUNGE_CELLS;
+  const stepsEdit = edits.objects.find(({ object_id }) => object_id === 'lounge_steps');
+  let stepsPos: ObjectPosition = stepsEdit?.state === 'placed' ? stepsEdit : LOUNGE_STEPS_HOME;
+  let stepsInfo = loungeStepsPlacement(loungeCells, stepsPos);
+  if (!stepsInfo && stepsPos !== LOUNGE_STEPS_HOME) {
+    stepsPos = LOUNGE_STEPS_HOME;
+    stepsInfo = loungeStepsPlacement(loungeCells, stepsPos);
+  }
+  if (!stepsInfo) {
+    loungeCells = DEFAULT_LOUNGE_CELLS;
+    stepsPos = LOUNGE_STEPS_HOME;
+    stepsInfo = loungeStepsPlacement(loungeCells, stepsPos)!;
+  }
+  const loungeChanged = !sameLoungeAsDefault(loungeCells);
+  const stepsChanged = !isLoungeStepsHome(stepsPos) || stepsInfo.span !== MAX_LOUNGE_STEPS_SPAN;
+
+  const mainStairEdit = edits.objects.find(({ object_id }) => object_id === 'main_staircase');
+  const mainStairPos = mainStairEdit?.state === 'placed' && isMainStairSpot(mainStairEdit)
+    ? mainStairEdit : MAIN_STAIR_HOME;
+  const mainStairInfo = mainStairPlacement(mainStairPos)!;
+  const mainStairChanged = !isMainStairHome(mainStairPos);
+
+  if (
+    !loungeChanged && !stepsChanged && !mainStairChanged &&
+    !definitions.assemblies.some((assembly) => isChanged(placer.placingOf(assembly)))
+  ) {
+    return { level, moved: [] };
+  }
 
   /** The floor and the height of something that belongs to an assembly, now that it has moved. */
   const lift = (owner: Assembly, { levelId, rise }: Placing) =>
@@ -324,31 +374,70 @@ export function resolveLevel(
     return [{ ...station, ...movePoint(station, placing.moves), z: station.z + lift(owner, placing) }];
   });
 
-  const petAnchors = level.petAnchors.flatMap((anchor): SunlitHubLevel['petAnchors'] => {
+  const backStepsAuthored = level.segments.find(({ id }) => id === 'lounge_steps_back');
+  const frontStepsAuthored = level.segments.find(({ id }) => id === 'lounge_steps');
+  let segments = level.segments.flatMap((segment) => {
+    if (segment.id === 'lounge_steps_back') {
+      return backStepsAuthored && frontStepsAuthored
+        ? buildLoungeStepsSegments(backStepsAuthored, frontStepsAuthored, stepsPos, stepsInfo.span)
+        : [segment];
+    }
+    if (segment.id === 'lounge_steps' && backStepsAuthored && frontStepsAuthored) return [];
+    return place(segment);
+  });
+
+  let petAnchors = level.petAnchors.flatMap((anchor): SunlitHubLevel['petAnchors'] => {
     const owner = map.ownerOf(anchor.id);
     const placing = owner && placer.placingOf(owner);
     if (placing === null) return [];
     if (!owner || !placing || placing.group === '') return [anchor];
-    const place = {
+    const placePoint = {
       ...movePoint(anchor, placing.moves),
       facing: isTurned(placing.moves) ? MIRRORED[anchor.facing] : anchor.facing,
     };
     return [anchor.kind === 'perch'
-      ? { ...anchor, ...place, z: anchor.z + lift(owner, placing) }
-      : { ...anchor, ...place, z: map.elevation(placing.levelId) }];
+      ? { ...anchor, ...placePoint, z: anchor.z + lift(owner, placing) }
+      : { ...anchor, ...placePoint, z: map.elevation(placing.levelId) }];
+  });
+
+  if (mainStairChanged) {
+    ({ segments, petAnchors } = adaptMezzanineRailings(segments, petAnchors, mainStairPos));
+  }
+
+  const stairs = level.stairs.map((link) => {
+    if (link.id === 'stairs_ground_mezzanine' && mainStairChanged) {
+      return { ...link, axis: mainStairInfo.axis, tiles: [...mainStairInfo.stairTiles] };
+    }
+    if (link.id === 'stairs_ground_lounge' && stepsChanged) {
+      return { ...link, axis: stepsInfo.axis, tiles: [...stepsInfo.stairTiles] };
+    }
+    return link;
+  });
+
+  const stepTileSet = new Set(stepsInfo.bodyTiles.map(({ x, y }) => cellId(x, y)));
+  const levels = level.levels.map((floor) => {
+    if (floor.id === 'lounge' && (loungeChanged || stepsChanged)) {
+      return {
+        ...floor,
+        tileRegions: loungeChanged ? loungeTileRegions(loungeCells) : floor.tileRegions,
+        platformEdges: buildLoungePlatformEdges(loungeCells, stepTileSet, stepsInfo.axis),
+      };
+    }
+    return { ...floor, platformEdges: floor.platformEdges.filter(({ id }) => isHere(id)) };
   });
 
   return {
     level: {
       ...level,
-      // Their edges belong to the shell and the platforms, which never move.
-      levels: level.levels.map((floor) => ({ ...floor, platformEdges: floor.platformEdges.filter(({ id }) => isHere(id)) })),
-      segments: level.segments.flatMap(place),
+      levels,
+      stairs,
+      segments,
       props: level.props.flatMap(place),
       stations, petAnchors,
     },
     moved: definitions.assemblies
-      .filter(({ id }) => {
+      .filter(({ id, deletable }) => {
+        if (!deletable) return false;
         const group = placer.placingOf(map.assemblies.get(id)!)?.group;
         return group === id || group?.startsWith(`${id}@`);
       })

@@ -371,6 +371,8 @@ const tests = {
         const seenWorld = await editor.ok(`select id from public.worlds where id = '${worldId}'`);
         assert.equal(seenWorld, worldId);
         const rev = await editor.ok(`select revision from public.world_layouts where world_id = '${worldId}'`);
+        // Since 026 only the server may write. The claims still say for whom.
+        await editor.ok('reset role');
         const commitRes = await editor.ok(
           `select public.apply_world_layout_ops('${worldId}', ${rev}, '${randomUUID()}', 1, '${ops}') ->> 'committed_revision'`,
         );

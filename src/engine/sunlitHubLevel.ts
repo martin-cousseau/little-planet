@@ -9,7 +9,10 @@ import { SUNLIT_LAYOUT } from './layout/definitions';
 import { takenBy, tilesIn, type TileRect } from './layout/occupancy';
 import { cutsOff, isReachable, nearestReachable } from './layout/reachability';
 import { NO_EDITS, resolveLevel, type LayoutEdits } from './layout/resolve';
-import { edges, floorCells, MATERIALS, surfaceLevel } from './layout/surfaces';
+import {
+  buildLoungeStepsSegments, LOUNGE_STEPS_HOME, MAX_LOUNGE_STEPS_SPAN,
+} from './layout/structure';
+import { edges, floorCellsOf, MATERIALS, surfaceLevelIn } from './layout/surfaces';
 import { getElevationAt, type WalkGrid } from './pathfinding';
 import { PET_ANCHOR_TAGS, type PetAnchorPoint } from './petAi';
 import { logical } from './pixelBlock';
@@ -231,6 +234,8 @@ function placeObject(
   const left = box.left + Math.min(...xs) * box.width;
   const right = box.left + Math.max(...xs) * box.width;
   const shift = (right - left) * item.pitch;
+  // The slope is measured from the left edge, but a mirrored piece hangs from its right one.
+  if (item.flipX) box.top -= shift;
   return {
     id: item.id, assetId: item.assetId, spriteUrl: sprite.url, levelId: item.levelId,
     layer: item.layer, anchor: item.anchor, flipX: item.flipX, parentId: item.parentId ?? undefined,
@@ -416,9 +421,13 @@ function compileHub(
     flatBounds(f.tileX, f.tileY, f.axis === 'x' ? f.length : 0, f.axis === 'y' ? f.length : 0, l.elevationSteps - f.drop)));
   return {
     grid, floorHeightmap, stairs,
-    // Something else may stand there now. The place that it opens is still next to it.
-    stations: level.stations.map(station =>
-      (isReachable(grid, station) ? station : { ...station, ...nearestReachable(grid, station) })),
+    // Something else may stand there now, or the platform below it may have changed height.
+    stations: level.stations.map((station) => {
+      if (!isReachable(grid, station)) return { ...station, ...nearestReachable(grid, station) };
+      if (!room) return station;
+      const surfaceZ = getElevationAt(grid, station.x, station.y, station.z);
+      return Math.abs(surfaceZ - station.z) > 0.2 ? { ...station, z: surfaceZ } : station;
+    }),
     petAnchors: level.petAnchors.map(a => ({ ...a, z: a.kind === 'perch' ? a.z : getElevationAt(grid, a.x, a.y, a.z) })),
     layout: {
       levels, objects, slabs, underHeightmap, backdropColor: level.backdropColor,
@@ -527,9 +536,10 @@ export function resolveSunlitHub(edits: LayoutEdits = NO_EDITS): ModularHub {
   // Paint is a finish, independent of the floor mesh and the deck silhouette.
   const paint: NonNullable<ModularWorldLayout['paint']> = {};
   const urls = new Set(base.layout.requiredUrls);
+  const dynamicCells = floorCellsOf(arranged);
   for (const [key, { value }] of Object.entries(edits.surfaces)) {
-    if (!value || !surfaceLevel(key, value)) continue;
-    const { levelId, x, y } = floorCells.get(key)!;
+    if (!value || !surfaceLevelIn(arranged, key, value)) continue;
+    const { levelId, x, y } = dynamicCells.get(key)!;
     const [, assetId, span] = MATERIALS[value];
     const spriteUrl = assets.get(assetId)!.url;
     urls.add(spriteUrl);
@@ -547,6 +557,45 @@ export function drawObjects(edits: LayoutEdits, ids: ReadonlySet<string>): MapOb
   const level = arrangeLevel(edits);
   return [...level.segments, ...level.props].filter(({ id }) => ids.has(id)).map(item =>
     placeObject(item, elevationIn(level, item.levelId), assets.get(item.assetId)!, shadowOf(item)));
+}
+
+/**
+ * Draws a movable staircase or lounge steps at tile `(0, 0)` on elevation `0` for the held ghost.
+ */
+export function drawStructureAtOrigin(
+  objectId: 'main_staircase' | 'lounge_steps',
+  rotation: 0 | 1,
+  span = MAX_LOUNGE_STEPS_SPAN,
+): MapObjectPlacement[] {
+  const { level, assets } = defaultHub();
+  if (objectId === 'lounge_steps') {
+    const back = level.segments.find(({ id }) => id === 'lounge_steps_back');
+    const front = level.segments.find(({ id }) => id === 'lounge_steps');
+    if (!back || !front) return [];
+    const pos = { ...LOUNGE_STEPS_HOME, pos_x: 0, pos_y: 0, rotation };
+    return buildLoungeStepsSegments(back, front, pos, span).map((item) =>
+      placeObject({ ...item, levelId: 'ground', zOffset: 0 }, 0, assets.get(item.assetId)!, 'none'));
+  }
+  const canonical = rotation === 0
+    ? { level_id: 'ground', pos_x: 10, pos_y: 17, rotation: 0 as const, host_key: null }
+    : { level_id: 'ground', pos_x: 16, pos_y: 4, rotation: 1 as const, host_key: null };
+  const resolved = arrangeLevel({
+    objects: [{ object_id: 'main_staircase', revision: 0, state: 'placed', ...canonical }],
+    deletedObjectIds: [],
+  });
+  const members = new Set(SUNLIT_LAYOUT.assemblies.find(({ id }) => id === 'main_staircase')?.members ?? []);
+  return resolved.segments.filter(({ id }) => members.has(id)).map((item) => {
+    const baseZ = elevationIn(resolved, item.levelId);
+    const shifted: Placement = {
+      ...item,
+      levelId: 'ground',
+      tileX: item.tileX - canonical.pos_x,
+      tileY: item.tileY - canonical.pos_y,
+      zOffset: item.zOffset + baseZ,
+      ...(item.art && { art: { ...item.art, tileX: item.art.tileX - canonical.pos_x, tileY: item.art.tileY - canonical.pos_y } }),
+    };
+    return placeObject(shifted, 0, assets.get(item.assetId)!, 'none');
+  });
 }
 
 /**

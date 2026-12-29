@@ -133,6 +133,10 @@ export class OfflinePartnerAi {
     }
     if (grid !== this.grid) {
       this.grid = grid;
+      const surfaceZ = getElevationAt(grid, this.position.x, this.position.y, this.position.z);
+      if (Math.abs(surfaceZ - this.position.z) > 0.01) {
+        this.position = { ...this.position, z: surfaceZ };
+      }
       if (!isPathOpen(grid, this.position, this.path)) this.enterPause(0.4, 1.2);
     }
 

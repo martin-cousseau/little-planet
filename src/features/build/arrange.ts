@@ -4,6 +4,7 @@ import {
   furnitureKey, objectKey, opKey, type FurniturePatch, type LayoutOp, type LayoutRotation, type ObjectOverride,
   type ObjectPosition,
 } from '@/engine/layout/ops';
+import { isDraggableStructure } from '@/engine/layout/structure';
 import { offsetOn } from '@/engine/layout/tabletops';
 import { homePosition, turnedBack } from '@/engine/layout/validate';
 import { arrangeLevel } from '@/engine/sunlitHubLevel';
@@ -28,15 +29,19 @@ export const rowOf = (layout: LayoutContents, key: string): LayoutPlacement | un
 const overrideOf = (layout: LayoutContents, objectId: string): ObjectOverride | undefined =>
   layout.objects.find(({ object_id }) => object_id === objectId);
 
-/** Whether players can move an object around the room (floor, tabletop, and mounted fixtures). */
-export const isArrangeable = ({ movable, deletable, placement }: Assembly) =>
-  movable && deletable && (placement === 'floor' || placement === 'surface' || placement === 'mounted');
+/** Whether players can select and move an object around the room (floor, tabletop, mounted, and movable structure). */
+export const isArrangeable = ({ id, movable, deletable, placement }: Assembly) =>
+  movable && (
+    (deletable && (placement === 'floor' || placement === 'surface' || placement === 'mounted')) ||
+    isDraggableStructure(id)
+  );
 
 /** The objects of the map that can be arranged and are there, wherever they stand. */
 export function objectsOnMap(layout: LayoutContents): Assembly[] {
   const { segments, props } = arrangeLevel(layoutEdits(layout));
   const there = new Set([...segments, ...props].map(({ id }) => id));
-  return SUNLIT_LAYOUT.assemblies.filter((assembly) => isArrangeable(assembly) && there.has(assembly.members[0]!));
+  return SUNLIT_LAYOUT.assemblies.filter((assembly) =>
+    isArrangeable(assembly) && assembly.members.some((member) => there.has(member)));
 }
 
 /** The key of what an object stands on, or null on the floor. */
@@ -198,8 +203,8 @@ export function levelOf(layout: LayoutContents, key: string): string | null {
   const row = rowOf(layout, key);
   if (row) return row.stored ? null : levelOfRow(row);
   const { segments, props } = arrangeLevel(layoutEdits(layout));
-  const member = findAssembly(idOf(key))?.members[0];
-  return [...segments, ...props].find(({ id }) => id === member)?.levelId ?? null;
+  const members = findAssembly(idOf(key))?.members ?? [];
+  return [...segments, ...props].find(({ id }) => members.includes(id))?.levelId ?? null;
 }
 
 /** What waits in storage, furniture first. */

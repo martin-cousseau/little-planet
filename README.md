@@ -85,7 +85,7 @@ Set these variables in `.env.local` for local development and in your Vercel pro
 | --- | --- | --- | --- |
 | `SUPABASE_URL` | Yes | Server | Supabase project URL (`https://<project-ref>.supabase.co`). If set, `NEXT_PUBLIC_SUPABASE_URL` takes precedence. |
 | `SUPABASE_ANON_KEY` | Yes | Server | Supabase anon / publishable key. Resolution order: `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, then `SUPABASE_ANON_KEY`. |
-| `SUPABASE_SERVICE_ROLE_KEY` | For Passkeys | Server-only | Required for Face ID / WebAuthn passkey registration, login verification, and session issuance; optional override for `/api/cron/daily`. |
+| `SUPABASE_SERVICE_ROLE_KEY` | For layout writes and passkeys | Server-only | Saves changes to the shared room once migration `026` is applied. Also required for Face ID / WebAuthn passkey registration, login verification, and session issuance; optional override for `/api/cron/daily`. |
 | `WEBAUTHN_RP_ID` | Production | Server | WebAuthn relying-party hostname (e.g. `planet.example.com` or `your-app.vercel.app`). Must not be `localhost` in production. |
 | `WEBAUTHN_ORIGIN` | No | Server | Exact HTTPS origin used by players (e.g. `https://planet.example.com`). Defaults to `https://<WEBAUTHN_RP_ID>` if omitted. |
 | `CRON_SECRET` | For Cron | Server | Bearer secret used by Vercel Cron (`GET /api/cron/daily`) to keep Supabase Free from pausing (`openssl rand -hex 32`). |
@@ -145,12 +145,12 @@ For more detail, see [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) and [`docs
 
 The steps below set up a new instance. See [`docs/SELF_HOSTING.md`](./docs/SELF_HOSTING.md) for a list of migrations, email template details, and troubleshooting.
 
-### 1. Create a Supabase Project & Apply Migrations `001–025`
+### 1. Create a Supabase Project & Apply Migrations `001–026`
 
 1. Create a new project on [Supabase](https://supabase.com/dashboard) (Free tier).
 2. From **Project Settings -> API**, note your **Project URL**, **anon / publishable key**, and **service_role key**.
-3. Apply **all 25 SQL migrations** in [`supabase/migrations/`](./supabase/migrations/) **in numerical order (`001` through `025`)**:
-   - **Option A — Supabase SQL Editor:** Open **SQL Editor** and run each file from `001_core_spaces_worlds.sql` through `025_floor_and_edge_overrides.sql` in exact order (`001`, `002`, ..., `025`).
+3. Apply **all 26 SQL migrations** in [`supabase/migrations/`](./supabase/migrations/) **in numerical order (`001` through `026`)**:
+   - **Option A — Supabase SQL Editor:** Open **SQL Editor** and run each file from `001_core_spaces_worlds.sql` through `026_layout_structure.sql` in exact order (`001`, `002`, ..., `026`).
    - **Option B — `psql`:** Set `SUPABASE_DB_URL` to the connection string from your project **Connect** dialog, then run this from the repository root:
      ```bash
      (

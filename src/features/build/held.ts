@@ -1,7 +1,7 @@
 import type { FurnitureHost, LayoutEdits } from '@/engine/layout/resolve';
 import { findAssembly } from '@/engine/layout/definitions';
 import { applyOps, furnitureKey, type ObjectPosition } from '@/engine/layout/ops';
-import { drawObjects } from '@/engine/sunlitHubLevel';
+import { drawObjects, drawStructureAtOrigin } from '@/engine/sunlitHubLevel';
 import type { FurniturePlacement, HeldItem, MapObjectPlacement, ScreenBounds } from '@/engine/types';
 import { memoizeLast } from '../shared/memoizeLast';
 import { carriedBy, isObjectKey, levelOf, moveFurniture, moveObject, rowOf } from './arrange';
@@ -46,8 +46,14 @@ function onTray(objectId: string, rotation: Rotation): LayoutEdits {
 /** The sprites of an item and of everything on it, with its back corner on tile (0, 0) of the ground floor. */
 function drawAtOrigin(
   layout: LayoutContents, item: BuildItem, variant: string | null, rotation: Rotation, key: string | undefined,
-  hostedMount = false,
+  hostedMount = false, span?: number,
 ): HeldSprites {
+  if (isMapItem(item) && (item.structureKind === 'main_staircase' || item.structureKind === 'lounge_steps')) {
+    return {
+      objects: drawStructureAtOrigin(item.structureKind, rotation % 2 === 1 ? 1 : 0, span),
+      furniture: [],
+    };
+  }
   if (isMapItem(item) && (item.stackable || hostedMount)) {
     return { objects: drawObjects(onTray(item.objectId, rotation), membersOf([item.objectId])), furniture: [] };
   }
@@ -98,8 +104,9 @@ export function heldOf(state: BuildStore): HeldItem | null {
   const { item, variant, rotation, key } = hand;
   const { x, y } = state.aim;
   const hostedMount = isMapItem(item) && item.mounted && Boolean(preview.position?.host_key);
+  const span = isMapItem(item) && item.structureKind === 'lounge_steps' ? preview.cells.length : undefined;
   return putTogether(
-    heldSprites(state.layout, item, variant, rotation, key, hostedMount),
+    heldSprites(state.layout, item, variant, rotation, key, hostedMount, span),
     preview, item, rotation, x, y, state.dragging,
   );
 }

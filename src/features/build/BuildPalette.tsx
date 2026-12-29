@@ -71,19 +71,34 @@ function Floors() {
   const level = useBuildStore(state => state.level);
   const { setBrush } = useBuildStore.getState();
   const hasEdges = edges.some(edge => edge.levelId === level);
+  const tools = [
+    ['pan', 'Pan'],
+    [null, 'Erase paint'],
+    ['edges', 'Edges'],
+    ['platform-raise', 'Raise lounge'],
+    ['platform-lower', 'Lower lounge'],
+  ] as const;
+  const hint = brush === 'edges'
+    ? (hasEdges ? 'Tap − to remove or + to restore.' : 'Choose Ground or Loft to edit edges.')
+    : brush === 'platform-raise'
+      ? 'Drag across floor tiles to raise the lounge platform.'
+      : brush === 'platform-lower'
+        ? 'Drag across lounge tiles to lower them to ground.'
+        : brush === 'pan'
+          ? 'Drag to pan. Choose a finish or platform tool.'
+          : 'Drag to brush. Lift to save. Choose Pan to move.';
   return (
     <>
-      <div className="flex items-center gap-1 px-3 text-xs">
-        {(['pan', null, 'edges'] as const).map(tool => (
+      <div className="flex flex-wrap items-center gap-1 px-3 text-xs">
+        {tools.map(([tool, label]) => (
           <button key={String(tool)} type="button" aria-pressed={brush === tool} onClick={() => setBrush(tool)}
             className="h-11 rounded-full px-3 font-semibold aria-pressed:bg-[var(--lp-glass-wash)]">
-            {tool === 'edges' ? 'Edges' : tool === 'pan' ? 'Pan' : 'Erase paint'}
+            {label}
           </button>
         ))}
       </div>
       <p className={`px-4 py-1 text-xs ${QUIET}`}>
-        {brush === 'edges' ? hasEdges ? 'Tap − to remove or + to restore.' : 'Choose Ground or Loft to edit edges.'
-          : brush === 'pan' ? 'Drag to pan. Choose a finish to paint.' : 'Drag to brush. Lift to save. Choose Pan to move.'}
+        {hint}
       </p>
       <ul className="lp-build-items">
         {(Object.keys(MATERIALS) as (keyof typeof MATERIALS)[]).map(id => {
