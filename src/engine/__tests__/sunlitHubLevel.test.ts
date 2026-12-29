@@ -120,6 +120,51 @@ describe('Sunlit hub data', () => {
       expect(isWalkable(grid, Math.floor(x), Math.floor(y), z), id).toBe(true);
     }
   });
+
+  it('compiles authored animations onto the expected Sunlit Hub props and keeps older animation-free levels valid', () => {
+    const animatedIds = layout.objects.filter(o => o.animation !== undefined).map(o => o.id).sort();
+    expect(animatedIds).toEqual([
+      'atrium_tree', 'bar_plant', 'bistro_plant', 'coffee_table_tea', 'espresso_machine', 'fireplace',
+      'gallery_plant', 'ivy_east_0', 'ivy_east_1', 'ivy_east_2', 'ivy_south_0', 'ivy_south_1',
+      'lounge_corner_plant', 'lounge_plant', 'mantel_candles', 'mezz_plant_left', 'mezz_plant_right',
+      'pendant_0', 'pendant_1', 'pendant_2', 'round_table_tea', 'teapot_set',
+    ]);
+    expect(object('fireplace').animation?.kind).toBe('flicker');
+    expect(object('mantel_candles').animation?.kind).toBe('flicker');
+    expect(object('espresso_machine').animation?.kind).toBe('steam');
+    expect(object('pendant_0').animation?.kind).toBe('pendant');
+    expect(object('atrium_tree').animation?.kind).toBe('foliage');
+    expect(object('ivy_east_0').animation).toMatchObject({ kind: 'foliage', hanging: true });
+    expect(object('sofa').animation).toBeUndefined();
+    expect(object('floor_lamp').animation).toBeUndefined();
+    expect(object('desk_lamp').animation).toBeUndefined();
+
+    const legacy = editLevel((l) => {
+      for (const prop of l.props) delete (prop as Record<string, unknown>).animation;
+    });
+    const legacyHub = buildModularHub(legacy, assetsJson);
+    expect(legacyHub.layout.objects.every(o => o.animation === undefined)).toBe(true);
+  });
+
+  it('rejects malformed animations and animations placed on segments, edges, decals, or clipped props', () => {
+    const sampleFlicker = { kind: 'flicker', points: [[0.5, 0.5]], radius: 0.2, periodMs: 1000 };
+    const parse = (edit: (level: typeof levelJson) => void) => sunlitHubLevelSchema.safeParse(editLevel(edit));
+
+    expect(parse((l) => { Object.assign(l.props[1]!, { animation: { kind: 'sparkle', periodMs: 1000 } }); }).success).toBe(false);
+    expect(parse((l) => { Object.assign(l.props[1]!, { animation: { ...sampleFlicker, points: [[1.2, 0.5]] } }); }).success).toBe(false);
+    expect(parse((l) => { Object.assign(l.props[1]!, { animation: { ...sampleFlicker, periodMs: 200 } }); }).success).toBe(false);
+    expect(parse((l) => { Object.assign(l.props[1]!, { animation: { ...sampleFlicker, radius: 0.8 } }); }).success).toBe(false);
+    expect(parse((l) => { Object.assign(l.props[1]!, { animation: { kind: 'steam', points: [[0.5, 0.5]], rise: 0.9, periodMs: 2000 } }); }).success).toBe(false);
+    expect(parse((l) => { Object.assign(l.props[1]!, { animation: { kind: 'foliage', pivot: [0.5, 0.5], amplitude: 0.1, periodMs: 4000 } }); }).success).toBe(false);
+
+    // Forbidden targets: decal prop, clipped prop, segment, asset edge, face edge.
+    expect(parse((l) => { Object.assign(l.props.find(p => p.id === 'lounge_rug')!, { animation: sampleFlicker }); }).success).toBe(false);
+    expect(parse((l) => { Object.assign(l.props.find(p => p.id === 'counter_long')!, { animation: sampleFlicker }); }).success).toBe(false);
+    expect(parse((l) => { Object.assign(l.segments[0]!, { animation: sampleFlicker }); }).success).toBe(false);
+    const mezz = levelJson.levels.findIndex(l => l.id === 'mezzanine');
+    expect(parse((l) => { Object.assign(l.levels[mezz]!.platformEdges[0]!, { animation: sampleFlicker }); }).success).toBe(false);
+    expect(parse((l) => { Object.assign(l.levels[0]!.platformEdges[0]!, { animation: sampleFlicker }); }).success).toBe(false);
+  });
 });
 
 describe('Sunlit hub floors', () => {

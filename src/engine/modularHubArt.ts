@@ -8,6 +8,11 @@ import {
 import { createCanvas, getPixelContext, type PixelContext, type Sheet, type SpriteImage } from './paperDoll';
 import { logical } from './pixelBlock';
 import {
+  buildAnimatedRecords, isAnimatedPlacement, sampleRoomAnimation,
+  type AnimatedPropRecord, type RoomAnimationFrame, type RoomAnimationSample,
+} from './roomAnimation';
+import { RoomAnimationPainter } from './roomAnimationPaint';
+import {
   affectedChunkKeys, createStillRoom, diffStillRoomFurniture, overlaps, paintBoundsOf, swappedAreas,
   type MapDrawable, type StillDrawable, type StillRoom,
 } from './stillRoom';
@@ -112,6 +117,61 @@ function shadowBounds({ aabb }: MapObjectPlacement): ScreenBounds {
 }
 
 const NOTHING: ReadonlySet<string> = new Set();
+
+/** Shared cache-eligibility predicate: animated placements stay out of every static chunk, overview and repair. */
+function isCacheableStillItem(item: StillDrawable): boolean {
+  return !(item.kind === 'map_object' && isAnimatedPlacement(item.placement));
+}
+
+/** An animated map item in sorted world order with the closest world-pixel gap to any cacheable static occluder after it. */
+export interface OrderedAnimatedEntry {
+  readonly item: MapDrawable;
+  readonly record: AnimatedPropRecord;
+  /** Chebyshev distance in world pixels to the nearest cacheable static item after `item` (or `Infinity`). */
+  readonly staticOccluderGap: number;
+}
+
+function boundsGap(a: ScreenBounds, b: ScreenBounds): number {
+  const dx = a.right <= b.left ? b.left - a.right : b.right <= a.left ? a.left - b.right : 0;
+  const dy = a.bottom <= b.top ? b.top - a.bottom : b.bottom <= a.top ? a.top - b.bottom : 0;
+  return Math.max(dx, dy);
+}
+
+function buildOrderedAnimatedEntries(
+  world: readonly StillDrawable[],
+  overlays: readonly FurnitureDrawable[],
+  records: ReadonlyMap<MapObjectPlacement, AnimatedPropRecord>,
+): readonly OrderedAnimatedEntry[] {
+  if (records.size === 0) return [];
+  const result: OrderedAnimatedEntry[] = [];
+  for (let i = 0; i < world.length; i++) {
+    const item = world[i]!;
+    if (item.kind !== 'map_object' || !item.placement) continue;
+    const record = records.get(item.placement);
+    if (!record) continue;
+    let gap = Infinity;
+    for (let j = i + 1; j < world.length; j++) {
+      const other = world[j]!;
+      if (!isCacheableStillItem(other)) continue;
+      const g = boundsGap(record.envelope, paintBoundsOf(other));
+      if (g < gap) {
+        gap = g;
+        if (gap === 0) break;
+      }
+    }
+    if (gap > 0) {
+      for (let j = 0; j < overlays.length; j++) {
+        const g = boundsGap(record.envelope, overlays[j]!.paintBounds);
+        if (g < gap) {
+          gap = g;
+          if (gap === 0) break;
+        }
+      }
+    }
+    result.push({ item, record, staticOccluderGap: gap });
+  }
+  return result;
+}
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -229,13 +289,27 @@ export class ModularHubArt {
   stillRoom: StillRoom;
   private readonly fullLayer = createCachedLayer(true);
   /** Memoized partition for the latest `(stillRoom, layout, deckKey)` even when offscreen caching is off. */
-  private cachedPartition?: { stillRoom: StillRoom; layout: ModularWorldLayout; partition: DeckLayerPartition };
+  private cachedPartition?: {
+    stillRoom: StillRoom;
+    layout: ModularWorldLayout;
+    partition: DeckLayerPartition;
+    bandAnimated: {
+      readonly below: readonly OrderedAnimatedEntry[];
+      readonly deck: readonly OrderedAnimatedEntry[];
+      readonly above: readonly OrderedAnimatedEntry[];
+    };
+  };
   /** Lazy 3-layer static chunk cache used only while a mezzanine deck is fading. */
   private splitCache?: SplitDeckCache;
   /** Images that an updated layout needs and that have not arrived. */
   private missing: string[] = [];
   /** Sprites and slabs that are see-through for now. */
   private faded = NOTHING;
+  /** Immutable animation records for animated placements of the current layout, keyed by placement identity. */
+  private animatedRecords: ReadonlyMap<MapObjectPlacement, AnimatedPropRecord>;
+  /** Animated items in `stillRoom.world` order with precomputed static-occluder gaps. */
+  private fullAnimatedOrder: readonly OrderedAnimatedEntry[];
+  private readonly animationPainter: RoomAnimationPainter;
 
   constructor(
     public layout: ModularWorldLayout,
@@ -244,6 +318,39 @@ export class ModularHubArt {
   ) {
     ({ decals: this.decals, items: this.items } = sortLayout(layout));
     this.stillRoom = createStillRoom(this.decals, this.items);
+    this.animatedRecords = buildAnimatedRecords(layout.objects);
+    this.fullAnimatedOrder = buildOrderedAnimatedEntries(this.stillRoom.world, this.stillRoom.overlays, this.animatedRecords);
+    this.animationPainter = new RoomAnimationPainter(canvasFactory);
+  }
+
+  /** Immutable animation record for a live animated placement, or undefined for static items. */
+  animatedRecordOf(item: StillDrawable): AnimatedPropRecord | undefined {
+    return item.kind === 'map_object' && item.placement ? this.animatedRecords.get(item.placement) : undefined;
+  }
+
+  /** All animated placement records for the current layout. */
+  animatedEntries(): Iterable<AnimatedPropRecord> {
+    return this.animatedRecords.values();
+  }
+
+  /** Animated placements in `stillRoom.world` order with precomputed static-occluder gaps. */
+  orderedAnimatedEntries(): readonly OrderedAnimatedEntry[] {
+    return this.fullAnimatedOrder;
+  }
+
+  /** Animated placements per split band (`below`, `deck`, `above`) in band order with static-occluder gaps. */
+  splitBandAnimatedEntries(deckLevelIds: ReadonlySet<string>): {
+    readonly below: readonly OrderedAnimatedEntry[];
+    readonly deck: readonly OrderedAnimatedEntry[];
+    readonly above: readonly OrderedAnimatedEntry[];
+  } {
+    this.partitionForDecks(deckLevelIds);
+    return this.cachedPartition!.bandAnimated;
+  }
+
+  /** Conservative world-pixel paint bounds for live replay (expanded envelope for animated props). */
+  liveBoundsOf(item: StillDrawable): ScreenBounds {
+    return this.animatedRecordOf(item)?.envelope ?? paintBoundsOf(item);
   }
 
   /**
@@ -257,6 +364,7 @@ export class ModularHubArt {
     const after = createStillRoom(this.decals, this.items, furniture);
     const damage = diffStillRoomFurniture(before, after);
     this.stillRoom = after;
+    this.fullAnimatedOrder = buildOrderedAnimatedEntries(after.world, after.overlays, this.animatedRecords);
     this.cachedPartition = undefined;
     if (damage.length > 0) {
       this.repaintFull(damage);
@@ -276,6 +384,8 @@ export class ModularHubArt {
     this.layout = layout;
     ({ decals: this.decals, items: this.items } = sortLayout(layout));
     this.stillRoom = createStillRoom(this.decals, this.items, before.stillRoom.furniture);
+    this.animatedRecords = buildAnimatedRecords(layout.objects);
+    this.fullAnimatedOrder = buildOrderedAnimatedEntries(this.stillRoom.world, this.stillRoom.overlays, this.animatedRecords);
     this.cachedPartition = undefined;
     // Halved and cut images depend on nothing but the image and are still good.
     this.sprites = new WeakMap();
@@ -332,7 +442,7 @@ export class ModularHubArt {
     if (faded === this.faded) return;
     const before = this.faded;
     this.faded = faded;
-    const mapChanged = (item: MapDrawable) => before.has(item.id) !== faded.has(item.id);
+    const mapChanged = (item: MapDrawable) => isCacheableStillItem(item) && before.has(item.id) !== faded.has(item.id);
     const fullDamage = [...this.decals, ...this.items].filter(mapChanged).map(({ screenBounds }) => screenBounds);
     if (fullDamage.length > 0) {
       this.repaintLayer(this.fullLayer, fullDamage, this.paintFullContent);
@@ -357,6 +467,7 @@ export class ModularHubArt {
 
     const deckDamage: ScreenBounds[] = [];
     for (const item of [...partition.deckDecals, ...partition.deckWorld, ...partition.deckOverlays]) {
+      if (!isCacheableStillItem(item)) continue;
       const wasFaded = item.kind === 'map_object' ? (!wasWhole && before.has(item.id)) : (!wasWhole && Boolean(item.faded));
       const isFaded = item.kind === 'map_object' ? (!isWhole && faded.has(item.id)) : (!isWhole && Boolean(item.faded));
       if (wasFaded !== isFaded) deckDamage.push(paintBoundsOf(item));
@@ -391,7 +502,12 @@ export class ModularHubArt {
       return cached.partition;
     }
     const partition = partitionStillRoomForDecks(this.stillRoom, this.layout, deckLevelIds);
-    this.cachedPartition = { stillRoom: this.stillRoom, layout: this.layout, partition };
+    const bandAnimated = {
+      below: buildOrderedAnimatedEntries(partition.belowWorld, [], this.animatedRecords),
+      deck: buildOrderedAnimatedEntries(partition.deckWorld, partition.deckOverlays, this.animatedRecords),
+      above: buildOrderedAnimatedEntries(partition.aboveWorld, partition.aboveOverlays, this.animatedRecords),
+    };
+    this.cachedPartition = { stillRoom: this.stillRoom, layout: this.layout, partition, bandAnimated };
     return partition;
   }
 
@@ -467,8 +583,9 @@ export class ModularHubArt {
   /** Paints either a map object/slab or a placed furniture record onto a transformed context. */
   drawStillItem(
     ctx: PixelContext, item: StillDrawable, origin: DeviceOrigin, areas?: readonly ScreenBounds[], ignoreFaded = false,
+    liveFrame?: RoomAnimationFrame,
   ) {
-    if (item.kind === 'map_object') this.draw(ctx, item, origin, areas, ignoreFaded);
+    if (item.kind === 'map_object') this.draw(ctx, item, origin, areas, ignoreFaded, liveFrame);
     else paintFurniture(ctx, item, false, ignoreFaded);
   }
 
@@ -501,10 +618,10 @@ export class ModularHubArt {
   private readonly paintFullContent: LayerPainter = (ctx, origin, areas, hits) => {
     this.drawBase(ctx, origin, areas);
     for (const item of this.stillRoom.decals) {
-      if (hits(paintBoundsOf(item))) this.drawStillItem(ctx, item, origin, areas);
+      if (isCacheableStillItem(item) && hits(paintBoundsOf(item))) this.drawStillItem(ctx, item, origin, areas);
     }
     for (const item of this.stillRoom.world) {
-      if (hits(paintBoundsOf(item))) this.drawStillItem(ctx, item, origin, areas);
+      if (isCacheableStillItem(item) && hits(paintBoundsOf(item))) this.drawStillItem(ctx, item, origin, areas);
     }
     for (const item of this.stillRoom.overlays) {
       if (hits(item.paintBounds)) paintFurniture(ctx, item, false);
@@ -516,10 +633,10 @@ export class ModularHubArt {
       const { belowDecals, belowWorld } = split.partition;
       this.drawBase(ctx, origin, areas);
       for (const item of belowDecals) {
-        if (hits(paintBoundsOf(item))) this.drawStillItem(ctx, item, origin, areas);
+        if (isCacheableStillItem(item) && hits(paintBoundsOf(item))) this.drawStillItem(ctx, item, origin, areas);
       }
       for (const item of belowWorld) {
-        if (hits(paintBoundsOf(item))) this.drawStillItem(ctx, item, origin, areas);
+        if (isCacheableStillItem(item) && hits(paintBoundsOf(item))) this.drawStillItem(ctx, item, origin, areas);
       }
     };
   }
@@ -529,10 +646,14 @@ export class ModularHubArt {
       const { deckDecals, deckWorld, deckOverlays } = split.partition;
       const ignoreFaded = split.buildFadesWholeDeck;
       for (const item of deckDecals) {
-        if (hits(paintBoundsOf(item))) this.drawStillItem(ctx, item, origin, areas, ignoreFaded);
+        if (isCacheableStillItem(item) && hits(paintBoundsOf(item))) {
+          this.drawStillItem(ctx, item, origin, areas, ignoreFaded);
+        }
       }
       for (const item of deckWorld) {
-        if (hits(paintBoundsOf(item))) this.drawStillItem(ctx, item, origin, areas, ignoreFaded);
+        if (isCacheableStillItem(item) && hits(paintBoundsOf(item))) {
+          this.drawStillItem(ctx, item, origin, areas, ignoreFaded);
+        }
       }
       for (const item of deckOverlays) {
         if (hits(item.paintBounds)) paintFurniture(ctx, item, false, ignoreFaded);
@@ -544,7 +665,7 @@ export class ModularHubArt {
     return (ctx, origin, areas, hits) => {
       const { aboveWorld, aboveOverlays } = split.partition;
       for (const item of aboveWorld) {
-        if (hits(paintBoundsOf(item))) this.drawStillItem(ctx, item, origin, areas);
+        if (isCacheableStillItem(item) && hits(paintBoundsOf(item))) this.drawStillItem(ctx, item, origin, areas);
       }
       for (const item of aboveOverlays) {
         if (hits(item.paintBounds)) paintFurniture(ctx, item, false);
@@ -619,7 +740,9 @@ export class ModularHubArt {
       for (const [key, tile] of this.floorTiles) {
         if (floorDamage.some(area => overlaps(area, tile.bounds))) this.floorTiles.delete(key);
       }
-      const damage = objects.filter(({ spriteUrl }) => arrived.has(spriteUrl)).map(({ screenBounds }) => screenBounds);
+      const damage = objects
+        .filter((obj) => !isAnimatedPlacement(obj) && arrived.has(obj.spriteUrl))
+        .map(({ screenBounds }) => screenBounds);
       damage.push(...floorDamage);
       this.repaintLayer(this.fullLayer, damage, this.paintFullContent);
       this.syncOverviewExtras(this.fullLayer, this.paintFullContent, damage);
@@ -946,18 +1069,24 @@ export class ModularHubArt {
    * rounding error would decide which one gets it, and a sprite has to look the same
    * in a finished chunk and next to an actor. Floors are drawn only inside `areas`.
    */
-  draw(ctx: PixelContext, item: MapDrawable, origin: DeviceOrigin, areas?: readonly ScreenBounds[], ignoreFaded = false) {
+  draw(
+    ctx: PixelContext, item: MapDrawable, origin: DeviceOrigin, areas?: readonly ScreenBounds[], ignoreFaded = false,
+    liveFrame?: RoomAnimationFrame,
+  ) {
     if (ignoreFaded || !this.faded.has(item.id)) {
-      this.drawSolid(ctx, item, origin, areas);
+      this.drawSolid(ctx, item, origin, areas, liveFrame);
       return;
     }
     const { globalAlpha } = ctx;
     ctx.globalAlpha = globalAlpha * COVER_ALPHA;
-    this.drawSolid(ctx, item, origin, areas);
+    this.drawSolid(ctx, item, origin, areas, liveFrame);
     ctx.globalAlpha = globalAlpha;
   }
 
-  private drawSolid(ctx: PixelContext, item: MapDrawable, origin: DeviceOrigin, areas?: readonly ScreenBounds[]) {
+  private drawSolid(
+    ctx: PixelContext, item: MapDrawable, origin: DeviceOrigin, areas?: readonly ScreenBounds[],
+    liveFrame?: RoomAnimationFrame,
+  ) {
     if (item.slab) {
       const { slab } = item;
       this.drawFloor(
@@ -965,11 +1094,15 @@ export class ModularHubArt {
       );
       return;
     }
-    this.drawObject(ctx, item.placement, origin);
+    const record = liveFrame ? this.animatedRecords.get(item.placement) : undefined;
+    const pose = record && liveFrame ? sampleRoomAnimation(record, liveFrame.nowMs, liveFrame.reducedMotion) : undefined;
+    this.drawObject(ctx, item.placement, origin, pose);
   }
 
   /** One sprite of the map, whether or not it is a part of the layout. The canvas is transformed as for `draw`. */
-  drawObject(ctx: PixelContext, placement: MapObjectPlacement, origin: DeviceOrigin) {
+  drawObject(
+    ctx: PixelContext, placement: MapObjectPlacement, origin: DeviceOrigin, livePose?: RoomAnimationSample,
+  ) {
     const sprite = this.sprite(placement);
     if (!sprite) return;
     const { flipX, pitch = 0, sprite: box } = placement;
@@ -982,17 +1115,23 @@ export class ModularHubArt {
     const height = Math.round((box.top + y1 * box.height) * scale) - top;
     const level = Math.round(Math.log2(mips[0]!.width / Math.max(1, width)));
     const image = mips[Math.min(mips.length - 1, Math.max(0, level))]!;
-    if (flipX) ctx.setTransform(-1, -pitch, 0, 1, originX + left + width, originY + top + pitch * width);
-    else ctx.setTransform(1, pitch, 0, 1, originX + left, originY + top);
-    ctx.drawImage(image, 0, 0, width, height);
+    if (livePose) {
+      this.animationPainter.paintAnimatedSprite(ctx, image, { left, top, width, height }, origin, flipX, pitch, livePose);
+    } else {
+      if (flipX) ctx.setTransform(-1, -pitch, 0, 1, originX + left + width, originY + top + pitch * width);
+      else ctx.setTransform(1, pitch, 0, 1, originX + left, originY + top);
+      ctx.drawImage(image, 0, 0, width, height);
+    }
     ctx.setTransform(scale, 0, 0, scale, originX, originY);
   }
 
   clear() {
     this.sprites = new WeakMap();
     this.mips.clear();
+    this.animationPainter.clear();
     this.forgetRoom();
     this.stillRoom = createStillRoom(this.decals, this.items);
+    this.fullAnimatedOrder = buildOrderedAnimatedEntries(this.stillRoom.world, this.stillRoom.overlays, this.animatedRecords);
     this.missing = [];
     this.screen = undefined;
   }
@@ -1074,8 +1213,21 @@ export class ModularHubArt {
     const top = Math.floor(bounds.top) - 2;
     const width = Math.ceil((bounds.right + 2 - left) * FLOOR_CACHE_SCALE);
     const height = Math.ceil((bounds.bottom + 2 - top) * FLOOR_CACHE_SCALE);
-    for (let y = 0; y < height; y += CHUNK_SIZE) {
-      for (let x = 0; x < width; x += CHUNK_SIZE) {
+    let startX = 0;
+    let endX = width;
+    let startY = 0;
+    let endY = height;
+    if (areas) {
+      if (areas.length === 0) return;
+      const env = boundsUnion(areas);
+      startX = Math.max(0, Math.floor((env.left - left) * FLOOR_CACHE_SCALE / CHUNK_SIZE) * CHUNK_SIZE);
+      endX = Math.min(width, Math.ceil((env.right - left) * FLOOR_CACHE_SCALE / CHUNK_SIZE) * CHUNK_SIZE);
+      startY = Math.max(0, Math.floor((env.top - top) * FLOOR_CACHE_SCALE / CHUNK_SIZE) * CHUNK_SIZE);
+      endY = Math.min(height, Math.ceil((env.bottom - top) * FLOOR_CACHE_SCALE / CHUNK_SIZE) * CHUNK_SIZE);
+    }
+    let deviceTransform = false;
+    for (let y = startY; y < endY; y += CHUNK_SIZE) {
+      for (let x = startX; x < endX; x += CHUNK_SIZE) {
         const w = Math.min(CHUNK_SIZE, width - x);
         const h = Math.min(CHUNK_SIZE, height - y);
         const part = {
@@ -1092,19 +1244,23 @@ export class ModularHubArt {
           paint(target, paddedPart);
         });
         if (!tile) {
+          if (deviceTransform) ctx.setTransform(scale, 0, 0, scale, originX, originY);
           paint(ctx);
           return;
         }
         if (ctx === this.screen) tile.shownAt = this.frame;
+        if (!deviceTransform) {
+          ctx.setTransform(1, 0, 0, 1, originX, originY);
+          deviceTransform = true;
+        }
         const deviceLeft = Math.round(part.left * scale);
         const deviceTop = Math.round(part.top * scale);
-        ctx.setTransform(1, 0, 0, 1, originX, originY);
         ctx.drawImage(
           tile.canvas, deviceLeft, deviceTop,
           Math.round(part.right * scale) - deviceLeft, Math.round(part.bottom * scale) - deviceTop);
-        ctx.setTransform(scale, 0, 0, scale, originX, originY);
       }
     }
+    if (deviceTransform) ctx.setTransform(scale, 0, 0, scale, originX, originY);
   }
 
   /** Null where offscreen canvases are not available. */

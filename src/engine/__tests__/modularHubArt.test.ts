@@ -292,3 +292,143 @@ describe('ModularHubArt furniture chunk & overview caching', () => {
     expect(pixelDiffs(afterCanvas, freshCanvas)).toBe(0);
   }, 20_000);
 });
+
+describe('ModularHubArt animated object cache exclusion', () => {
+  const ANIM_URL = 'anim-prop.webp';
+  const STATIC_URL = 'static-prop.webp';
+  const DECK_ANIM_URL = 'deck-anim-prop.webp';
+  const DECK_STATIC_URL = 'deck-static-prop.webp';
+
+  const animImg = pixelImage(ANIM_URL, 64, 64, () => [240, 120, 40, 255]);
+  const staticImg = pixelImage(STATIC_URL, 64, 64, () => [40, 180, 90, 255]);
+  const deckAnimImg = pixelImage(DECK_ANIM_URL, 64, 64, () => [220, 60, 180, 255]);
+  const deckStaticImg = pixelImage(DECK_STATIC_URL, 64, 64, () => [90, 140, 210, 255]);
+
+  function lookup(url: string): SpriteImage | undefined {
+    if (url === FLOOR_URL) return floorImg;
+    if (url === WALL_URL) return wallImg;
+    if (url === ANIM_URL) return animImg;
+    if (url === STATIC_URL) return staticImg;
+    if (url === DECK_ANIM_URL) return deckAnimImg;
+    if (url === DECK_STATIC_URL) return deckStaticImg;
+    return undefined;
+  }
+
+  function makeBox(id: string, spriteUrl: string, levelId: string, x: number, y: number, z: number, animated: boolean, height = 2) {
+    const base = wallInFront(spriteUrl);
+    const aabb = { xMin: x, xMax: x + 1, yMin: y, yMax: y + 1, zMin: z, zMax: z + height };
+    const left = (x - y) * 32 - 20;
+    const spriteH = Math.round(height * 32);
+    const top = (x + y) * 16 - z * 32 - spriteH;
+    return {
+      ...base,
+      id,
+      assetId: id,
+      spriteUrl,
+      levelId,
+      shadow: 'box' as const,
+      aabb,
+      sprite: { left, top, width: 48, height: spriteH },
+      screenBounds: { left, right: left + 48, top, bottom: top + spriteH },
+      ...(animated ? { animation: { kind: 'flicker' as const, points: [[0.5, 0.5] as [number, number]], radius: 0.25, periodMs: 900 } } : {}),
+    };
+  }
+
+  function layoutWithDeckAndAnimated(): ModularWorldLayout {
+    const base = tileRoom([
+      makeBox('ground_static', STATIC_URL, 'ground', 2, 2, 0, false),
+      makeBox('ground_anim', ANIM_URL, 'ground', 3, 2, 0, true),
+      makeBox('deck_static', DECK_STATIC_URL, 'mezzanine', 2, 2, 4, false),
+      makeBox('deck_anim', DECK_ANIM_URL, 'mezzanine', 3, 2, 4, true),
+      makeBox('above_anim', ANIM_URL, 'ground', 5.2, 5.2, 0, true, 6),
+    ]);
+    return {
+      ...base,
+      levels: [
+        base.levels[0]!,
+        {
+          id: 'mezzanine',
+          name: 'Loft',
+          elevationM: 1.63,
+          elevationSteps: 4,
+          floorRenderLayer: 'mezzanine',
+          shadeBelow: 0.2,
+          tileRegions: [{ assetId: 'floor', spriteUrl: FLOOR_URL, x: 1, y: 1, width: 4, depth: 4, span: 4 }],
+          inlays: [],
+          platformFaces: [],
+        },
+      ],
+      slabs: [{
+        id: 'slab/mezzanine',
+        levelId: 'mezzanine',
+        x: 1,
+        y: 1,
+        width: 4,
+        depth: 4,
+        aabb: { xMin: 1, xMax: 5, yMin: 1, yMax: 5, zMin: 3.4, zMax: 3.7 },
+        screenBounds: { left: -120, right: 120, top: -180, bottom: 20 },
+      }],
+      requiredUrls: [FLOOR_URL, STATIC_URL, ANIM_URL, DECK_STATIC_URL, DECK_ANIM_URL],
+    };
+  }
+
+  it('never draws animated sprites into full or split chunks, overviews, zoom fallbacks, or repairs, even under reduced motion', () => {
+    vi.stubGlobal('window', { matchMedia: vi.fn().mockReturnValue({ matches: true }) });
+    const drawnSources: (string | undefined)[] = [];
+    const spyingFactory = (width: number, height: number) => {
+      const canvas = new PixelCanvas(width, height);
+      const ctx = canvas.getContext();
+      const origDrawImage = ctx.drawImage.bind(ctx);
+      ctx.drawImage = (image: unknown, ...rest: number[]) => {
+        const src = (image as { src?: string } | undefined)?.src;
+        if (src) drawnSources.push(src);
+        return (origDrawImage as (...args: unknown[]) => void)(image, ...rest);
+      };
+      return canvas.asCanvas();
+    };
+
+    const layout = layoutWithDeckAndAnimated();
+    const art = new ModularHubArt(layout, lookup, spyingFactory);
+    const screen = new PixelCanvas(320, 260);
+    const sCtx = screen.getContext() as unknown as PixelContext;
+    const view1: DeviceView = { scale: 1, originX: 160, originY: 160, width: 320, height: 260 };
+    const viewZoom: DeviceView = { scale: 1.5, originX: 240, originY: 220, width: 320, height: 260 };
+    const decks = new Set(['mezzanine']);
+
+    // Full layer cold build + warm frames + unsettled zoom fallback
+    for (let i = 0; i < 6; i++) art.drawStill(sCtx, view1, true);
+    art.drawStill(sCtx, viewZoom, false);
+
+    // Split layers cold build (below, deck, above)
+    for (let i = 0; i < 6; i++) {
+      art.drawSplitBelow(sCtx, view1, true, decks);
+      art.drawSplitDeck(sCtx, view1, true, decks);
+      art.drawSplitAbove(sCtx, view1, true, decks);
+    }
+
+    // Trigger repairs via furniture edit and layout edit
+    art.setFurniture([makeDrawable('repair-stool', 'lp2_rattan_stool', 3, 2)]);
+    art.updateLayout({ ...layout, objects: [...layout.objects] });
+    art.drawStill(sCtx, view1, true);
+    art.drawSplitBelow(sCtx, view1, true, decks);
+    art.drawSplitDeck(sCtx, view1, true, decks);
+    art.drawSplitAbove(sCtx, view1, true, decks);
+
+    expect(drawnSources).toContain(STATIC_URL);
+    expect(drawnSources).toContain(DECK_STATIC_URL);
+    expect(drawnSources).not.toContain(ANIM_URL);
+    expect(drawnSources).not.toContain(DECK_ANIM_URL);
+
+    // Graph nodes, ranks, and partition IDs still include animated objects!
+    expect(art.stillRoom.world.some(i => i.id === 'ground_anim')).toBe(true);
+    expect(art.stillRoom.world.some(i => i.id === 'deck_anim')).toBe(true);
+    const partition = art.partitionForDecks(decks);
+    expect(partition.deckIds.has('deck_anim')).toBe(true);
+    expect(partition.belowIds.has('ground_anim')).toBe(true);
+    expect(partition.aboveIds.has('above_anim')).toBe(true);
+
+    art.clear();
+    const ground = art.stillRoom.world.find(item => item.id === 'ground_anim')!;
+    expect(art.animatedRecordOf(ground)?.placement.id).toBe('ground_anim');
+  });
+});

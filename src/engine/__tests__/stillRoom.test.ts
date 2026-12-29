@@ -160,6 +160,28 @@ describe('StillRoom and diffStillRoomFurniture', () => {
       sortRenderables([...[table, lamp, plant], ...walls]).map(d => d.id),
     );
   });
+
+  it('preserves identical graph nodes, ranks, and parent ordering when map objects carry live animations', () => {
+    const baseWalls = [makeMapWall('w1', 2, 2, 0), makeMapWall('w2', 5, 5, 1)];
+    const animatedWalls: MapDrawable[] = baseWalls.map((item, idx) =>
+      idx === 0 && item.placement
+        ? {
+            ...item,
+            placement: {
+              ...item.placement,
+              animation: { kind: 'foliage', pivot: [0.5, 0.5], amplitude: 0.015, periodMs: 6000 },
+            },
+          }
+        : item,
+    );
+    const table = makeFurniture('table', 'lp2_round_coffee_table', 3, 3);
+    const staticRoom = createStillRoom([], baseWalls, [table]);
+    const animatedRoom = createStillRoom([], animatedWalls, [table]);
+    expect(animatedRoom.world.map(i => i.id)).toEqual(staticRoom.world.map(i => i.id));
+    expect(animatedRoom.worldGraph.sortWith([]).items.map(i => i.id)).toEqual(
+      staticRoom.worldGraph.sortWith([]).items.map(i => i.id),
+    );
+  });
 });
 
 describe('PreparedDepthGraph differential verification against sortRenderables', () => {

@@ -88,6 +88,22 @@ describe('the map', () => {
     store().takeStored(objectKey('sofa'));
     expect(scene().modularLayout!.requiredUrls).toContain(url);
   });
+
+  it('omits lifted animated props and carried animated children from the map while keeping them on the held preview', () => {
+    expect(scene().modularLayout!.objects.find(o => o.id === 'fireplace')?.animation?.kind).toBe('flicker');
+    expect(scene().modularLayout!.objects.find(o => o.id === 'mantel_candles')?.animation?.kind).toBe('flicker');
+
+    hold(objectKey('fireplace'), 22, 26, 'ground');
+    expect(shown()).not.toContain('fireplace');
+    expect(shown()).not.toContain('mantel_candles');
+    const heldIds = heldOf(store())!.objects.map(({ id }) => id);
+    expect(heldIds).toContain('fireplace');
+    expect(heldIds).toContain('mantel_candles');
+
+    store().stepBack();
+    expect(scene().modularLayout!.objects.find(o => o.id === 'fireplace')?.animation?.kind).toBe('flicker');
+    expect(scene().modularLayout!.objects.find(o => o.id === 'mantel_candles')?.animation?.kind).toBe('flicker');
+  });
 });
 
 describe('what one can see through', () => {

@@ -62,7 +62,8 @@ describe('Build Mode + ModularHubArt furniture chunk cache integration', () => {
     world = createAtriumWorld();
     database = new FakeDatabase();
     mockLayoutBackend(database);
-    vi.stubGlobal('matchMedia', undefined);
+    // Keep ambient room sway stationary across timestamps so exact furniture-cache pixel diffs remain deterministic.
+    vi.stubGlobal('window', { matchMedia: () => ({ matches: true }) });
     store().reset();
   });
 

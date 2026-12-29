@@ -1,4 +1,5 @@
 import type { WorldPoint } from './isoMath';
+import type { RoomAnimationConfig } from './roomAnimation';
 
 export type CardinalDir = 'S' | 'E' | 'N' | 'W';
 /** Compass directions as seen on screen. Positive world X points SE. */
@@ -317,6 +318,8 @@ export interface MapObjectPlacement {
   pitch: number;
   /** What is really drawn, after clip and pitch. */
   screenBounds: ScreenBounds;
+  /** Optional ambient live animation authored in the level definition. */
+  animation?: RoomAnimationConfig;
 }
 
 /** A piece of raised floor that is depth-sorted instead of being part of the cached base. */

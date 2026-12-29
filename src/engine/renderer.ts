@@ -23,7 +23,9 @@ import {
   type CameraState, type ScreenPoint, type WorldPoint,
 } from './isoMath';
 import { furnitureSpriteId } from './layout/resolve';
-import { CHANGE_MARGIN, ModularHubArt, overlaps, type DeviceOrigin, type MapDrawable } from './modularHubArt';
+import {
+  CHANGE_MARGIN, ModularHubArt, overlaps, type DeviceOrigin, type MapDrawable, type OrderedAnimatedEntry,
+} from './modularHubArt';
 import {
   composeDeckAlpha, DECK_PICK_SOLID_ALPHA, deckAlphaFromProgress, deckLevelsOf,
   deckSilhouetteWeight, isActorOnDeck, mustPrecede, stepDeckFade, underDeckLevelIds,
@@ -50,7 +52,8 @@ import {
   resolvePetSheetUrl,
 } from './petSprites';
 import { block, logical } from './pixelBlock';
-import { paintBoundsOf, swappedAreas, type StillDrawable } from './stillRoom';
+import type { RoomAnimationFrame } from './roomAnimation';
+import { intersectBounds, paintBoundsOf, swappedAreas, type StillDrawable } from './stillRoom';
 import { stairUnder } from './sunlitHubLevel';
 import type {
   HeldItem, ModularWorldLayout, PetAnchor, PetEntity, PlayerEntity, RenderableItem, ScreenBounds,
@@ -1599,7 +1602,8 @@ export class IsoRenderer {
         this.modularShown = true;
       }
     }
-    this.advanceDeckFade(dtMs);
+    const reducedMotion = prefersReducedMotion();
+    this.advanceDeckFade(dtMs, reducedMotion);
     const { ctx, scene } = this;
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
@@ -1615,7 +1619,7 @@ export class IsoRenderer {
     this.drawn = [];
     this.ownMoodBadgeBounds = null;
     // Nobody stands in a room that is not there yet.
-    if (this.roomReady) this.drawWorld(nowMs / 1000, nowMs, furniture, origin);
+    if (this.roomReady) this.drawWorld(nowMs / 1000, nowMs, furniture, origin, reducedMotion);
 
     // Tint only the world. The HUD receives untinted CSS-pixel anchors.
     if (scene.timeOfDayTint) {
@@ -1629,7 +1633,7 @@ export class IsoRenderer {
   }
 
   /** Updates per-mezzanine fade progress when the local player enters or leaves beneath a deck. */
-  private advanceDeckFade(dtMs: number) {
+  private advanceDeckFade(dtMs: number, reduced: boolean) {
     if (!this.modular) {
       this.deckFadeProgress.clear();
       this.activeFadingDeckLevels = new Set();
@@ -1649,7 +1653,6 @@ export class IsoRenderer {
     }
     const local = this.scene.players.find((player) => player.isLocal);
     const underLevels = local ? underDeckLevelIds(layout, local.position) : new Set<string>();
-    const reduced = prefersReducedMotion();
     const validIds = new Set(deckLevels.map((level) => level.id));
     for (const key of this.deckFadeProgress.keys()) {
       if (!validIds.has(key)) this.deckFadeProgress.delete(key);
@@ -1712,13 +1715,110 @@ export class IsoRenderer {
     };
   }
 
+  private worldViewport(origin: DeviceOrigin): ScreenBounds {
+    return {
+      left: -origin.originX / origin.scale,
+      right: (this.canvas.width - origin.originX) / origin.scale,
+      top: -origin.originY / origin.scale,
+      bottom: (this.canvas.height - origin.originY) / origin.scale,
+    };
+  }
+
+  private visibleLiveArea(
+    envelope: ScreenBounds, origin: DeviceOrigin, viewport: ScreenBounds,
+  ): ScreenBounds | null {
+    const snapped: ScreenBounds = {
+      left: Math.floor(envelope.left * origin.scale - CHANGE_MARGIN) / origin.scale,
+      right: Math.ceil(envelope.right * origin.scale + CHANGE_MARGIN) / origin.scale,
+      top: Math.floor(envelope.top * origin.scale - CHANGE_MARGIN) / origin.scale,
+      bottom: Math.ceil(envelope.bottom * origin.scale + CHANGE_MARGIN) / origin.scale,
+    };
+    return intersectBounds(snapped, viewport);
+  }
+
+  /**
+   * Partitions visible animated entries into:
+   * - occluded or repaint-overlapping items (whose snapped visible areas are appended to `repaint`), and
+   * - unoccluded items disjoint from `repaint` & `keepoutAreas` (`directLive`), which can paint
+   *   directly onto the already-blitted cached layer in exact sorted order with zero static replay.
+   */
+  private partitionVisibleLive(
+    entries: readonly OrderedAnimatedEntry[],
+    origin: DeviceOrigin,
+    viewport: ScreenBounds,
+    repaint: ScreenBounds[],
+    options: {
+      readonly keepoutAreas?: readonly ScreenBounds[];
+      readonly skipIds?: ReadonlySet<string>;
+      readonly forceReplay?: boolean;
+    } = {},
+  ): MapDrawable[] {
+    if (entries.length === 0) return [];
+    const { keepoutAreas, skipIds, forceReplay = false } = options;
+    const queryPad = CHANGE_MARGIN / origin.scale;
+    const staticPad = queryPad * 2;
+    const candidates: { item: MapDrawable; envelope: ScreenBounds; visible: ScreenBounds }[] = [];
+
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i]!;
+      if (skipIds?.has(entry.item.id)) continue;
+      const visible = this.visibleLiveArea(entry.record.envelope, origin, viewport);
+      if (!visible) continue;
+      if (forceReplay || entry.staticOccluderGap < staticPad) {
+        repaint.push(visible);
+      } else {
+        candidates.push({ item: entry.item, envelope: entry.record.envelope, visible });
+      }
+    }
+
+    if (candidates.length === 0) return [];
+
+    const overlapsPadded = (env: ScreenBounds, list: readonly ScreenBounds[]) => {
+      for (let i = 0; i < list.length; i++) {
+        const r = list[i]!;
+        if (
+          env.left < r.right + queryPad &&
+          r.left - queryPad < env.right &&
+          env.top < r.bottom + queryPad &&
+          r.top - queryPad < env.bottom
+        ) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    let changed = true;
+    while (changed && candidates.length > 0) {
+      changed = false;
+      for (let i = 0; i < candidates.length;) {
+        const cand = candidates[i]!;
+        if (
+          overlapsPadded(cand.envelope, repaint) ||
+          (keepoutAreas !== undefined && keepoutAreas.length > 0 && overlapsPadded(cand.envelope, keepoutAreas))
+        ) {
+          repaint.push(cand.visible);
+          candidates.splice(i, 1);
+          changed = true;
+        } else {
+          i++;
+        }
+      }
+    }
+
+    return candidates.map((cand) => cand.item);
+  }
+
   /**
    * Copies the finished modular room onto the canvas. Returns the parts of it, in world
    * pixels, that have to be painted again because live actors or effects occupy them, or
    * undefined if nothing is cached and all of it has to be painted.
    */
   private drawStillRoom(
-    modular: ModularHubArt, origin: DeviceOrigin, actors: readonly ActorDrawable[], kiss: ScreenPoint | null,
+    modular: ModularHubArt,
+    origin: DeviceOrigin,
+    actors: readonly ActorDrawable[],
+    kiss: ScreenPoint | null,
   ): ScreenBounds[] | undefined {
     const { ctx, view, canvas } = this;
     ctx.save();
@@ -1769,6 +1869,7 @@ export class IsoRenderer {
 
   private drawWorld(
     timeSec: number, frameNowMs: number, furniture: readonly FurnitureDrawable[], origin: DeviceOrigin,
+    reducedMotion: boolean,
   ) {
     const { scene, modular } = this;
     const wallNowMs = Date.now();
@@ -1782,15 +1883,19 @@ export class IsoRenderer {
       }
       actors.push(item);
     }
+    const liveFrame: RoomAnimationFrame = { nowMs: frameNowMs, reducedMotion };
     const kissEffect = scene.kissEffect ?? null;
     const kissMidScreen = kissEffect ? worldToScreen(kissEffect.midPoint, logical) : null;
     const kissSample = kissEffect
-      ? sampleKissAnimation(kissEffect.progress, prefersReducedMotion())
+      ? sampleKissAnimation(kissEffect.progress, reducedMotion)
       : null;
 
     if (modular) {
+      const viewport = this.worldViewport(origin);
       if (this.activeFadingDeckLevels.size > 0 && this.activeDeckAlpha < 1) {
-        this.drawWorldSplit(modular, actors, kissMidScreen, kissSample, timeSec, wallNowMs, frameNowMs, origin);
+        this.drawWorldSplit(
+          modular, actors, kissMidScreen, kissSample, timeSec, wallNowMs, frameNowMs, origin, viewport, liveFrame,
+        );
         return;
       }
 
@@ -1798,13 +1903,10 @@ export class IsoRenderer {
       const repaint = this.drawStillRoom(modular, origin, actors, kissMidScreen);
 
       if (repaint !== undefined) {
-        if (repaint.length === 0) {
-          // Everything static is already blitted by drawStill; preserve logical drawn order for picking.
-          this.drawn = [...still.world, ...still.overlays];
-          return;
-        }
-
-        const { items: sorted, staticOrderChanged } = still.worldGraph.sortWith(actors);
+        const sortedResult = actors.length > 0
+          ? still.worldGraph.sortWith(actors)
+          : { items: still.world, staticOrderChanged: false };
+        const { items: sorted, staticOrderChanged } = sortedResult;
         if (staticOrderChanged) {
           const sortedStatic: StillDrawable[] = [];
           for (const item of sorted) {
@@ -1819,7 +1921,25 @@ export class IsoRenderer {
             });
           }
         }
+        const keepoutAreas: ScreenBounds[] = [];
+        for (const actor of actors) {
+          if (actor.kind === 'player' && (actor.entity.ephemeralMood || actor.entity.action === 'sleep')) {
+            keepoutAreas.push(this.snappedArea(this.compositeActorBounds(actor), REPAINT_MARGIN));
+          }
+        }
+        const directLive = this.partitionVisibleLive(
+          modular.orderedAnimatedEntries(), origin, viewport, repaint,
+          { keepoutAreas, forceReplay: staticOrderChanged },
+        );
+
         this.drawn = [...sorted, ...still.overlays];
+
+        // Unoccluded animated props disjoint from repaint draw directly onto the cached room with zero replay.
+        for (const item of directLive) {
+          modular.drawStillItem(this.ctx, item, origin, undefined, false, liveFrame);
+        }
+
+        if (repaint.length === 0) return;
 
         const { queryAreas, hitsRepaint } = this.makeQueryMatcher(repaint, origin.scale);
 
@@ -1843,12 +1963,12 @@ export class IsoRenderer {
             if (local && item.kind === 'map_object' && overlaps(item.screenBounds, local.screenBounds!)) {
               inFront.push({ piece: item, weight: 1 });
             }
-            if (!hitsRepaint(paintBoundsOf(item))) continue;
+            if (!hitsRepaint(modular.liveBoundsOf(item))) continue;
             if (!clipped) {
               this.clipTo(repaint);
               clipped = true;
             }
-            modular.drawStillItem(this.ctx, item, origin, queryAreas);
+            modular.drawStillItem(this.ctx, item, origin, queryAreas, false, liveFrame);
             continue;
           }
           if (clipped) {
@@ -1896,7 +2016,7 @@ export class IsoRenderer {
           if (local && item.kind === 'map_object' && overlaps(item.screenBounds, local.screenBounds!)) {
             inFront.push({ piece: item, weight: 1 });
           }
-          modular.drawStillItem(this.ctx, item, origin);
+          modular.drawStillItem(this.ctx, item, origin, undefined, false, liveFrame);
           continue;
         }
         if (!kissHaloDrawn && kissMidScreen && kissSample && item.kind === 'player') {
@@ -1967,6 +2087,8 @@ export class IsoRenderer {
     wallNowMs: number,
     frameNowMs: number,
     origin: DeviceOrigin,
+    viewport: ScreenBounds,
+    liveFrame: RoomAnimationFrame,
   ) {
     const deckLevels = this.activeFadingDeckLevels;
     const deckAlpha = this.activeDeckAlpha;
@@ -1994,6 +2116,7 @@ export class IsoRenderer {
     const deckActorSet = new Set<ActorDrawable>();
     const promotedBelowToAbove: ScreenBounds[] = [];
     const promotedBelowToTail: ScreenBounds[] = [];
+    let promotedIds: Set<string> | undefined;
 
     const overlapsAnyActor = (bounds: ScreenBounds, list: readonly ActorDrawable[]) => {
       for (let i = 0; i < list.length; i++) {
@@ -2020,15 +2143,17 @@ export class IsoRenderer {
           deckStream.push(item);
           placedDeck.push(item);
         } else {
-          const pb = paintBoundsOf(item);
-          if (tailActors.length > 0 && overlapsAnyActor(pb, tailActors)) {
+          const lb = modular.liveBoundsOf(item);
+          if (tailActors.length > 0 && overlapsAnyActor(lb, tailActors)) {
             tailStream.push(item);
             placedTail.push(item);
-            promotedBelowToTail.push(pb);
-          } else if (aboveActors.length > 0 && overlapsAnyActor(pb, aboveActors)) {
+            promotedBelowToTail.push(lb);
+            (promotedIds ??= new Set()).add(item.id);
+          } else if (aboveActors.length > 0 && overlapsAnyActor(lb, aboveActors)) {
             aboveStream.push(item);
             placedAbove.push(item);
-            promotedBelowToAbove.push(pb);
+            promotedBelowToAbove.push(lb);
+            (promotedIds ??= new Set()).add(item.id);
           } else {
             belowStream.push(item);
           }
@@ -2101,6 +2226,17 @@ export class IsoRenderer {
       }));
     };
 
+    const bandAnimated = modular.splitBandAnimatedEntries(deckLevels);
+    const keepoutFor = (list: readonly ActorDrawable[]): ScreenBounds[] => {
+      const areas: ScreenBounds[] = [];
+      for (const actor of list) {
+        if (actor.kind === 'player' && (actor.entity.ephemeralMood || actor.entity.action === 'sleep')) {
+          areas.push(this.snappedArea(this.compositeActorBounds(actor), REPAINT_MARGIN));
+        }
+      }
+      return areas;
+    };
+
     const { ctx, canvas } = this;
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -2117,8 +2253,18 @@ export class IsoRenderer {
       ...bandSwaps(partition.belowWorld, belowStream),
     ];
     if (kissBand === 'below' && kissMidScreen) belowRepaint.push(this.kissRepaintBounds(kissMidScreen));
+    const belowDirectLive = cached
+      ? this.partitionVisibleLive(bandAnimated.below, origin, viewport, belowRepaint, {
+          keepoutAreas: keepoutFor(belowActors),
+          skipIds: promotedIds,
+          forceReplay: sortedResult.staticOrderChanged,
+        })
+      : [];
 
     if (cached) {
+      for (const item of belowDirectLive) {
+        modular.drawStillItem(ctx, item, origin, undefined, false, liveFrame);
+      }
       if (belowRepaint.length > 0) {
         const { queryAreas, hitsRepaint } = this.makeQueryMatcher(belowRepaint, origin.scale);
         this.clipTo(belowRepaint, ctx);
@@ -2134,12 +2280,12 @@ export class IsoRenderer {
         let clipped = true;
         for (const item of belowStream) {
           if (item.kind === 'map_object' || item.kind === 'furniture') {
-            if (!hitsRepaint(paintBoundsOf(item))) continue;
+            if (!hitsRepaint(modular.liveBoundsOf(item))) continue;
             if (!clipped) {
               this.clipTo(belowRepaint, ctx);
               clipped = true;
             }
-            modular.drawStillItem(ctx, item, origin, queryAreas);
+            modular.drawStillItem(ctx, item, origin, queryAreas, false, liveFrame);
             continue;
           }
           if (clipped) {
@@ -2164,7 +2310,7 @@ export class IsoRenderer {
       let kissHaloDrawn = false;
       for (const item of belowStream) {
         if (item.kind === 'map_object' || item.kind === 'furniture') {
-          modular.drawStillItem(ctx, item, origin);
+          modular.drawStillItem(ctx, item, origin, undefined, false, liveFrame);
           continue;
         }
         if (!kissHaloDrawn && kissBand === 'below' && kissMidScreen && kissSample && item.kind === 'player') {
@@ -2180,9 +2326,21 @@ export class IsoRenderer {
     }
 
     // PASS 2: DECK (unified offscreen composite at deckAlpha)
+    const deckExtraRepaint: ScreenBounds[] = [...bandSwaps(partition.deckWorld, deckStream)];
+    const deckActorAreas = deckActors.map((item) => this.snappedArea(liveActorBounds(item), REPAINT_MARGIN));
+    const deckKeepout = [
+      ...deckActorAreas,
+      ...keepoutFor(deckActors),
+      ...(kissBand === 'deck' && kissMidScreen ? [this.kissRepaintBounds(kissMidScreen)] : []),
+    ];
+    const deckDirectLive = this.partitionVisibleLive(bandAnimated.deck, origin, viewport, deckExtraRepaint, {
+      keepoutAreas: deckKeepout,
+      forceReplay: sortedResult.staticOrderChanged,
+    });
     this.drawTransparentBand({
       modular,
       origin,
+      viewport,
       alpha: deckAlpha,
       cached,
       staticBounds: partition.deckBounds,
@@ -2190,7 +2348,8 @@ export class IsoRenderer {
       stream: deckStream,
       overlays: partition.deckOverlays,
       bandActors: deckActors,
-      extraRepaint: bandSwaps(partition.deckWorld, deckStream),
+      extraRepaint: deckExtraRepaint,
+      directLive: deckDirectLive,
       ignoreFaded: buildWhole,
       onFadedDeck: pickThrough,
       drawCachedLayer: (targetCtx, view) => modular.drawSplitDeck(targetCtx, view, settled, deckLevels),
@@ -2199,12 +2358,28 @@ export class IsoRenderer {
       timeSec,
       wallNowMs,
       frameNowMs,
+      liveFrame,
     });
 
     // PASS 3: ABOVE (foreground non-deck geometry and actors at full opacity)
+    const aboveExtraRepaint: ScreenBounds[] = [
+      ...promotedBelowToAbove.map((area) => this.snappedArea(area, CHANGE_MARGIN / origin.scale)),
+      ...bandSwaps(partition.aboveWorld, aboveStream),
+    ];
+    const aboveActorAreas = aboveActors.map((item) => this.snappedArea(liveActorBounds(item), REPAINT_MARGIN));
+    const aboveKeepout = [
+      ...aboveActorAreas,
+      ...keepoutFor(aboveActors),
+      ...(kissBand === 'above' && kissMidScreen ? [this.kissRepaintBounds(kissMidScreen)] : []),
+    ];
+    const aboveDirectLive = this.partitionVisibleLive(bandAnimated.above, origin, viewport, aboveExtraRepaint, {
+      keepoutAreas: aboveKeepout,
+      forceReplay: sortedResult.staticOrderChanged,
+    });
     this.drawTransparentBand({
       modular,
       origin,
+      viewport,
       alpha: 1,
       cached,
       staticBounds: partition.aboveBounds,
@@ -2212,10 +2387,8 @@ export class IsoRenderer {
       stream: aboveStream,
       overlays: partition.aboveOverlays,
       bandActors: aboveActors,
-      extraRepaint: [
-        ...promotedBelowToAbove.map((area) => this.snappedArea(area, CHANGE_MARGIN / origin.scale)),
-        ...bandSwaps(partition.aboveWorld, aboveStream),
-      ],
+      extraRepaint: aboveExtraRepaint,
+      directLive: aboveDirectLive,
       ignoreFaded: false,
       onFadedDeck: false,
       drawCachedLayer: (targetCtx, view) => modular.drawSplitAbove(targetCtx, view, settled, deckLevels),
@@ -2224,6 +2397,7 @@ export class IsoRenderer {
       timeSec,
       wallNowMs,
       frameNowMs,
+      liveFrame,
     });
 
     // PASS 4: TAIL (rare deck items sorting after foreground items, e.g. stair handrail head, plus dependents)
@@ -2240,14 +2414,14 @@ export class IsoRenderer {
           i++;
         }
         this.drawTailDeckRun(
-          modular, origin, run, deckAlpha, buildWhole, pickThrough, timeSec, wallNowMs, frameNowMs,
+          modular, origin, run, deckAlpha, buildWhole, pickThrough, timeSec, wallNowMs, frameNowMs, liveFrame,
         );
         continue;
       }
       const item = tailStream[i]!;
       i++;
       if (item.kind === 'map_object' || item.kind === 'furniture') {
-        modular.drawStillItem(ctx, item, origin);
+        modular.drawStillItem(ctx, item, origin, undefined, false, liveFrame);
       } else {
         if (!tailKissHaloDrawn && kissBand === 'tail' && kissMidScreen && kissSample && item.kind === 'player') {
           drawKissGlowBehind(ctx, kissMidScreen.x, kissMidScreen.y, kissSample);
@@ -2268,6 +2442,7 @@ export class IsoRenderer {
   private drawTransparentBand(opts: {
     modular: ModularHubArt;
     origin: DeviceOrigin;
+    viewport: ScreenBounds;
     alpha: number;
     cached: boolean;
     staticBounds: ScreenBounds | null;
@@ -2276,6 +2451,7 @@ export class IsoRenderer {
     overlays: readonly FurnitureDrawable[];
     bandActors: readonly ActorDrawable[];
     extraRepaint: readonly ScreenBounds[];
+    directLive: readonly MapDrawable[];
     ignoreFaded: boolean;
     onFadedDeck: boolean;
     drawCachedLayer: (targetCtx: PixelContext, view: { scale: number; originX: number; originY: number; width: number; height: number }) => boolean;
@@ -2284,48 +2460,108 @@ export class IsoRenderer {
     timeSec: number;
     wallNowMs: number;
     frameNowMs: number;
+    liveFrame: RoomAnimationFrame;
   }) {
     const {
-      modular, origin, alpha, cached, staticBounds, decals, stream, overlays, bandActors, extraRepaint,
-      ignoreFaded, onFadedDeck, drawCachedLayer, kissMidScreen, kissSample, timeSec, wallNowMs, frameNowMs,
+      modular, origin, viewport, alpha, cached, staticBounds, decals, stream, overlays, bandActors, extraRepaint,
+      directLive, ignoreFaded, onFadedDeck, drawCachedLayer, kissMidScreen, kissSample, timeSec, wallNowMs, frameNowMs,
+      liveFrame,
     } = opts;
-    if (!staticBounds && bandActors.length === 0 && extraRepaint.length === 0 && !kissMidScreen) return;
+    if (!staticBounds && bandActors.length === 0 && extraRepaint.length === 0 && directLive.length === 0 && !kissMidScreen) {
+      return;
+    }
 
     const { ctx, canvas } = this;
-    // Fast path: static-only cached layer blits straight to the screen with zero scratch allocation.
-    if (cached && bandActors.length === 0 && extraRepaint.length === 0 && !kissMidScreen) {
+    const hasReplay = bandActors.length > 0 || extraRepaint.length > 0 || kissMidScreen !== null;
+    const drawDirectToScreen = () => {
+      for (const item of directLive) {
+        modular.drawStillItem(ctx, item, origin, undefined, ignoreFaded, liveFrame);
+      }
+    };
+
+    // Fast path: cached layer with no clipped replay and no translucent live items blits straight to screen (zero scratch).
+    if (cached && !hasReplay && (directLive.length === 0 || alpha >= 1)) {
       ctx.save();
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.globalAlpha = alpha;
       ctx.globalCompositeOperation = 'source-over';
       const ok = drawCachedLayer(ctx, { ...origin, width: canvas.width, height: canvas.height });
       ctx.restore();
-      if (ok) return;
+      if (ok) {
+        if (directLive.length > 0) drawDirectToScreen();
+        return;
+      }
     }
 
-    let bounds = staticBounds;
+    // Active region that must composite on offscreen scratch (replay rects, plus translucent directLive).
+    let activeBounds: ScreenBounds | null = null;
     for (const actor of bandActors) {
       const ab = this.snappedArea(this.compositeActorBounds(actor), REPAINT_MARGIN);
-      bounds = bounds ? unionBounds(bounds, ab) : ab;
+      activeBounds = activeBounds ? unionBounds(activeBounds, ab) : ab;
     }
     for (const area of extraRepaint) {
-      bounds = bounds ? unionBounds(bounds, area) : area;
+      activeBounds = activeBounds ? unionBounds(activeBounds, area) : area;
+    }
+    if (alpha < 1) {
+      for (const item of directLive) {
+        const visible = this.visibleLiveArea(modular.liveBoundsOf(item), origin, viewport);
+        if (visible) activeBounds = activeBounds ? unionBounds(activeBounds, visible) : visible;
+      }
     }
     if (kissMidScreen) {
       const kb = this.kissRepaintBounds(kissMidScreen);
-      bounds = bounds ? unionBounds(bounds, kb) : kb;
+      activeBounds = activeBounds ? unionBounds(activeBounds, kb) : kb;
     }
-    if (!bounds) return;
 
-    const clipLeft = Math.max(0, Math.floor(bounds.left * origin.scale + origin.originX) - CHANGE_MARGIN);
-    const clipTop = Math.max(0, Math.floor(bounds.top * origin.scale + origin.originY) - CHANGE_MARGIN);
-    const clipRight = Math.min(canvas.width, Math.ceil(bounds.right * origin.scale + origin.originX) + CHANGE_MARGIN);
-    const clipBottom = Math.min(canvas.height, Math.ceil(bounds.bottom * origin.scale + origin.originY) + CHANGE_MARGIN);
-    const w = clipRight - clipLeft;
-    const h = clipBottom - clipTop;
-    if (w <= 0 || h <= 0) return;
+    let fullBounds = staticBounds;
+    if (activeBounds) fullBounds = fullBounds ? unionBounds(fullBounds, activeBounds) : activeBounds;
+    if (alpha >= 1) {
+      for (const item of directLive) {
+        const lb = modular.liveBoundsOf(item);
+        fullBounds = fullBounds ? unionBounds(fullBounds, lb) : lb;
+      }
+    }
+    if (!fullBounds) return;
 
-    const scratch = this.ensureLayerScratch(w, h);
+    const clampRect = (b: ScreenBounds) => {
+      const left = Math.max(0, Math.floor(b.left * origin.scale + origin.originX) - CHANGE_MARGIN);
+      const top = Math.max(0, Math.floor(b.top * origin.scale + origin.originY) - CHANGE_MARGIN);
+      const right = Math.min(canvas.width, Math.ceil(b.right * origin.scale + origin.originX) + CHANGE_MARGIN);
+      const bottom = Math.min(canvas.height, Math.ceil(b.bottom * origin.scale + origin.originY) + CHANGE_MARGIN);
+      return { left, top, right, bottom, w: right - left, h: bottom - top };
+    };
+
+    const fullRect = clampRect(fullBounds);
+    if (fullRect.w <= 0 || fullRect.h <= 0) return;
+
+    // When cached and the active scratch region is completely off-screen, blit the static layer directly.
+    const activeRect = cached && activeBounds ? clampRect(activeBounds) : null;
+    if (cached && activeRect && (activeRect.w <= 0 || activeRect.h <= 0)) {
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalAlpha = alpha;
+      ctx.globalCompositeOperation = 'source-over';
+      const ok = drawCachedLayer(ctx, { ...origin, width: canvas.width, height: canvas.height });
+      ctx.restore();
+      if (ok) {
+        if (alpha >= 1 && directLive.length > 0) drawDirectToScreen();
+        return;
+      }
+    }
+
+    // When cached and activeRect covers strictly less than 75% of fullRect, blit the untouched outer
+    // region directly to screen via <=4 disjoint strips and shrink the offscreen scratch to activeRect.
+    const useBoundedScratch = Boolean(
+      cached &&
+      activeRect &&
+      activeRect.w > 0 &&
+      activeRect.h > 0 &&
+      staticBounds &&
+      typeof ctx.clip === 'function' &&
+      activeRect.w * activeRect.h < fullRect.w * fullRect.h * 0.75,
+    );
+    let targetRect = useBoundedScratch ? activeRect! : fullRect;
+    const scratch = this.ensureLayerScratch(targetRect.w, targetRect.h);
     if (!scratch) {
       // Fallback when offscreen canvases are unavailable: draw directly onto the main context.
       ctx.save();
@@ -2334,7 +2570,7 @@ export class IsoRenderer {
       let kissHaloDrawn = false;
       for (const item of stream) {
         if (item.kind === 'map_object' || item.kind === 'furniture') {
-          modular.drawStillItem(ctx, item, origin, undefined, ignoreFaded);
+          modular.drawStillItem(ctx, item, origin, undefined, ignoreFaded, liveFrame);
         } else {
           if (!kissHaloDrawn && kissMidScreen && kissSample && item.kind === 'player') {
             drawKissGlowBehind(ctx, kissMidScreen.x, kissMidScreen.y, kissSample);
@@ -2352,7 +2588,36 @@ export class IsoRenderer {
       return;
     }
 
-    const sCtx = scratch.ctx;
+    let outerDrawn = false;
+    if (useBoundedScratch) {
+      const { left, top, right, bottom } = targetRect;
+      const hasOuter = left > 0 || top > 0 || right < canvas.width || bottom < canvas.height;
+      if (hasOuter) {
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.globalAlpha = alpha;
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.beginPath();
+        if (top > 0) ctx.rect(0, 0, canvas.width, top);
+        if (bottom < canvas.height) ctx.rect(0, bottom, canvas.width, canvas.height - bottom);
+        if (left > 0) ctx.rect(0, top, left, bottom - top);
+        if (right < canvas.width) ctx.rect(right, top, canvas.width - right, bottom - top);
+        ctx.clip();
+        outerDrawn = drawCachedLayer(ctx, { ...origin, width: canvas.width, height: canvas.height });
+        ctx.restore();
+        if (!outerDrawn) {
+          targetRect = fullRect;
+          const fullScratch = this.ensureLayerScratch(targetRect.w, targetRect.h);
+          if (!fullScratch) return;
+        }
+      } else {
+        outerDrawn = true;
+      }
+    }
+
+    const activeScratch = this.layerScratch!;
+    const { left: clipLeft, top: clipTop, w, h } = targetRect;
+    const sCtx = activeScratch.ctx;
     const scratchOrigin: DeviceOrigin = {
       scale: origin.scale,
       originX: origin.originX - clipLeft,
@@ -2368,8 +2633,15 @@ export class IsoRenderer {
     sCtx.clip();
     sCtx.clearRect(0, 0, w, h);
 
-    const layerCached = cached && drawCachedLayer(sCtx, { ...scratchOrigin, width: w, height: h });
+    const layerCached = cached && (!useBoundedScratch || outerDrawn) &&
+      drawCachedLayer(sCtx, { ...scratchOrigin, width: w, height: h });
     if (layerCached) {
+      if (alpha < 1 && directLive.length > 0) {
+        sCtx.setTransform(origin.scale, 0, 0, origin.scale, scratchOrigin.originX, scratchOrigin.originY);
+        for (const item of directLive) {
+          modular.drawStillItem(sCtx, item, scratchOrigin, undefined, ignoreFaded, liveFrame);
+        }
+      }
       const repaint: ScreenBounds[] = [
         ...bandActors.map((item) => this.snappedArea(liveActorBounds(item), REPAINT_MARGIN)),
         ...extraRepaint,
@@ -2389,12 +2661,12 @@ export class IsoRenderer {
         let clipped = true;
         for (const item of stream) {
           if (item.kind === 'map_object' || item.kind === 'furniture') {
-            if (!hitsRepaint(paintBoundsOf(item))) continue;
+            if (!hitsRepaint(modular.liveBoundsOf(item))) continue;
             if (!clipped) {
               this.clipTo(repaint, sCtx);
               clipped = true;
             }
-            modular.drawStillItem(sCtx, item, scratchOrigin, queryAreas, ignoreFaded);
+            modular.drawStillItem(sCtx, item, scratchOrigin, queryAreas, ignoreFaded, liveFrame);
             continue;
           }
           if (clipped) {
@@ -2429,7 +2701,7 @@ export class IsoRenderer {
       let kissHaloDrawn = false;
       for (const item of stream) {
         if (item.kind === 'map_object' || item.kind === 'furniture') {
-          modular.drawStillItem(sCtx, item, scratchOrigin, undefined, ignoreFaded);
+          modular.drawStillItem(sCtx, item, scratchOrigin, undefined, ignoreFaded, liveFrame);
         } else {
           if (!kissHaloDrawn && kissMidScreen && kissSample && item.kind === 'player') {
             drawKissGlowBehind(sCtx, kissMidScreen.x, kissMidScreen.y, kissSample);
@@ -2451,8 +2723,12 @@ export class IsoRenderer {
     ctx.globalAlpha = alpha;
     ctx.globalCompositeOperation = 'source-over';
     ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(scratch.canvas, 0, 0, w, h, clipLeft, clipTop, w, h);
+    ctx.drawImage(activeScratch.canvas, 0, 0, w, h, clipLeft, clipTop, w, h);
     ctx.restore();
+
+    if (layerCached && alpha >= 1 && directLive.length > 0) {
+      drawDirectToScreen();
+    }
   }
 
   private drawTailDeckRun(
@@ -2465,11 +2741,12 @@ export class IsoRenderer {
     timeSec: number,
     wallNowMs: number,
     frameNowMs: number,
+    liveFrame: RoomAnimationFrame,
   ) {
     let bounds: ScreenBounds | null = null;
     for (const item of run) {
       const ib = item.kind === 'map_object' || item.kind === 'furniture'
-        ? paintBoundsOf(item)
+        ? modular.liveBoundsOf(item)
         : this.snappedArea(this.compositeActorBounds(item), REPAINT_MARGIN);
       bounds = bounds ? unionBounds(bounds, ib) : ib;
     }
@@ -2490,7 +2767,7 @@ export class IsoRenderer {
       ctx.globalAlpha = alpha;
       for (const item of run) {
         if (item.kind === 'map_object' || item.kind === 'furniture') {
-          modular.drawStillItem(ctx, item, origin, undefined, ignoreFaded);
+          modular.drawStillItem(ctx, item, origin, undefined, ignoreFaded, liveFrame);
         } else {
           this.drawItem(item, timeSec, wallNowMs, frameNowMs, ctx, onFadedDeck);
         }
@@ -2517,7 +2794,7 @@ export class IsoRenderer {
     sCtx.setTransform(origin.scale, 0, 0, origin.scale, scratchOrigin.originX, scratchOrigin.originY);
     for (const item of run) {
       if (item.kind === 'map_object' || item.kind === 'furniture') {
-        modular.drawStillItem(sCtx, item, scratchOrigin, undefined, ignoreFaded);
+        modular.drawStillItem(sCtx, item, scratchOrigin, undefined, ignoreFaded, liveFrame);
       } else {
         this.drawItem(item, timeSec, wallNowMs, frameNowMs, sCtx, onFadedDeck);
       }

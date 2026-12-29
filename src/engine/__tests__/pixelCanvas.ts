@@ -73,10 +73,11 @@ function createContext(canvas: PixelSource) {
     const { width, height } = canvas;
     const xs = points.map(([x]) => x);
     const ys = points.map(([, y]) => y);
+    const left = Math.max(0, Math.floor(Math.min(...xs) - margin));
     const right = Math.min(width, Math.ceil(Math.max(...xs) + margin));
     const bottom = Math.min(height, Math.ceil(Math.max(...ys) + margin));
     for (let y = Math.max(0, Math.floor(Math.min(...ys) - margin)); y < bottom; y++) {
-      for (let x = Math.max(0, Math.floor(Math.min(...xs) - margin)); x < right; x++) {
+      for (let x = left; x < right; x++) {
         const index = y * width + x;
         if (!mask || mask[index]) visit(x + 0.5, y + 0.5, index);
       }
@@ -90,6 +91,14 @@ function createContext(canvas: PixelSource) {
     const source = color[from + 3]! / 255 * ctx.globalAlpha;
     const over = ctx.globalCompositeOperation === 'source-over';
     if (over && source === 0) return;
+    // Opaque source-over replaces all four channels regardless of the backdrop.
+    if (over && source === 1) {
+      pixels[at] = color[from]!;
+      pixels[at + 1] = color[from + 1]!;
+      pixels[at + 2] = color[from + 2]!;
+      pixels[at + 3] = 255;
+      return;
+    }
     const below = pixels[at + 3]! / 255;
     let keepSource = 1;
     let keepBelow = 1 - source;

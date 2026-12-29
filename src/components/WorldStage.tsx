@@ -13,6 +13,7 @@ import { resolveNb3Presentation } from '@/engine/paperDoll';
 import { findPath, type WalkGrid } from '@/engine/pathfinding';
 import { PetSimulationController } from '@/engine/petSimController';
 import { IsoRenderer } from '@/engine/renderer';
+import { TimeOfDayTintTracker } from '@/engine/timeOfDay';
 import type { Direction8, PlayerEntity, SpeechAnchor } from '@/engine/types';
 import { useBuildStore } from '@/features/build/buildStore';
 import { mapScene } from '@/features/build/mapScene';
@@ -250,11 +251,13 @@ export interface WorldStageProps {
   /** Holds back the message of the loading screen. */
   quietLoading?: boolean;
   outfitRev?: number;
+  /** Explicit world tint override (CSS color, or empty string to suppress local-clock tinting). */
+  timeOfDayTint?: string;
   onSessionExpired?: () => void;
 }
 
 /** The playable world: canvas, movement, speech and HUD. Reads the session from the store. */
-export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: WorldStageProps) {
+export function WorldStage({ quietLoading, outfitRev = 0, timeOfDayTint, onSessionExpired }: WorldStageProps) {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<IsoRenderer | null>(null);
@@ -284,6 +287,7 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
   const open = world !== null;
   /** The latest room, which the running engine takes over on its next frame. */
   const worldRef = useRef<AtriumWorld | null>(null);
+  const timeOfDayTintRef = useRef<string | undefined>(timeOfDayTint);
   /** Where avatars can walk, as of the last frame. */
   const floorRef = useRef<WalkGrid | null>(null);
   const [roomStatus, setRoomStatus] = useState<LoadStatus>('loading');
@@ -390,6 +394,9 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
   useEffect(() => {
     worldRef.current = world;
   }, [world]);
+  useEffect(() => {
+    timeOfDayTintRef.current = timeOfDayTint;
+  }, [timeOfDayTint]);
 
   // Starts once per room. A new arrangement of it is taken over by the running engine.
   useEffect(() => {
@@ -467,10 +474,20 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
         ? window.matchMedia('(prefers-reduced-motion: reduce)')
         : null;
     let reducedMotion = reducedMotionQuery?.matches ?? false;
+    const tintTracker = new TimeOfDayTintTracker();
     const onReducedMotionChange = (event: MediaQueryListEvent) => {
       reducedMotion = event.matches;
+      if (!reducedMotion) tintTracker.invalidate();
     };
     reducedMotionQuery?.addEventListener?.('change', onReducedMotionChange);
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        tintTracker.invalidate();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
     const footsteps = new FootstepDriver(audioEngine);
     const petSounds = new PetSoundController(audioEngine);
 
@@ -558,12 +575,20 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
         action: toEngineAction(action),
       });
 
-    /** The room with its furniture, as build mode wants it to be seen. */
-    const furnishedRoom = () => ({ ...room.scene, ...mapScene(useBuildStore.getState(), room.scene.modularLayout) });
+    /** The room with its furniture, as build mode wants it to be seen, plus local-clock ambient tint. */
+    const furnishedRoom = (wallNow: number) => {
+      const base = { ...room.scene, ...mapScene(useBuildStore.getState(), room.scene.modularLayout) };
+      const override = timeOfDayTintRef.current;
+      const resolvedTint =
+        override !== undefined
+          ? (override || undefined)
+          : (base.timeOfDayTint ?? tintTracker.sample(wallNow, reducedMotion));
+      return { ...base, timeOfDayTint: resolvedTint };
+    };
 
     const renderer = new IsoRenderer(
       canvas,
-      { ...furnishedRoom(), players: [localEntity('idle')], pets: [] },
+      { ...furnishedRoom(Date.now()), players: [localEntity('idle')], pets: [] },
       {
         gestureTarget: wrapper,
         onSpeechAnchors: placeBubbles,
@@ -745,7 +770,7 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
       petSounds.updateAmbient({ pets, listener: local.position, nowMs: now, zoom: renderer.camera.zoom });
 
       renderer.setScene({
-        ...furnishedRoom(),
+        ...furnishedRoom(wallNow),
         players,
         pets,
         kissEffect: kissOut.worldEffect,
@@ -769,6 +794,9 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
       cancelAnimationFrame(raf);
       observer.disconnect();
       window.removeEventListener('resize', resize);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
       reducedMotionQuery?.removeEventListener?.('change', onReducedMotionChange);
       renderer.destroy();
       rendererRef.current = null;

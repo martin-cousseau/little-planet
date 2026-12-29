@@ -13,6 +13,7 @@ import { edges, floorCells, MATERIALS, surfaceLevel } from './layout/surfaces';
 import { getElevationAt, type WalkGrid } from './pathfinding';
 import { PET_ANCHOR_TAGS, type PetAnchorPoint } from './petAi';
 import { logical } from './pixelBlock';
+import { roomAnimationSchema } from './roomAnimation';
 import type {
   MapObjectPlacement, ModularFloorSlab, ModularLevelDef, ModularPlatformFace, ModularStairLink,
   ModularWorldLayout, ScreenBounds, StairSlope, WalkTile,
@@ -70,6 +71,7 @@ const placementFields = {
   art: z.strictObject({ tileX: finite, tileY: finite, width: positive, depth: positive }).optional(),
   clip: z.array(z.tuple([fraction, fraction])).min(3).optional(),
   pitch: finite.default(0),
+  animation: roomAnimationSchema.optional(),
 };
 const placementSchema = z.strictObject({ ...placementFields, levelId: id });
 
@@ -149,6 +151,25 @@ export const sunlitHubLevelSchema = z.strictObject({
     if (!levels.has(item.levelId)) fail(`"${item.id}" is on unknown level "${item.levelId}"`);
     if (item.parentId !== null && !objects.has(item.parentId)) fail(`"${item.id}" has unknown parent "${item.parentId}"`);
   }
+  for (const edge of edges) {
+    if (edge.kind === 'asset' && edge.animation !== undefined) {
+      fail(`Animation is not allowed on platform edge "${edge.id}"`);
+    }
+  }
+  for (const segment of level.segments) {
+    if (segment.animation !== undefined) {
+      fail(`Animation is not allowed on segment "${segment.id}"`);
+    }
+  }
+  for (const prop of level.props) {
+    if (prop.animation === undefined) continue;
+    if (prop.layer !== 'world' && prop.layer !== 'overhead') {
+      fail(`Animation on "${prop.id}" requires world or overhead layer`);
+    }
+    if (prop.clip !== undefined) {
+      fail(`Animation is not allowed on clipped prop "${prop.id}"`);
+    }
+  }
   const segments = new Set(level.segments.map(s => s.id));
   for (const stair of level.stairs) {
     for (const end of [stair.fromLevel, stair.toLevel]) {
@@ -214,6 +235,7 @@ function placeObject(
     id: item.id, assetId: item.assetId, spriteUrl: sprite.url, levelId: item.levelId,
     layer: item.layer, anchor: item.anchor, flipX: item.flipX, parentId: item.parentId ?? undefined,
     solid: item.solid, shadow, clip: item.clip, pitch: item.pitch, sprite: box,
+    ...(item.animation ? { animation: item.animation } : {}),
     aabb: footprintToAABB(item.tileX, item.tileY, elevation, item.footprint),
     screenBounds: {
       left, right,

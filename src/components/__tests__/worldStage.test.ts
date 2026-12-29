@@ -232,3 +232,82 @@ describe('A shared room', () => {
     for (const spy of destroyed) expect(spy).not.toHaveBeenCalled();
   });
 });
+
+describe('Local-clock timeOfDayTint wiring', () => {
+  it('drives timeOfDayTint from local clock, honors explicit overrides, freezes under reduced motion, and refreshes on resume', async () => {
+    await view.unmount();
+    online = true;
+
+    let clockMs = new Date(2026, 5, 15, 18, 30, 0).getTime();
+    vi.spyOn(Date, 'now').mockImplementation(() => clockMs);
+
+    const listeners = new Set<(e: MediaQueryListEvent) => void>();
+    const mediaQuery = {
+      matches: false,
+      media: '(prefers-reduced-motion: reduce)',
+      addEventListener: (_type: string, fn: (e: MediaQueryListEvent) => void) => listeners.add(fn),
+      removeEventListener: (_type: string, fn: (e: MediaQueryListEvent) => void) => listeners.delete(fn),
+    };
+    vi.spyOn(window, 'matchMedia').mockImplementation(() => mediaQuery as unknown as MediaQueryList);
+
+    const scenes: WorldSceneState[] = [];
+    const origSetScene = IsoRenderer.prototype.setScene;
+    vi.spyOn(IsoRenderer.prototype, 'setScene').mockImplementation(function (this: IsoRenderer, scene) {
+      scenes.push(scene);
+      origSetScene.call(this, scene);
+    });
+
+    await useBuildStore.getState().hydrate({ spaceId: null, userId: null, worldId: null });
+    view = await mount(createElement(WorldStage));
+    await settle(50);
+    await frame(16);
+
+    // 18:30 local -> sunset warm amber tint
+    expect(scenes.at(-1)?.timeOfDayTint).toBe('rgba(255, 147, 79, 0.12)');
+
+    // Advance to midday 12:00 -> transparent (undefined, skips fill)
+    clockMs = new Date(2026, 5, 15, 12, 0, 0).getTime();
+    await frame(16);
+    expect(scenes.at(-1)?.timeOfDayTint).toBeUndefined();
+
+    // Advance to night 01:00 -> deep blue tint
+    clockMs = new Date(2026, 5, 15, 1, 0, 0).getTime();
+    await frame(16);
+    expect(scenes.at(-1)?.timeOfDayTint).toBe('rgba(36, 53, 107, 0.2)');
+
+    // Enter prefers-reduced-motion: tint stays frozen at night even as clock jumps to sunset!
+    mediaQuery.matches = true;
+    for (const fn of listeners) fn({ matches: true } as MediaQueryListEvent);
+    clockMs = new Date(2026, 5, 15, 18, 30, 0).getTime();
+    await frame(16);
+    expect(scenes.at(-1)?.timeOfDayTint).toBe('rgba(36, 53, 107, 0.2)');
+
+    // Exit prefers-reduced-motion: resumes tracking local clock immediately -> sunset!
+    mediaQuery.matches = false;
+    for (const fn of listeners) fn({ matches: false } as MediaQueryListEvent);
+    await frame(16);
+    expect(scenes.at(-1)?.timeOfDayTint).toBe('rgba(255, 147, 79, 0.12)');
+
+    // Visibility resume refreshes cleanly on clock change
+    clockMs = new Date(2026, 5, 15, 7, 30, 0).getTime();
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await frame(16);
+    expect(scenes.at(-1)?.timeOfDayTint).toBe('rgba(255, 172, 120, 0.09)');
+
+    // Explicit override prop wins over local clock (and empty string suppresses tint).
+    await view.unmount();
+    scenes.length = 0;
+    view = await mount(createElement(WorldStage, { timeOfDayTint: 'rgba(10, 20, 30, 0.4)' }));
+    await settle(50);
+    await frame(16);
+    expect(scenes.at(-1)?.timeOfDayTint).toBe('rgba(10, 20, 30, 0.4)');
+
+    await view.unmount();
+    scenes.length = 0;
+    view = await mount(createElement(WorldStage, { timeOfDayTint: '' }));
+    await settle(50);
+    await frame(16);
+    expect(scenes.at(-1)?.timeOfDayTint).toBeUndefined();
+  });
+});

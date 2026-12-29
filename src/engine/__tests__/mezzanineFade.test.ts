@@ -964,8 +964,11 @@ describe('Cache correctness, zero tween rebuilds, visual visibility, and build-m
     );
     expect(transition.alpha).toBe(1);
     expect(transition.diffCount).toBe(0);
+  }, 20_000);
 
-    // Ensure non-deck build-mode fade (e.g. a wall covering the held item) still fades independently while under deck.
+  it('fades a ground wall independently of the loft while arranging furniture', async () => {
+    const deckBuildFaded = new Set([deckId('mezzanine'), 'loft_desk', 'furniture/b-stool']);
+    const localUnder = makePlayer(true, { position: { x: 2.0, y: 2.0, z: 0 } });
     const frontWall: MapObjectPlacement = {
       id: 'front_wall',
       assetId: 'front_wall',
@@ -1039,5 +1042,235 @@ describe('Cache correctness, zero tween rebuilds, visual visibility, and build-m
     );
     expect(removedThenOut.alpha).toBe(1);
     expect(removedThenOut.diffCount).toBe(0);
+  }, 20_000);
+
+  function animatedLoft() {
+    const makeAnimObj = (
+      id: string,
+      levelId: string,
+      tileX: number,
+      tileY: number,
+      z: number,
+      animation: NonNullable<MapObjectPlacement['animation']>,
+      parentId?: string,
+      height = 2.2,
+    ): MapObjectPlacement => {
+      const aabb = footprintToAABB(tileX, tileY, z, { width: 1.4, depth: 1.4, height });
+      const screenBounds = projectAABBToScreenBounds(aabb, logical);
+      return {
+        id,
+        assetId: id,
+        spriteUrl: levelId === 'mezzanine' ? DECK_PROP_URL : GROUND_PILLAR_URL,
+        levelId,
+        layer: 'world',
+        anchor: 'bottom_center',
+        flipX: false,
+        parentId,
+        solid: false,
+        shadow: 'none',
+        aabb,
+        pitch: 0,
+        screenBounds,
+        sprite: {
+          left: screenBounds.left,
+          top: screenBounds.top,
+          width: screenBounds.right - screenBounds.left,
+          height: screenBounds.bottom - screenBounds.top,
+        },
+        animation,
+      };
+    };
+
+    // Animated props across every band:
+    // - deck_fire: on mezzanine deck (deck band)
+    // - deck_tea: on mezzanine deck with steam
+    // - under_fire: on ground floor underneath the loft (below band, must stay full strength!)
+    // - above_leaf: tall foreground ground prop overlapping the front of the loft (above band)
+    // - tail_leaf: deck prop parented to above_leaf so it lands in the tail band!
+    const deckFire = makeAnimObj('deck_fire', 'mezzanine', 2, 2, 4, {
+      kind: 'flicker', points: [[0.5, 0.5]], radius: 0.32, periodMs: 900,
+    });
+    const deckTea = makeAnimObj('deck_tea', 'mezzanine', 4, 2, 4, {
+      kind: 'steam', points: [[0.5, 0.2]], rise: 0.4, periodMs: 2400,
+    });
+    const underFire = makeAnimObj('under_fire', 'ground', 2, 3, 0, {
+      kind: 'flicker', points: [[0.5, 0.5]], radius: 0.35, periodMs: 1100,
+    });
+    const aboveLeaf = makeAnimObj('above_leaf', 'ground', 6.1, 4.5, 0, {
+      kind: 'foliage', pivot: [0.5, 0.45], amplitude: 0.03, periodMs: 4200,
+    }, undefined, 5.5);
+    const tailLeaf = makeAnimObj('tail_leaf', 'mezzanine', 5.2, 4.5, 4, {
+      kind: 'foliage', pivot: [0.5, 0.45], amplitude: 0.03, periodMs: 4600,
+    }, 'above_leaf');
+
+    const layout = loftTestLayout({ extraObjects: [deckFire, deckTea, underFire, aboveLeaf, tailLeaf] });
+    const localOutside = makePlayer(true, { position: { x: 8.5, y: 8.5, z: 0 } });
+    const localUnder = makePlayer(true, { position: { x: 2.0, y: 2.0, z: 0 } });
+    return { layout, localOutside, localUnder, deckFire, deckTea, aboveLeaf, tailLeaf };
+  }
+
+  it('places animated props in their expected deck bands', () => {
+    const { layout } = animatedLoft();
+    const artCheck = new ModularHubArt(layout, () => undefined, createPixelCanvas);
+    const part = partitionStillRoomForDecks(artCheck.stillRoom, layout, new Set(['mezzanine']));
+    expect(part.deckIds.has('deck_fire')).toBe(true);
+    expect(part.deckIds.has('deck_tea')).toBe(true);
+    expect(part.belowIds.has('under_fire')).toBe(true);
+    expect(part.aboveIds.has('above_leaf')).toBe(true);
+    expect(part.tailIds.has('tail_leaf')).toBe(true);
+  });
+
+  // Overlaps under_fire and triggers promotion out of the below band.
+  const foregroundPlayer = () => makePlayer(false, { position: { x: 6.2, y: 5.5, z: 0 } });
+
+  it('matches direct drawing with a solid deck and animated props', async () => {
+    const { layout, localOutside } = animatedLoft();
+    const frontPartner = foregroundPlayer();
+    const solid = await compareCachedVsDirect(
+      loftScene(layout, { players: [localOutside, frontPartner] }),
+      { reducedMotion: false },
+    );
+    expect(solid.alpha).toBe(1);
+    expect(solid.diffCount).toBe(0);
+  }, 20_000);
+
+  it('matches direct drawing during the deck fade', async () => {
+    const { layout, localOutside, localUnder } = animatedLoft();
+    const frontPartner = foregroundPlayer();
+    const mid = await compareCachedVsDirect(
+      loftScene(layout, { players: [localOutside, frontPartner] }),
+      {
+        reducedMotion: false,
+        steps: [
+          { scene: loftScene(layout, { players: [localUnder, frontPartner] }), nowMs: 170 },
+          { nowMs: 210 },
+          { nowMs: 250 },
+          { nowMs: 290 },
+        ],
+      },
+    );
+    expect(mid.alpha).toBeLessThan(1);
+    expect(mid.alpha).toBeGreaterThan(UNDER_DECK_ALPHA);
+    expect(mid.diffCount).toBe(0);
+  }, 20_000);
+
+  it('composites animated props once when build and under-deck fades coincide', async () => {
+    const { layout, localUnder } = animatedLoft();
+    const frontPartner = foregroundPlayer();
+    const deckBuildFaded = new Set([deckId('mezzanine'), 'loft_desk', 'deck_fire', 'deck_tea', 'tail_leaf']);
+    const fadedPure = await compareCachedVsDirect(
+      loftScene(layout, { players: [localUnder, frontPartner] }),
+      { reducedMotion: false, steps: [{ nowMs: 500 }, { nowMs: 800 }] },
+    );
+    const fadedBuild = await compareCachedVsDirect(
+      loftScene(layout, { players: [localUnder, frontPartner], faded: deckBuildFaded }),
+      { reducedMotion: false, steps: [{ nowMs: 500 }, { nowMs: 800 }] },
+    );
+    expect(fadedPure.alpha).toBeCloseTo(UNDER_DECK_ALPHA, 6);
+    expect(fadedPure.diffCount).toBe(0);
+    expect(fadedBuild.diffCount).toBe(0);
+    expect(pixelDiffs(fadedPure.cachedScreen, fadedBuild.cachedScreen)).toBe(0);
+  }, 20_000);
+
+  it('keeps the ground fire visible beneath the faded loft', async () => {
+    const { layout, localUnder, deckFire, deckTea, aboveLeaf, tailLeaf } = animatedLoft();
+    const withoutUnderFire = loftTestLayout({ extraObjects: [deckFire, deckTea, aboveLeaf, tailLeaf] });
+    const withUnder = await compareCachedVsDirect(loftScene(layout, { players: [localUnder] }), { reducedMotion: true });
+    const noUnder = await compareCachedVsDirect(loftScene(withoutUnderFire, { players: [localUnder] }), { reducedMotion: true });
+    expect(pixelDiffs(withUnder.cachedScreen, noUnder.cachedScreen)).toBeGreaterThan(50);
+  }, 20_000);
+
+  it('switches deck opacity instantly and freezes animated regions under reduced motion', async () => {
+    const { layout, localOutside, localUnder, deckFire, deckTea, aboveLeaf, tailLeaf } = animatedLoft();
+    mockReducedMotion(true);
+    const rmScreen = new PixelCanvas(280, 220);
+    const rmRenderer = new IsoRenderer(rmScreen.asCanvas(), loftScene(layout, { players: [localOutside] }), {
+      imageLoader: loadLoftImage,
+      canvasFactory: createPixelCanvas,
+    });
+    rmRenderer.resize(280, 220, 1);
+    await arrive();
+    rmRenderer.renderFrame(0);
+    expect(rmRenderer.deckAlpha).toBe(1);
+    rmRenderer.setScene(loftScene(layout, { players: [localUnder] }));
+    rmRenderer.renderFrame(16);
+    expect(rmRenderer.deckAlpha).toBeCloseTo(UNDER_DECK_ALPHA, 6);
+    // Warm split chunks, then verify animated prop regions are pixel-identical at distant timestamps.
+    for (let i = 1; i <= 8; i++) rmRenderer.renderFrame(16 + i * 16);
+    rmRenderer.renderFrame(500);
+    const rmSnap1 = new Uint8ClampedArray(rmScreen.pixels);
+    rmRenderer.renderFrame(160_500);
+    const checkRegionIdentical = (obj: MapObjectPlacement) => {
+      const { originX, originY, zoom } = rmRenderer.camera;
+      const x0 = Math.max(0, Math.floor(originX + obj.screenBounds.left * zoom) - 4);
+      const x1 = Math.min(rmScreen.width, Math.ceil(originX + obj.screenBounds.right * zoom) + 4);
+      const y0 = Math.max(0, Math.floor(originY + obj.screenBounds.top * zoom) - 20);
+      const y1 = Math.min(rmScreen.height, Math.ceil(originY + obj.screenBounds.bottom * zoom) + 4);
+      let diffs = 0;
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          const idx = (y * rmScreen.width + x) * 4;
+          if (
+            rmScreen.pixels[idx] !== rmSnap1[idx] ||
+            rmScreen.pixels[idx + 1] !== rmSnap1[idx + 1] ||
+            rmScreen.pixels[idx + 2] !== rmSnap1[idx + 2] ||
+            rmScreen.pixels[idx + 3] !== rmSnap1[idx + 3]
+          ) {
+            diffs++;
+          }
+        }
+      }
+      expect(diffs, `${obj.id} stationary under reduced motion`).toBe(0);
+    };
+    for (const obj of [deckFire, deckTea, aboveLeaf, tailLeaf]) checkRegionIdentical(obj);
+    rmRenderer.setScene(loftScene(layout, { players: [localOutside] }));
+    rmRenderer.renderFrame(160_516);
+    expect(rmRenderer.deckAlpha).toBe(1);
+    rmRenderer.destroy();
+
+  }, 20_000);
+
+  it('animates 60 settled faded frames without allocating or repainting split chunks', async () => {
+    const { layout, localUnder } = animatedLoft();
+    mockReducedMotion(false);
+    const chunkEntries: { clips: number }[] = [];
+    const tracked = (width: number, height: number) => {
+      const canvas = new PixelCanvas(width, height);
+      if (width === CHUNK_SIZE && height === CHUNK_SIZE) {
+        const entry = { clips: 0 };
+        const c = canvas.getContext();
+        const origClip = c.clip.bind(c);
+        c.clip = () => {
+          entry.clips++;
+          origClip();
+        };
+        chunkEntries.push(entry);
+      }
+      return canvas.asCanvas();
+    };
+    const perfScreen = new PixelCanvas(280, 220);
+    const perfRenderer = new IsoRenderer(perfScreen.asCanvas(), loftScene(layout, { players: [localUnder] }), {
+      imageLoader: loadLoftImage,
+      canvasFactory: tracked,
+    });
+    perfRenderer.resize(280, 220, 1);
+    await arrive();
+    for (let i = 0; i < 16; i++) perfRenderer.renderFrame(i * 20);
+    expect(perfRenderer.deckAlpha).toBeCloseTo(UNDER_DECK_ALPHA, 6);
+    const chunkCount = chunkEntries.length;
+    expect(chunkCount).toBeGreaterThan(0);
+    for (const c of chunkEntries) c.clips = 0;
+
+    let animatedFramesChanged = 0;
+    let prev = new Uint8ClampedArray(perfScreen.pixels);
+    for (let f = 1; f <= 60; f++) {
+      perfRenderer.renderFrame(500 + f * 33);
+      if (prev.some((v, idx) => v !== perfScreen.pixels[idx])) animatedFramesChanged++;
+      prev = new Uint8ClampedArray(perfScreen.pixels);
+    }
+    expect(animatedFramesChanged).toBeGreaterThan(40);
+    expect(chunkEntries.length).toBe(chunkCount);
+    expect(chunkEntries.every(c => c.clips === 0)).toBe(true);
+    perfRenderer.destroy();
   }, 20_000);
 });

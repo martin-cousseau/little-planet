@@ -46,7 +46,7 @@ const MOVABLE = SUNLIT_LAYOUT.assemblies.filter(({ placement, movable }) => plac
 describe('a space without edits', () => {
   /** Taken from the map as it was before layouts could change it (LIT-155). Change them only along with the map. */
   const BASELINE = {
-    objects: '5375cd1f66564ff6',
+    objects: 'd5b6ed28c78f7bc4',
     slabs: '656d2c75e295ed92',
     bounds: 'ce34d593b40e3db9',
     order: 'd79aa16ec2776cb0',
@@ -246,5 +246,71 @@ describe('an object of a newer map', () => {
     };
     expect(shown(NO_EDITS)).toEqual({ parts: parts.length, station: true });
     expect(shown(without('desk_v2'))).toEqual({ parts: 0, station: false });
+  });
+});
+
+describe('animated props through layout resolution', () => {
+  it('rebinds live records to mounted fixtures as they move, disappear and return', () => {
+    const art = new ModularHubArt(hub.layout, () => undefined);
+    const live = (id: string) => [...art.animatedEntries()].find(r => r.placement.id === id);
+    const moved = resolveSunlitHub(edits(
+      placed('ivy_east_0', 11, 17, { rotation: 1 }),
+      placed('pendant_0', 1, 6, { host_key: 'a:bar_frame' }),
+    ));
+    const fixtures = ['ivy_east_0', 'pendant_0'];
+    const original = fixtures.map(id => live(id)!);
+    art.updateLayout(moved.layout);
+    fixtures.forEach((id, index) => {
+      const record = live(id)!;
+      expect(record.placement).toBe(objectOf(moved, id));
+      expect(record.envelope).not.toEqual(original[index]!.envelope);
+      expect(record.phase).toBe(original[index]!.phase);
+      expect(record.config).toEqual(original[index]!.config);
+    });
+    expect(live('ivy_east_0')!.placement.flipX).not.toBe(original[0]!.placement.flipX);
+    art.updateLayout(resolveSunlitHub(edits(...fixtures.map(stored))).layout);
+    for (const id of fixtures) expect(live(id)).toBeUndefined();
+    art.updateLayout(hub.layout);
+    expect(fixtures.map(live)).toEqual(original);
+    art.updateLayout(resolveSunlitHub(without(...fixtures)).layout);
+    for (const id of fixtures) expect(live(id)).toBeUndefined();
+  });
+
+  it('carries animation through move, rotation, and support changes onto the mezzanine loft', () => {
+    const hearth = cornerOf(NO_EDITS, 'fireplace');
+    const movedFire = resolveSunlitHub(edits(placed('fireplace', hearth.x + 2, hearth.y, { rotation: 1 })));
+    const fireBefore = objectOf(hub, 'fireplace');
+    const fireAfter = objectOf(movedFire, 'fireplace');
+    expect(fireAfter.animation).toEqual(fireBefore.animation);
+    expect(fireAfter.flipX).toBe(!fireBefore.flipX);
+    expect(objectOf(movedFire, 'mantel_candles').animation).toEqual(objectOf(hub, 'mantel_candles').animation);
+    expect(objectOf(movedFire, 'mantel_candles').parentId).toBe('fireplace');
+
+    // Move a supported animated prop onto the mezzanine loft (study_desk host).
+    const teaOnLoft = resolveSunlitHub(edits(
+      placed('coffee_table_tea', 0, 0, { level_id: 'mezzanine', host_key: 'a:study_desk' }),
+    ));
+    const tea = objectOf(teaOnLoft, 'coffee_table_tea');
+    expect(tea.levelId).toBe('mezzanine');
+    expect(tea.parentId).toBe('study_desk');
+    expect(tea.animation).toEqual(objectOf(hub, 'coffee_table_tea').animation);
+  });
+
+  it('drops animation when stored or permanently deleted and restores it when placed back', () => {
+    const storedRoom = resolveSunlitHub(edits(stored('fireplace'), stored('espresso_machine')));
+    expect(ids(storedRoom).has('fireplace')).toBe(false);
+    expect(ids(storedRoom).has('mantel_candles')).toBe(false);
+    expect(ids(storedRoom).has('espresso_machine')).toBe(false);
+
+    const restoredRoom = resolveSunlitHub(edits(
+      { object_id: 'fireplace', state: 'default', revision: 2 },
+      { object_id: 'espresso_machine', state: 'default', revision: 2 },
+    ));
+    expect(objectOf(restoredRoom, 'fireplace').animation).toEqual(objectOf(hub, 'fireplace').animation);
+    expect(objectOf(restoredRoom, 'mantel_candles').animation).toEqual(objectOf(hub, 'mantel_candles').animation);
+    expect(objectOf(restoredRoom, 'espresso_machine').animation).toEqual(objectOf(hub, 'espresso_machine').animation);
+
+    const deletedRoom = resolveSunlitHub(without('fireplace', 'atrium_planter'));
+    expect(deletedRoom.layout.objects.some((o) => o.id === 'fireplace' || o.id === 'mantel_candles' || o.id === 'atrium_tree')).toBe(false);
   });
 });
