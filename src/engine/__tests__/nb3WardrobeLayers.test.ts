@@ -771,6 +771,8 @@ describe('lazy-loading NB3 layers in IsoRenderer and getNb3PreviewDataUrl', () =
             } else if (img.src === topUrl) {
               setPixel(pixels, NB3_CELL_WIDTH, 35, 58, [190, 50, 70, 255]);
               setPixel(pixels, NB3_CELL_WIDTH, 48, 65, [190, 50, 70, 255]);
+            } else if (img.src === urls.bottom) {
+              setPixel(pixels, NB3_CELL_WIDTH, 40, 105, [60, 60, 65, 255]);
             } else if (img.src === hairFrontUrl) {
               setPixel(pixels, NB3_CELL_WIDTH, 35, 58, [120, 78, 58, 255]);
             }

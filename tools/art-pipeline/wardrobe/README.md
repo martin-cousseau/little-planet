@@ -193,6 +193,7 @@ Each presentation (`male`, `female`) defines 12 per-cell entries in row-major or
 - **Overrides:**
   - `--extend-below N`: extends `top` downward past `waistY` (coats, tunics, dresses).
   - `--over-waist N`: extends `bottom` upward above `waistY` (high-waisted trousers, overalls).
+- **Automatic top hem:** When a base sheet is available, `--slot top` extraction follows the generated garment below the nominal cut. For each torso column it walks up to 8 px downward, never reaching `shoeTopY`, while the generated pixel is closer to the generated top's colors than to the lower body's colors, and it includes the dark outline of the hem. This preserves curved and slightly longer hems without copying the generated trousers or skirt, so the top can be combined with any bottom. Use `--extend-below N` for coats, tunics and dresses that extend further; automatic following then starts after that extension.
 - **Accessories (`--slot accessory`):** Extracted per cell via alpha + RGB Euclidean delta thresholding against the base sheet, 1 px rim-jitter filtering, pure-NumPy connected-component speckle removal, and 1 px dark outline recovery.
 - **Accessory ROI (`--roi eyes|head|torso|full`):** Limits that difference to one body zone, so small redraw differences elsewhere on the body (hands, hems, silhouette jitter) are not kept as accessory pixels.
   - `eyes`: rows from `neckY - 16` to `neckY - 4` (glasses, sunglasses). Keeps redraw
@@ -211,6 +212,10 @@ At runtime, `compositeNb3LayerBuffers` in `src/engine/nb3OutfitRecolor.ts` there
 1. Recolors the hair-style base sheet.
 2. Clears every pixel inside the `bottom` region when an NB3 bottom patch is loaded, and inside the `top` region when an NB3 top patch is loaded. Both regions are cleared **before** any patch is drawn, because clearing the top after pasting the bottom would remove bottom pixels in the waist overlap.
 3. Pastes layers in catalog order: bottom, top, shoes, hairFront, accessory.
+
+The female base skirt flares into the outer columns that the bottom region leaves untouched to preserve hands and sleeves. When an NB3 bottom is loaded, those skirt pixels and their outlines are also cleared, while the base hands and sleeves remain. If an NB3 top is combined with a legacy recolored bottom, remnants of the base top's curved hem just below the waist cut are replaced by the legacy bottom pixel directly beneath them, or cleared if that column has no bottom. The contact-sheet preview mirrors both steps.
+
+Redesigning an existing item keeps its catalog id: processing with the same id and `--update-catalog` attaches the new sheet to the existing entry, and rendering uses that sheet wherever the id is saved.
 
 The region masks are rebuilt at runtime from `src/data/wardrobeRegions.json`, which mirrors this directory's `regions.json` for both the `288×576` sheet and the `96×144` preview cell. Hair that falls over an erased region is restored by the `hairFront` matte (`public/assets/characters/wardrobe/hair-front/`), and the accessory is composited last so glasses stay visible over hair.
 

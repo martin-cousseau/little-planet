@@ -1,3 +1,4 @@
+import { getHairFrontSheetUrl } from '@/data/wardrobeCatalog';
 // @vitest-environment happy-dom
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -8,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   classifyNb3Pixel,
   clearNb3PreviewCache,
+  compositeNb3LayerBuffers,
   nb3OutfitCacheKey,
   recolorNb3Pixels,
   resolveNb3RecolorPalette,
@@ -630,22 +632,34 @@ describe('wardrobe preview layers', () => {
     return cell;
   }
 
-  /** Asserts that each layer of the avatar is painted, in the colors of the outfit. */
+  /** Asserts that each layer of the avatar is painted, using the redesigned garment sheets. */
   function expectDressed(pixels: Uint8ClampedArray | null, outfit: OutfitConfig, sheetUrl: string) {
     expect(pixels).not.toBeNull();
     const presentation = resolveNb3Presentation(outfit);
     const source = idleCell(sheetUrl);
-    const dressed = recolorNb3Pixels(
+    const prefix = '/assets/characters/wardrobe/' + presentation;
+    const top = idleCell(prefix + '_top_' + outfit.top + '_nb3_4x3.png');
+    const bottom = idleCell(prefix + '_bottom_' + outfit.bottom + '_nb3_4x3.png');
+    const hairFrontUrl = getHairFrontSheetUrl(outfit.hairStyle, presentation);
+    const hairFront = hairFrontUrl ? idleCell(hairFrontUrl) : null;
+    const dressed = compositeNb3LayerBuffers(
+      { hairBase: source, top, bottom, hairFront },
+      NB3_CELL_WIDTH,
+      NB3_CELL_HEIGHT,
+      resolveNb3RecolorPalette(outfit),
+    ).data;
+    const body = recolorNb3Pixels(
       new Uint8ClampedArray(source),
       NB3_CELL_WIDTH,
       NB3_CELL_HEIGHT,
       resolveNb3RecolorPalette(outfit),
     );
+    const same = (a: Uint8ClampedArray, b: Uint8ClampedArray, i: number) =>
+      [0, 1, 2, 3].every((channel) => a[i + channel] === b[i + channel]);
     const layers = { skin: 0, hair: 0, top: 0, bottom: 0, shoes: 0 };
     let wrong = 0;
     for (let i = 4; i < source.length; i += 4) {
-      if (source[i + 3] === 0) continue;
-      if ([0, 1, 2, 3].some((channel) => pixels![i + channel] !== dressed[i + channel])) {
+      if (!same(pixels!, dressed, i)) {
         wrong += 1;
         continue;
       }
@@ -653,12 +667,18 @@ describe('wardrobe preview layers', () => {
       const y = Math.floor(i / 4 / NB3_CELL_WIDTH);
       const hsl = rgbToHsl(source[i]!, source[i + 1]!, source[i + 2]!);
       const region = classifyNb3Pixel(presentation, x, y, 0, ...hsl);
-      if (region !== 'none') layers[region] += 1;
-      else if (y >= 124) layers.shoes += 1;
+      if ((region === 'skin' || region === 'hair') && source[i + 3] !== 0 && same(pixels!, body, i)) {
+        layers[region] += 1;
+      }
+      if (top[i + 3] === 255 && same(pixels!, top, i)) layers.top += 1;
+      else if (bottom[i + 3] === 255 && same(pixels!, bottom, i)) {
+        if (y >= 124) layers.shoes += 1;
+        else layers.bottom += 1;
+      }
     }
     expect(wrong).toBe(0);
     for (const [layer, count] of Object.entries(layers)) {
-      expect(count, `${layer} pixels`).toBeGreaterThan(80);
+      expect(count, layer + ' pixels').toBeGreaterThan(80);
     }
     expect([...pixels!.subarray(0, 4)], 'accessory').toEqual([1, 2, 3, 255]);
   }

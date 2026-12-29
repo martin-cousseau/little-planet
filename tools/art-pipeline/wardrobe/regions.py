@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections import deque
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -755,6 +756,82 @@ def _nearest_color_distance(rgb: np.ndarray, palette: np.ndarray) -> np.ndarray:
         return np.full(rgb.shape[:-1], 1e6, dtype=np.float32)
     delta = rgb.astype(np.float32)[..., None, :] - palette
     return np.sqrt((delta * delta).sum(axis=-1)).min(axis=-1)
+
+
+def female_skirt_flare_mask(
+    cell: np.ndarray,
+    row: int,
+    cell_region: Dict[str, Any],
+) -> np.ndarray:
+    """Find female base-skirt pixels inside the outer columns reserved for hands.
+
+    The bottom region excludes those columns to preserve the base hands and sleeves,
+    but the base skirt flares into them. A breadth-first search assigns each remaining
+    pixel to the nearest upper-body seed (sleeve or hand) or central skirt seed.
+    Mirrors clearFemaleSkirtFlare in src/engine/nb3OutfitRecolor.ts.
+    """
+    h, s, l = rgb_to_hsl_numpy(cell[..., :3])
+    overlap = max(0, int(cell_region.get("overlapPx", 2)))
+    start = max(0, int(cell_region["waistY"]) - (overlap - overlap // 2))
+    end = min(CELL_H - 1, int(cell_region["handBottomY"]))
+    left = int(cell_region["leftArmMaxX"])
+    right = int(cell_region["rightArmMinX"])
+    y_min, y_max = max(0, start - 2), min(CELL_H - 1, end + 1)
+
+    alpha = cell[..., 3] > 0
+    yy, xx = np.indices((CELL_H, CELL_W))
+    light = alpha & (l >= 0.175)
+    hand = light & (yy >= 76) & (yy <= 104) & (
+        (hue_in_range(h, 10.0, 28.0) & (
+            ((l >= 0.64) & (s >= 0.56)) | ((l >= 0.50) & (s >= 0.46) & (h <= 25.0))
+        ))
+        | (((xx <= 32) | (xx >= 61)) & hue_in_range(h, 2.0, 27.0) & (l >= 0.36) & (s >= 0.26))
+    )
+    top = light & (yy >= 46) & (yy <= 92) & (
+        ((l >= 0.80) & hue_in_range(h, 24.0, 68.0))
+        | (hue_in_range(h, 22.0, 56.0) & (l >= 0.48) & (s <= 0.68))
+        | ((yy >= 50) & (yy <= 88) & (l >= 0.66) & (s <= 0.26))
+        | (
+            (yy >= 52) & (yy <= 90) & hue_in_range(h, 16.0, 44.0)
+            & (l >= 0.33) & (l < 0.50) & (s <= 0.38) & (not row >= 2 or yy > 66)
+        )
+    )
+    skirt = (
+        light & ~(hand | top)
+        & hue_in_range(h, 330.0, 32.0) & (s >= 0.15) & (l <= 0.42)
+    )
+
+    owner: Dict[Tuple[int, int], int] = {}
+    queue: deque[Tuple[int, int]] = deque()
+    bottom_seeds: List[Tuple[int, int]] = []
+    for y in range(y_min, y_max + 1):
+        for x in range(CELL_W):
+            outer = x <= left or x >= right
+            if hand[y, x] or top[y, x]:
+                owner[(y, x)] = 1
+                queue.append((y, x))
+            elif skirt[y, x] and not outer and start <= y <= end:
+                owner[(y, x)] = 2
+                bottom_seeds.append((y, x))
+    queue.extend(bottom_seeds)
+    while queue:
+        y, x = queue.popleft()
+        for dy, dx in ((0, -1), (0, 1), (-1, 0), (1, 0)):
+            ny, nx = y + dy, x + dx
+            if not (y_min <= ny <= y_max and 0 <= nx < CELL_W):
+                continue
+            if (ny, nx) in owner or not alpha[ny, nx]:
+                continue
+            if not (nx <= left or nx >= right):
+                continue
+            owner[(ny, nx)] = owner[(y, x)]
+            queue.append((ny, nx))
+
+    mask = np.zeros((CELL_H, CELL_W), dtype=bool)
+    for (y, x), value in owner.items():
+        if value == 2 and start <= y <= end and (x <= left or x >= right):
+            mask[y, x] = True
+    return mask
 
 
 def replace_legacy_top_remnants(
