@@ -378,5 +378,5 @@ describe('the toolbar and the palette', () => {
 
 it('keeps the player still in build mode', () => {
   const stage = readFileSync(path.resolve('src/components/WorldStage.tsx'), 'utf8');
-  expect(stage).toContain('if (!kiss.isMovementLocked() && !useBuildStore.getState().buildModeActive) {');
+  expect(stage).toContain('if (renderer.roomReady && !kiss.isMovementLocked() && !useBuildStore.getState().buildModeActive) {');
 });

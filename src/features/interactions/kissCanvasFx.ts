@@ -187,9 +187,8 @@ export function drawKissGlowBehind(
   midX: number,
   midY: number,
   sample: Pick<KissAnimationSample, 'haloAlpha'>,
-  occlusionScale = 1,
 ): void {
-  const alpha = clamp(sample.haloAlpha * occlusionScale, 0, 1);
+  const alpha = clamp(sample.haloAlpha, 0, 1);
   if (alpha <= 0.01) return;
   if (typeof ctx.createRadialGradient !== 'function' || typeof ctx.arc !== 'function') return;
 
@@ -325,13 +324,12 @@ export function drawKissParticles(
   midX: number,
   midY: number,
   sample: Pick<KissAnimationSample, 'particles'>,
-  occlusionScale = 1,
 ): void {
-  if (sample.particles.length === 0 || occlusionScale <= 0.01) return;
+  if (sample.particles.length === 0) return;
 
   const anchorY = midY - 116;
   for (const p of sample.particles) {
-    const alpha = clamp(p.alpha * occlusionScale, 0, 1);
+    const alpha = clamp(p.alpha, 0, 1);
     if (alpha <= 0.02) continue;
 
     ctx.save();

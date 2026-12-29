@@ -1,4 +1,4 @@
-import type { AABB3D, Direction8, Footprint, MapObjectAnchor, PlatePlacement, ScreenBounds } from './types';
+import type { AABB3D, Direction8, Footprint, MapObjectAnchor, ScreenBounds } from './types';
 
 /**
  * Little Planet v2 — 2:1 Isometric Projection Math
@@ -10,6 +10,8 @@ import type { AABB3D, Direction8, Footprint, MapObjectAnchor, PlatePlacement, Sc
 export const TILE_WIDTH = 64;
 export const TILE_HEIGHT = 32;
 export const ELEVATION_STEP_PX = 32;
+/** A tile is half a metre wide. In this projection a metre of height is as tall as this many steps. */
+export const ELEVATION_STEPS_PER_METRE = 2.4494897427831783;
 
 export const MIN_ZOOM = 0.55;
 export const MAX_ZOOM = 3;
@@ -98,26 +100,6 @@ export function worldToTile(point: Pick<WorldPoint, 'x' | 'y'>): ScreenPoint {
 /** The back corner of a tile. */
 export function tileToWorld(tileX: number, tileY: number, z = 0): WorldPoint {
   return { x: tileX, y: tileY, z };
-}
-
-/** World position, on the plane at elevation z, that a pixel of the painted plate shows. */
-export function plateToWorld(
-  pixel: ScreenPoint, { originX, originY, scale }: Pick<PlatePlacement, 'originX' | 'originY' | 'scale'>, z = 0,
-): WorldPoint {
-  return screenToWorld(pixel, { originX, originY, zoom: 1 / scale }, z);
-}
-
-/** The pixel of the painted plate that shows a world position. */
-export function worldToPlate(
-  point: WorldPoint, { originX, originY, scale }: Pick<PlatePlacement, 'originX' | 'originY' | 'scale'>,
-): ScreenPoint {
-  return worldToScreen(point, { originX, originY, zoom: 1 / scale });
-}
-
-export function plateToTile(
-  pixel: ScreenPoint, plate: Pick<PlatePlacement, 'originX' | 'originY' | 'scale'>, z = 0,
-): ScreenPoint {
-  return worldToTile(plateToWorld(pixel, plate, z));
 }
 
 export interface SpriteLayout {

@@ -25,6 +25,9 @@ export const PLACEMENT_REASONS: Record<Extract<PlacementCheck, { ok: false }>['r
   occupied: 'Something is already there.',
 };
 
+/** The column keeps two decimals. Rounding here keeps local and stored rows the same. */
+const roundElevation = (elevation: number) => Math.round(elevation * 100) / 100;
+
 /** Floor boards and rugs differ by a hair. A step does not. */
 const LEVEL_TOLERANCE = 0.15;
 
@@ -96,7 +99,41 @@ export function checkPlacement(
     host = table.placed;
   }
   // The column keeps two decimals. Rounding here keeps local and stored rows the same.
-  return { ok: true, elevation: Math.round(elevation * 100) / 100, ground, host };
+  return { ok: true, elevation: roundElevation(elevation), ground, host };
+
+}
+
+/**
+ * Puts every item at the height of the floor, or of the table, that is below it now.
+ * A stored height can be from before the floor was changed. This is only for showing:
+ * nothing is saved, and since the result depends on the tiles alone, both players see
+ * the same. Rows that already fit are returned as they are.
+ */
+export function settlePlacements<T extends Placed>(grid: WalkGrid, placements: T[]): T[] {
+  const groundBelow = (item: CatalogItem, placed: Placed) =>
+    Math.max(...tilesOf(item, placed.rotation, placed.tile_x, placed.tile_y)
+      .map((tile) => grid.tiles[tile.y]?.[tile.x]?.elevation ?? -Infinity));
+
+  let changed = false;
+  const settled = placements.map((placed) => {
+    const item = findCatalogItem(placed.catalog_item_id);
+    if (!item) return placed;
+    let height = groundBelow(item, placed);
+    if (item.stackable) {
+      // It can only share a tile with a table by standing on it. See `checkPlacement`.
+      for (const tile of tilesOf(item, placed.rotation, placed.tile_x, placed.tile_y)) {
+        for (const { placed: table, item: other } of occupants(placements, tile, placed.id)) {
+          if (other.layer !== item.layer || other.surface === undefined) continue;
+          height = Math.max(height, groundBelow(other, table) + other.surface);
+        }
+      }
+    }
+    const elevation = roundElevation(height);
+    if (!Number.isFinite(elevation) || elevation === placed.elevation) return placed;
+    changed = true;
+    return { ...placed, elevation };
+  });
+  return changed ? settled : placements;
 }
 
 /** Whether something stands on this item. It would be left floating in the air. */

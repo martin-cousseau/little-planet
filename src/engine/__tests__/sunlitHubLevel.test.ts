@@ -3,20 +3,16 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import assetsJson from '@/data/sunlitHubAssets.json';
 import levelJson from '@/data/sunlitHubLevel.json';
-import {
-  ATRIUM_PLATE, ATRIUM_PLATE_URL, ATRIUM_SPAWNS, ATRIUM_STATIONS, createAtriumWorld,
-  MODULAR_SUNLIT_HUB_DEFAULT, resolveModularHub,
-} from '../atriumWorld';
+import { ATRIUM_SPAWNS, createAtriumWorld } from '../atriumWorld';
 import { sortRenderables } from '../depthSort';
 import {
-  footprintToAABB, plateToTile, plateToWorld, screenToWorld, tileToWorld, uniformSpriteLayout,
-  worldToPlate, worldToScreen, type WorldPoint,
+  footprintToAABB, screenToWorld, tileToWorld, uniformSpriteLayout, worldToScreen, type WorldPoint,
 } from '../isoMath';
 import { ModularHubArt } from '../modularHubArt';
 import { canMoveBetween, findPath, getElevationAt, isWalkable, tileAt } from '../pathfinding';
 import { IsoRenderer } from '../renderer';
 import {
-  buildModularHub, deckId, loadSunlitHub, stairUnder, sunlitHubAssetsSchema, sunlitHubLevelSchema,
+  buildModularHub, deckId, loadSunlitHub, STATION_IDS, stairUnder, sunlitHubAssetsSchema, sunlitHubLevelSchema,
 } from '../sunlitHubLevel';
 import type { PlayerEntity, RenderableItem, WorldSceneState } from '../types';
 
@@ -24,7 +20,7 @@ const LOUNGE = 0.686;
 const MEZZANINE = 4.899;
 const TERRACE = -0.367;
 
-const { grid, layout, stations } = loadSunlitHub();
+const { grid, layout, stations, petAnchors } = loadSunlitHub();
 const [spawn] = ATRIUM_SPAWNS;
 
 /** A spot on every level, away from furniture. */
@@ -110,9 +106,19 @@ describe('Sunlit hub data', () => {
     expect(build(levelJson, assets)).toThrow();
   });
 
-  it('leaves every station where the painted hub has it', () => {
-    expect(stations.map(({ id, x, y }) => ({ id, x, y })))
-      .toEqual(ATRIUM_STATIONS.map(({ id, x, y }) => ({ id, x, y })));
+  it('rejects unknown stations, repeated pet anchors, and a scale that is not that of the engine', () => {
+    const issues = (edit: (level: typeof levelJson) => void) =>
+      sunlitHubLevelSchema.safeParse(editLevel(edit)).error?.issues.map(issue => issue.path.join('.'));
+    expect(issues((l) => { l.stations[0]!.id = 'nowhere'; })).toEqual(['stations.0.id']);
+    expect(issues((l) => { l.petAnchors[1]!.id = l.petAnchors[0]!.id; })).toHaveLength(1);
+    expect(issues((l) => { l.grid.elevationPerMetre = 2; })).toEqual(['grid.elevationPerMetre']);
+  });
+
+  it('has every station once, on open floor', () => {
+    expect(stations.map(({ id }) => id)).toEqual([...STATION_IDS]);
+    for (const { id, x, y, z } of stations) {
+      expect(isWalkable(grid, Math.floor(x), Math.floor(y), z), id).toBe(true);
+    }
   });
 });
 
@@ -208,19 +214,6 @@ describe('Projection', () => {
       expect(back.x).toBeCloseTo(x, 6);
       expect(back.y).toBeCloseTo(y, 6);
     }
-  });
-
-  it('maps pixels of the plate to the floor they show, on any level', () => {
-    for (const z of [TERRACE, 0, LOUNGE, MEZZANINE]) {
-      const point = { x: 12.25, y: 9.75, z };
-      const pixel = worldToPlate(point, ATRIUM_PLATE);
-      const back = plateToWorld(pixel, ATRIUM_PLATE, z);
-      expect(back.x).toBeCloseTo(point.x, 6);
-      expect(back.y).toBeCloseTo(point.y, 6);
-      expect(back.z).toBe(z);
-      expect(plateToTile(pixel, ATRIUM_PLATE, z)).toEqual({ x: 12, y: 9 });
-    }
-    expect(plateToWorld({ x: ATRIUM_PLATE.originX, y: ATRIUM_PLATE.originY }, ATRIUM_PLATE)).toEqual({ x: 0, y: 0, z: 0 });
   });
 
   it('stands bottom_center sprites on the front corner of the footprint', () => {
@@ -341,49 +334,19 @@ describe('Depth order', () => {
 });
 
 describe('createAtriumWorld', () => {
-  it('keeps the painted world when modular mode is off', () => {
-    expect(MODULAR_SUNLIT_HUB_DEFAULT).toBe(true);
-    const painted = createAtriumWorld({ modular: false });
-    const modular = createAtriumWorld({ modular: true });
-    expect(createAtriumWorld()).toEqual(modular);
-    expect(createAtriumWorld()).not.toEqual(painted);
-    expect(painted.scene.modularEnabled).toBeUndefined();
-    expect(painted.scene.modularLayout).toBeUndefined();
-    expect(painted.grid.under).toBeUndefined();
-    expect(painted.grid.maxStep).toBeUndefined();
-  });
-
-  it('swaps the collision with the room, and keeps static objects out of the furniture', () => {
-    const { scene, grid: derived } = createAtriumWorld({ modular: true });
-    expect(derived).toBe(grid);
-    expect(scene).toMatchObject({ modularEnabled: true, renderMode: 'shell_hybrid', cleanPlateUrl: ATRIUM_PLATE_URL, furniture: [] });
-    expect(scene.modularLayout).toBe(layout);
-  });
-
-  it('lets pets reach every place they like, in both rooms', () => {
-    for (const modular of [false, true]) {
-      const world = createAtriumWorld({ modular });
-      const lounge = world.petAnchors.find(a => a.id === 'lounge_rug_north')!;
-      const from = { x: 12.5, y: 30.5, z: LOUNGE };
-      expect(findPath(world.grid, from, lounge).length).toBeGreaterThan(0);
-      for (const { id, kind, x, y, z } of world.petAnchors) {
-        if (kind === 'perch') continue;
-        expect(isWalkable(world.grid, Math.floor(x), Math.floor(y), z), id).toBe(true);
-        if (id !== lounge.id && modular) expect(findPath(world.grid, lounge, { x, y, z }).length, id).toBeGreaterThan(0);
-      }
+  it('lets pets reach every place they like', () => {
+    const lounge = petAnchors.find(a => a.id === 'lounge_rug_north')!;
+    expect(findPath(grid, SPOTS.lounge, lounge).length).toBeGreaterThan(0);
+    for (const { id, kind, x, y, z } of petAnchors) {
+      if (kind === 'perch') continue;
+      expect(isWalkable(grid, Math.floor(x), Math.floor(y), z), id).toBe(true);
+      expect(getElevationAt(grid, x, y, z), id).toBeCloseTo(z, 6);
+      if (id !== lounge.id) expect(findPath(grid, lounge, { x, y, z }).length, id).toBeGreaterThan(0);
     }
   });
 
   it('starts everybody on a floor', () => {
     for (const { x, y, z } of ATRIUM_SPAWNS) expect(isWalkable(grid, Math.floor(x), Math.floor(y), z)).toBe(true);
-  });
-
-  it('reads the switch from the address', () => {
-    expect(resolveModularHub('?modular=1', false)).toBe(true);
-    expect(resolveModularHub('?modular=0', true)).toBe(false);
-    expect(resolveModularHub('?a=b', true)).toBe(true);
-    expect(resolveModularHub('', false)).toBe(false);
-    expect(resolveModularHub('?modular=yes', false)).toBe(false);
   });
 });
 
@@ -405,9 +368,9 @@ describe('Modular rendering', () => {
     };
   }
 
-  interface Setup { missing?: string; offscreen?: boolean; position?: WorldPoint }
+  interface Setup { offscreen?: boolean; position?: WorldPoint }
 
-  function setup({ missing, offscreen = true, position = spawn }: Setup = {}) {
+  function setup({ offscreen = true, position = spawn }: Setup = {}) {
     const ctx = context();
     const canvas = {
       clientWidth: 800, clientHeight: 600, getContext: () => ctx, getBoundingClientRect: () => ({ left: 0, top: 0 }),
@@ -418,19 +381,19 @@ describe('Modular rendering', () => {
       velocity: { vx: 0, vy: 0 }, action: 'idle', facing: 'S', animPhaseOffset: 0,
       outfit: { body: 'base', skin: 'base', pants: 'base', shoes: 'base', top: 'base', hair: null },
     };
-    const scene: WorldSceneState = { ...createAtriumWorld({ modular: true }).scene, players: [player] };
+    const scene: WorldSceneState = { ...createAtriumWorld().scene, players: [player] };
     const requested: string[] = [];
-    const onModularFailed = vi.fn();
-    let canvases = 0;
+    const onRoomStatus = vi.fn();
+    /** The longer side of every offscreen canvas. */
+    const canvases: number[] = [];
     const renderer = new IsoRenderer(canvas, scene, {
-      onModularFailed,
+      onRoomStatus,
       imageLoader: async (src) => {
         requested.push(src);
-        if (missing && src.endsWith(missing)) throw new Error(`404 ${src}`);
         return { src, width: 512, height: 512 } as HTMLImageElement;
       },
       canvasFactory: (width, height) => {
-        canvases++;
+        canvases.push(Math.max(width, height));
         const own = context();
         return offscreen ? { width, height, getContext: () => own } as unknown as HTMLCanvasElement : null;
       },
@@ -444,32 +407,25 @@ describe('Modular rendering', () => {
       return ctx.drawImage.mock.calls.map(([image]) => (image as { src?: string }).src);
     };
     const load = () => new Promise(resolve => setTimeout(resolve, 0));
-    return { ctx, renderer, frame, load, onModularFailed, requested, canvases: () => canvases };
+    return { ctx, renderer, frame, load, onRoomStatus, requested, canvases };
   }
 
-  it('falls back to the painted plate for good if one sprite cannot be loaded', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { renderer, frame, load, onModularFailed } = setup({ missing: layout.requiredUrls.at(-1)!, offscreen: false });
+  it('asks for every sprite once, and says when the room can be seen', async () => {
+    const { renderer, frame, load, requested, onRoomStatus } = setup();
     frame();
-    expect(onModularFailed).not.toHaveBeenCalled();
     await load();
-    for (let i = 0; i < 3; i++) {
-      const drawn = frame();
-      expect(drawn).toContain(ATRIUM_PLATE_URL);
-      expect(drawn.some(url => url?.includes('/hubs/sunlit/'))).toBe(false);
-    }
-    expect(onModularFailed).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 40; i++) frame();
+    expect(layout.requiredUrls.filter(url => requested.filter(src => src === url).length !== 1)).toEqual([]);
+    expect(onRoomStatus.mock.calls).toEqual([['loading'], ['ready']]);
     renderer.destroy();
   });
 
-  it('never draws the painting once every sprite is there', async () => {
-    const { ctx, renderer, frame, load, requested, onModularFailed } = setup();
+  it('never makes a canvas that is too large for a phone', async () => {
+    const { renderer, frame, load, canvases } = setup();
     await load();
-    for (let i = 0; i < 40; i++) expect(frame().some(url => url?.includes('sunlit-hub'))).toBe(false);
-    expect(requested).toEqual(expect.arrayContaining(layout.requiredUrls));
-    expect(ctx.fillRect).toHaveBeenCalled();
-    expect(onModularFailed).not.toHaveBeenCalled();
+    for (let i = 0; i < 40; i++) frame();
+    expect(Math.max(...canvases)).toBeLessThanOrEqual(2048);
+    expect(canvases.filter(side => side > 512)).toHaveLength(1);
     renderer.destroy();
   });
 
@@ -477,9 +433,9 @@ describe('Modular rendering', () => {
     const { ctx, renderer, frame, load, canvases } = setup();
     await load();
     for (let i = 0; i < 60; i++) frame();
-    const before = canvases();
+    const before = canvases.length;
     const sprites = frame().filter(url => url?.includes('/hubs/sunlit/'));
-    expect(canvases()).toBe(before);
+    expect(canvases).toHaveLength(before);
     expect(sprites.length).toBeLessThan(layout.objects.length / 3);
     expect(ctx.save.mock.calls.length).toBe(ctx.restore.mock.calls.length);
     renderer.destroy();
@@ -493,8 +449,10 @@ describe('Modular rendering', () => {
     renderer.destroy();
   });
 
-  it('picks the floor that is seen, above and below the mezzanine', () => {
-    const { renderer } = setup();
+  it('picks the floor that is seen, above and below the mezzanine', async () => {
+    const { renderer, frame, load } = setup();
+    await load();
+    frame();
     const pick = (point: WorldPoint) => renderer.pickTile(worldToScreen(point, renderer.camera));
     expect(pick(SPOTS.mezzanine)).toMatchObject({ x: 12, y: 13, z: expect.closeTo(MEZZANINE, 3) });
     expect(pick(SPOTS.ground)).toMatchObject({ x: 20, y: 26, z: 0 });

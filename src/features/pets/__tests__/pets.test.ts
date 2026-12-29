@@ -16,7 +16,7 @@ import { mockProxy, SCOPE, type Call } from '../../shared/__tests__/server';
 import { createPetStore, PET_HOME, PET_NAME_MAX, usePetStore, type PendingAdoptionStorage } from '../petStore';
 import { findCoat, PET_CANVAS, PET_SPECIES, petSprite, type PetPose } from '../species';
 
-const { grid } = createAtriumWorld();
+const { grid, petAnchors } = createAtriumWorld();
 const store = usePetStore.getState;
 const POSES: PetPose[] = ['idle', 'happy', 'rest', 'walk-a', 'walk-b'];
 
@@ -572,12 +572,12 @@ describe('store', () => {
 
 describe('roaming', () => {
   const born = (id: string, species: PetSpecies = 'cat', at = PET_HOME, energy = 80) =>
-    createPetAiState({ id, species, ...at, mood: 'happy', energy }, grid);
+    createPetAiState({ id, species, ...at, mood: 'happy', energy }, grid, petAnchors);
 
   function run(start: PetAiState, seconds: number, visit: (now: PetAiState, before: PetAiState) => void, floor = grid) {
     let state = start;
     for (let t = 0; t < seconds; t += 1 / 20) {
-      const next = stepPetAi(state, 1 / 20, { grid: floor, players: [] });
+      const next = stepPetAi(state, 1 / 20, { grid: floor, players: [], anchors: petAnchors });
       visit(next, state);
       state = next;
     }
@@ -619,7 +619,7 @@ describe('roaming', () => {
 
   it('loses energy while walking', () => {
     const walking = applyPetCall(born('w', 'dog'), grid, { x: 28.5, y: 27.5 });
-    expect(stepPetAi(walking, 0.25, { grid, players: [] }).energy).toBeLessThan(walking.energy);
+    expect(stepPetAi(walking, 0.25, { grid, players: [], anchors: petAnchors }).energy).toBeLessThan(walking.energy);
   });
 
   it('stops for a pat, glows, and then is happy', () => {

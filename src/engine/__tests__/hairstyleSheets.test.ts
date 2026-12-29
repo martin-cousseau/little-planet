@@ -568,7 +568,6 @@ describe('NB3 hairstyle caching, graceful fallback, and async upgrade', () => {
 
     const scene: WorldSceneState = {
       hubId: 'hairstyle-upgrade-test',
-      renderMode: 'modular_grid',
       gridWidth: 4,
       gridHeight: 4,
       floorHeightmap: Array.from({ length: 4 }, () => Array(4).fill(0)),

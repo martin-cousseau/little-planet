@@ -44,8 +44,8 @@ export interface PetSoundEvent {
 
 export interface PetSimulationOptions {
   baseGrid: WalkGrid;
-  /** Favorite spots and perches. Those of the painted hub if omitted. */
-  anchors?: readonly PetAnchorPoint[];
+  /** Favorite spots and perches. */
+  anchors: readonly PetAnchorPoint[];
   onRemovePet: (petId: string) => void;
   /** Called once when a death sequence finishes; falls back to `onRemovePet` if omitted. */
   onCompleteDeath?: (petId: string) => void;
@@ -226,9 +226,11 @@ export class PetSimulationController {
 
       if (!this.deathMachine.isDying(petId)) {
         const initialElapsedMs = Math.max(0, effectiveServerNowMs - record.dyingAtMs);
-        runtime.state = freezePetForDeath(runtime.state, this.effectiveGrid, {
+        runtime.state = freezePetForDeath(runtime.state, {
           x: record.tileX,
           y: record.tileY,
+          grid: this.effectiveGrid,
+          anchors: this.options.anchors,
         });
         this.syncedDeathIds.add(petId);
         this.syncedDeathCoords.set(petId, { x: record.tileX, y: record.tileY });
@@ -248,9 +250,11 @@ export class PetSimulationController {
           prevCoords.x !== record.tileX ||
           prevCoords.y !== record.tileY
         ) {
-          runtime.state = freezePetForDeath(runtime.state, this.effectiveGrid, {
+          runtime.state = freezePetForDeath(runtime.state, {
             x: record.tileX,
             y: record.tileY,
+            grid: this.effectiveGrid,
+            anchors: this.options.anchors,
           });
           this.syncedDeathCoords.set(petId, { x: record.tileX, y: record.tileY });
         }

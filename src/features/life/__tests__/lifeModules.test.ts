@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SUNLIT_STATIONS } from '@/engine/sunlitHubData';
+import { loadSunlitHub } from '@/engine/sunlitHubLevel';
 import { mockProxy, SCOPE, type Call } from '../../shared/__tests__/server';
 import { createSyncQueue, revertRow } from '../../shared/sync';
 import { nearestStation, STATION_ACTIONS } from '../../stations';
@@ -354,8 +354,10 @@ describe('cycle math', () => {
 });
 
 describe('stations', () => {
+  const { stations } = loadSunlitHub();
+
   it('every station opens its module', () => {
-    expect(SUNLIT_STATIONS.map(({ id, x, y, z }) => {
+    expect(stations.map(({ id, x, y, z }) => {
       const found = nearestStation({ x, y, z })!;
       const { panel, tab } = STATION_ACTIONS[found];
       return [id, found, tab ?? panel];
@@ -371,7 +373,7 @@ describe('stations', () => {
 
   it('stays quiet away from them, and on another floor', () => {
     expect(nearestStation({ x: 20.5, y: 22.5, z: 0 })).toBeNull();
-    const desk = SUNLIT_STATIONS.find((station) => station.id === 'goals_desk')!;
+    const desk = stations.find((station) => station.id === 'goals_desk')!;
     expect(nearestStation({ x: desk.x, y: desk.y, z: 0 })).toBeNull();
   });
 });

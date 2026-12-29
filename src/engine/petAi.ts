@@ -10,21 +10,24 @@ import type {
 export const LOVED_SECONDS = 6;
 export const DYING_SETTLE_SECONDS = 0.15;
 
-export type PetAnchorTag =
-  | 'sunspot'
-  | 'fireplace_rug'
-  | 'conservatory_bay'
-  | 'atrium_floor'
-  | 'terrace'
-  | 'mezzanine'
-  | 'botanical'
-  | 'lounge_rug'
-  | 'lounge_perimeter'
-  | 'doorway'
-  | 'olive_tree'
-  | 'mezz_railing'
-  | 'bookshelf'
-  | 'conservatory_sill';
+export const PET_ANCHOR_TAGS = [
+  'sunspot',
+  'fireplace_rug',
+  'conservatory_bay',
+  'atrium_floor',
+  'terrace',
+  'mezzanine',
+  'botanical',
+  'lounge_rug',
+  'lounge_perimeter',
+  'doorway',
+  'olive_tree',
+  'mezz_railing',
+  'bookshelf',
+  'conservatory_sill',
+] as const;
+
+export type PetAnchorTag = (typeof PET_ANCHOR_TAGS)[number];
 
 export interface PetAnchorPoint {
   id: string;
@@ -33,8 +36,6 @@ export interface PetAnchorPoint {
   y: number;
   /** Exact surface elevation in engine elevation steps. */
   z: number;
-  /** Floor-band elevation for 16-bit depth-map comparison. */
-  depthBaseZ: number;
   kind: 'walkable' | 'perch';
   /** Preferred resting facing when settled on this anchor. */
   facing: Direction8;
@@ -52,15 +53,13 @@ export interface PetStepContext {
   grid: WalkGrid;
   /** Active players in the room (local + partner) for social species (dog, shiba). */
   players: readonly PetPlayerRef[];
-  /** Optional custom anchor set (defaults to SUNLIT_PET_ANCHORS). */
-  anchors?: readonly PetAnchorPoint[];
+  /** The favorite spots and perches of the room. */
+  anchors: readonly PetAnchorPoint[];
 }
 
 export interface FlightArc {
   from: WorldPoint;
   to: WorldPoint;
-  fromDepthBaseZ: number;
-  toDepthBaseZ: number;
   /** Peak added Z height (in elevation steps) above linear interpolation. */
   peakArcZ: number;
   durationSec: number;
@@ -82,7 +81,6 @@ export interface PetAiState {
   position: WorldPoint;
   groundZ: number;
   arcOffsetZ: number;
-  depthBaseZ: number;
   isPerched: boolean;
   perchAnchorId: string | null;
   facing: Direction8;
@@ -119,52 +117,6 @@ export interface PetAiState {
   called: boolean;
   seed: number;
 }
-
-/**
- * Verified walkable floor anchors (26) and elevated architectural owl perches (10)
- * for the Sunlit Conservatory & Coffee Loft (44x36 grid).
- */
-export const SUNLIT_PET_ANCHORS: readonly PetAnchorPoint[] = [
-  // Ground & Mezzanine Walkable Anchors
-  { id: 'fireplace_rug', label: 'Fireplace Hearth Rug', x: 4.5, y: 28.5, z: 0.764, depthBaseZ: 0.764, kind: 'walkable', facing: 'SE', tags: ['sunspot', 'fireplace_rug', 'lounge_rug'] },
-  { id: 'lounge_rug_south', label: 'Cozy Lounge Rug South', x: 8.5, y: 30.5, z: 0.772, depthBaseZ: 0.772, kind: 'walkable', facing: 'SW', tags: ['sunspot', 'lounge_rug'] },
-  { id: 'lounge_rug_north', label: 'Lounge Rug North', x: 8.5, y: 26.5, z: 0.772, depthBaseZ: 0.772, kind: 'walkable', facing: 'SE', tags: ['lounge_rug'] },
-  { id: 'lounge_rug_east', label: 'Lounge Rug East Edge', x: 12.5, y: 28.5, z: 0.754, depthBaseZ: 0.754, kind: 'walkable', facing: 'E', tags: ['lounge_rug'] },
-  { id: 'conservatory_sunbeam_n', label: 'Conservatory Sunbeam North', x: 23.5, y: 3.5, z: 0.059, depthBaseZ: 0.059, kind: 'walkable', facing: 'SW', tags: ['sunspot', 'conservatory_bay'] },
-  { id: 'conservatory_sunbeam_e', label: 'Conservatory Sunbeam East', x: 26.5, y: 5.5, z: 0.049, depthBaseZ: 0.049, kind: 'walkable', facing: 'S', tags: ['sunspot', 'conservatory_bay'] },
-  { id: 'conservatory_planter_edge', label: 'Conservatory Planter Edge', x: 21.5, y: 5.5, z: 0.049, depthBaseZ: 0.049, kind: 'walkable', facing: 'SE', tags: ['botanical', 'conservatory_bay'] },
-  { id: 'mezz_sunbeam', label: 'Mezzanine Window Sunbeam', x: 7.5, y: 4.5, z: 4.899, depthBaseZ: 4.899, kind: 'walkable', facing: 'SE', tags: ['sunspot', 'mezzanine'] },
-  { id: 'mezz_landing', label: 'Mezzanine Stair Landing', x: 12.5, y: 15.5, z: 4.899, depthBaseZ: 4.899, kind: 'walkable', facing: 'S', tags: ['mezzanine'] },
-  { id: 'mezz_desk_floor', label: 'Mezzanine Study Desk Floor', x: 10.5, y: 10.5, z: 4.899, depthBaseZ: 4.899, kind: 'walkable', facing: 'SE', tags: ['mezzanine'] },
-  { id: 'atrium_center', label: 'Central Atrium Honey-Oak Floor', x: 20.5, y: 22.5, z: 0.049, depthBaseZ: 0.049, kind: 'walkable', facing: 'SE', tags: ['atrium_floor'] },
-  { id: 'atrium_east', label: 'East Atrium Open Floor', x: 28.5, y: 21.5, z: 0.049, depthBaseZ: 0.049, kind: 'walkable', facing: 'SW', tags: ['atrium_floor'] },
-  { id: 'coffee_bar_front', label: 'Espresso Bar Front', x: 30.5, y: 16.5, z: 0.049, depthBaseZ: 0.049, kind: 'walkable', facing: 'W', tags: ['atrium_floor'] },
-  { id: 'entry_arch_center', label: 'Garden Entrance Archway', x: 23.5, y: 34.5, z: 0.049, depthBaseZ: 0.049, kind: 'walkable', facing: 'N', tags: ['terrace', 'doorway'] },
-  { id: 'entry_terrace_west', label: 'West Entry Terrace', x: 16.5, y: 33.5, z: 0.0, depthBaseZ: 0.0, kind: 'walkable', facing: 'SE', tags: ['terrace'] },
-  { id: 'botanical_south', label: 'Botanical Planter South', x: 23.5, y: 17.5, z: 0.059, depthBaseZ: 0.059, kind: 'walkable', facing: 'S', tags: ['botanical', 'atrium_floor'] },
-  { id: 'botanical_west', label: 'Botanical Planter West', x: 18.5, y: 14.5, z: 0.0, depthBaseZ: 0.0, kind: 'walkable', facing: 'SE', tags: ['botanical'] },
-  { id: 'botanical_east', label: 'Botanical Planter East', x: 28.5, y: 13.5, z: 0.0, depthBaseZ: 0.0, kind: 'walkable', facing: 'SW', tags: ['botanical'] },
-  { id: 'conservatory_floor_n', label: 'Conservatory Bay Floor', x: 24.5, y: 2.5, z: 0.049, depthBaseZ: 0.049, kind: 'walkable', facing: 'S', tags: ['conservatory_bay'] },
-  { id: 'doorway_west', label: 'Doorway Perimeter West', x: 18.5, y: 33.5, z: 0.0, depthBaseZ: 0.0, kind: 'walkable', facing: 'E', tags: ['doorway', 'lounge_perimeter'] },
-  { id: 'doorway_east', label: 'Doorway Perimeter East', x: 29.5, y: 33.5, z: 0.0, depthBaseZ: 0.0, kind: 'walkable', facing: 'W', tags: ['doorway', 'lounge_perimeter'] },
-  { id: 'lounge_north_edge', label: 'Lounge Platform North Rim', x: 12.5, y: 23.5, z: 0.686, depthBaseZ: 0.686, kind: 'walkable', facing: 'SW', tags: ['lounge_perimeter'] },
-  { id: 'lounge_bookshelf_front', label: 'Lounge Bookshelf Front', x: 4.5, y: 24.5, z: 0.686, depthBaseZ: 0.686, kind: 'walkable', facing: 'SE', tags: ['lounge_perimeter'] },
-  { id: 'lounge_sw_corner', label: 'Lounge South-West Corner', x: 3.5, y: 33.5, z: 0.686, depthBaseZ: 0.686, kind: 'walkable', facing: 'NE', tags: ['lounge_perimeter'] },
-  { id: 'atrium_se_perimeter', label: 'South-East Perimeter Wall', x: 36.5, y: 25.5, z: 0.0, depthBaseZ: 0.0, kind: 'walkable', facing: 'NW', tags: ['lounge_perimeter'] },
-  { id: 'atrium_ne_perimeter', label: 'North-East Perimeter Walk', x: 36.5, y: 5.5, z: 0.0, depthBaseZ: 0.0, kind: 'walkable', facing: 'SW', tags: ['lounge_perimeter'] },
-
-  // Elevated Architectural Perch Anchors (Owl)
-  { id: 'perch_olive_bough_w', label: 'Olive Tree West Bough', x: 23.1, y: 13.1, z: 5.15, depthBaseZ: 0.0, kind: 'perch', facing: 'SE', tags: ['olive_tree'] },
-  { id: 'perch_olive_bough_e', label: 'Olive Tree East Bough', x: 24.1, y: 12.5, z: 4.9, depthBaseZ: 0.0, kind: 'perch', facing: 'SW', tags: ['olive_tree'] },
-  { id: 'perch_olive_rim', label: 'Olive Planter Limestone Rim', x: 23.6, y: 15.2, z: 1.86, depthBaseZ: 0.0, kind: 'perch', facing: 'S', tags: ['olive_tree'] },
-  { id: 'perch_mezz_rail_e', label: 'Mezzanine East Balustrade', x: 15.76, y: 9.0, z: 7.3, depthBaseZ: 4.899, kind: 'perch', facing: 'SE', tags: ['mezz_railing'] },
-  { id: 'perch_mezz_rail_corner', label: 'Mezzanine Corner Post', x: 15.76, y: 16.9, z: 7.3, depthBaseZ: 4.899, kind: 'perch', facing: 'S', tags: ['mezz_railing'] },
-  { id: 'perch_mezz_rail_s', label: 'Mezzanine South Balustrade', x: 6.0, y: 16.9, z: 7.3, depthBaseZ: 4.899, kind: 'perch', facing: 'SW', tags: ['mezz_railing'] },
-  { id: 'perch_lounge_bookshelf', label: 'Lounge Bookshelf Crown', x: 2.3, y: 23.8, z: 7.05, depthBaseZ: 0.686, kind: 'perch', facing: 'SE', tags: ['bookshelf'] },
-  { id: 'perch_mezz_bookshelf', label: 'Mezzanine Bookshelf Crown', x: 2.1, y: 10.8, z: 10.78, depthBaseZ: 4.899, kind: 'perch', facing: 'SE', tags: ['bookshelf'] },
-  { id: 'perch_conservatory_sill_w', label: 'Conservatory Sill West', x: 21.5, y: 0.5, z: 1.91, depthBaseZ: 0.0, kind: 'perch', facing: 'SE', tags: ['conservatory_sill'] },
-  { id: 'perch_conservatory_sill_e', label: 'Conservatory Sill East', x: 26.5, y: 0.5, z: 1.91, depthBaseZ: 0.0, kind: 'perch', facing: 'SW', tags: ['conservatory_sill'] },
-];
 
 const FOX_PERIMETER_RING: readonly string[] = [
   'doorway_west',
@@ -348,7 +300,6 @@ function findPoliteOffsetTile(
 function startFlightArc(
   state: PetAiState,
   to: WorldPoint,
-  toDepthBaseZ: number,
   targetAnchorId: string | null,
   landingIsPerch: boolean,
   called = false,
@@ -374,8 +325,6 @@ function startFlightArc(
     flight: {
       from,
       to,
-      fromDepthBaseZ: state.depthBaseZ,
-      toDepthBaseZ,
       peakArcZ,
       durationSec,
       elapsedSec: 0,
@@ -390,7 +339,7 @@ function startFlightArc(
 export function createPetAiState(
   pet: { id: string; species: PetSpecies; x: number; y: number; mood: PetMood; energy: number },
   grid: WalkGrid,
-  anchors: readonly PetAnchorPoint[] = SUNLIT_PET_ANCHORS,
+  anchors: readonly PetAnchorPoint[],
 ): PetAiState {
   const [roll, s1] = random(seedOf(pet.id));
   const [dirRoll, s2] = random(s1);
@@ -399,7 +348,6 @@ export function createPetAiState(
 
   // If an owl was saved near an elevated perch off the walkable floor, snap to that perch.
   let position = nearestWalkable(grid, pet.x, pet.y) ?? { x: pet.x, y: pet.y, z: 0 };
-  let depthBaseZ = position.z;
   let isPerched = false;
   let perchAnchorId: string | null = null;
   let routineState: PetRoutineState = 'idle';
@@ -415,7 +363,6 @@ export function createPetAiState(
     }
     if (bestPerch) {
       position = { x: bestPerch.anchor.x, y: bestPerch.anchor.y, z: bestPerch.anchor.z };
-      depthBaseZ = bestPerch.anchor.depthBaseZ;
       isPerched = true;
       perchAnchorId = bestPerch.anchor.id;
       routineState = 'perch';
@@ -428,7 +375,6 @@ export function createPetAiState(
     position,
     groundZ: position.z,
     arcOffsetZ: 0,
-    depthBaseZ,
     isPerched,
     perchAnchorId,
     facing,
@@ -501,7 +447,7 @@ export function applyPetCall(
       findPoliteOffsetTile(grid, state.position, { x: target.x, y: target.y, z: target.z ?? 0 }) ??
       nearestWalkable(grid, target.x, target.y, target.z);
     if (!landing) return state;
-    return startFlightArc(state, landing, landing.z, null, false, true);
+    return startFlightArc(state, landing, null, false, true);
   }
 
   const fullPath = findPath(grid, state.position, target, { allowNearestReachable: true });
@@ -552,26 +498,24 @@ export function applyPetCall(
 /** Freezes horizontal motion immediately when the 3-stage Grim Reaper death sequence starts. */
 export function freezePetForDeath(
   state: PetAiState,
-  grid?: WalkGrid,
-  target?: { x: number; y: number },
-  anchors: readonly PetAnchorPoint[] = SUNLIT_PET_ANCHORS,
+  /** Where both players agree that it happens. Right where the pet is if omitted. */
+  synced?: { x: number; y: number; grid: WalkGrid; anchors: readonly PetAnchorPoint[] },
 ): PetAiState {
-  if (state.routineState === 'dying' && !target) return state;
+  if (state.routineState === 'dying' && !synced) return state;
 
   let position = state.position;
   let groundZ = state.groundZ;
-  let depthBaseZ = state.depthBaseZ;
   let isPerched = state.isPerched;
   let perchAnchorId = state.perchAnchorId;
   let arcOffsetZ = state.arcOffsetZ;
 
-  if (target) {
+  if (synced) {
     let matchedPerch: PetAnchorPoint | null = null;
     if (state.species === 'owl') {
       let bestDist = 1.2;
-      for (const anchor of anchors) {
+      for (const anchor of synced.anchors) {
         if (anchor.kind !== 'perch') continue;
-        const dist = Math.hypot(anchor.x - target.x, anchor.y - target.y);
+        const dist = Math.hypot(anchor.x - synced.x, anchor.y - synced.y);
         if (dist <= bestDist) {
           bestDist = dist;
           matchedPerch = anchor;
@@ -581,25 +525,22 @@ export function freezePetForDeath(
 
     if (matchedPerch) {
       groundZ = matchedPerch.z;
-      depthBaseZ = matchedPerch.depthBaseZ;
       isPerched = true;
       perchAnchorId = matchedPerch.id;
     } else {
-      groundZ = grid ? getElevationAt(grid, target.x, target.y, state.groundZ) : state.groundZ;
-      depthBaseZ = groundZ;
+      groundZ = getElevationAt(synced.grid, synced.x, synced.y, state.groundZ);
       isPerched = false;
       perchAnchorId = null;
     }
 
     arcOffsetZ = 0;
-    position = { x: target.x, y: target.y, z: groundZ };
+    position = { x: synced.x, y: synced.y, z: groundZ };
   }
 
   return {
     ...state,
     position,
     groundZ,
-    depthBaseZ,
     isPerched,
     perchAnchorId,
     arcOffsetZ,
@@ -633,7 +574,6 @@ export function unfreezePetFromDeath(state: PetAiState, grid: WalkGrid): PetAiSt
     ...state,
     position: landed,
     groundZ: landed.z,
-    depthBaseZ: state.isPerched ? state.depthBaseZ : landed.z,
     arcOffsetZ: 0,
     dyingInitialArcZ: 0,
     routineState: state.isPerched ? 'perch' : 'idle',
@@ -935,18 +875,18 @@ function chooseOwlNext(state: PetAiState, grid: WalkGrid, anchors: readonly PetA
     // 70% perch-to-perch flutter, 30% swoop down to ground
     if (roll < 0.7 && otherPerches.length > 0) {
       const [target, s2] = pickFrom(seed, otherPerches);
-      return startFlightArc({ ...state, seed: s2 }, { x: target.x, y: target.y, z: target.z }, target.depthBaseZ, target.id, true);
+      return startFlightArc({ ...state, seed: s2 }, { x: target.x, y: target.y, z: target.z }, target.id, true);
     }
     const landingPool = groundSpots.length > 0 ? groundSpots : anchorsForGrid(grid, anchors, 'walkable');
     if (landingPool.length > 0) {
       const [ground, s2] = pickFrom(seed, landingPool);
       const gz = getElevationAt(grid, ground.x, ground.y, ground.z);
-      return startFlightArc({ ...state, seed: s2 }, { x: ground.x, y: ground.y, z: gz }, gz, ground.id, false);
+      return startFlightArc({ ...state, seed: s2 }, { x: ground.x, y: ground.y, z: gz }, ground.id, false);
     }
     // Custom tiny grid without ground anchors -> flutter to nearest walkable tile
     const fallback = nearestWalkable(grid, state.position.x, state.position.y);
     if (fallback) {
-      return startFlightArc({ ...state, seed }, fallback, fallback.z, null, false);
+      return startFlightArc({ ...state, seed }, fallback, null, false);
     }
   }
 
@@ -956,7 +896,7 @@ function chooseOwlNext(state: PetAiState, grid: WalkGrid, anchors: readonly PetA
   if (perches.length > 0 && (roll < 0.75 || state.lastAnchorId === 'owl_ground_hop')) {
     const otherPerches = perches.filter((p) => p.id !== state.lastAnchorId);
     const [target, s2] = pickFrom(seed, otherPerches.length > 0 ? otherPerches : perches);
-    return startFlightArc({ ...state, seed: s2 }, { x: target.x, y: target.y, z: target.z }, target.depthBaseZ, target.id, true);
+    return startFlightArc({ ...state, seed: s2 }, { x: target.x, y: target.y, z: target.z }, target.id, true);
   }
 
   const local = findRandomLocalWalkable(grid, state.position, seed, 2, 4, 8);
@@ -1248,7 +1188,7 @@ function chooseFoxNext(state: PetAiState, grid: WalkGrid, anchors: readonly PetA
 }
 
 function decideNext(state: PetAiState, ctx: PetStepContext): PetAiState {
-  const anchors = ctx.anchors ?? SUNLIT_PET_ANCHORS;
+  const { anchors } = ctx;
   switch (state.species) {
     case 'cat':
       return chooseCatNext(state, ctx.grid, anchors);
@@ -1265,7 +1205,7 @@ function decideNext(state: PetAiState, ctx: PetStepContext): PetAiState {
 }
 
 function onGroundArrival(state: PetAiState, ctx: PetStepContext): PetAiState {
-  const anchors = ctx.anchors ?? SUNLIT_PET_ANCHORS;
+  const { anchors } = ctx;
   const anchor = state.pendingAnchorId
     ? anchors.find((a) => a.id === state.pendingAnchorId) ?? null
     : null;
@@ -1454,7 +1394,6 @@ function stepFlight(state: PetAiState, dt: number, ctx: PetStepContext): PetAiSt
   const y = lerp(flight.from.y, flight.to.y, s);
   const linearZ = lerp(flight.from.z, flight.to.z, s);
   const arcOffsetZ = 4 * flight.peakArcZ * t * (1 - t);
-  const depthBaseZ = lerp(flight.fromDepthBaseZ, flight.toDepthBaseZ, s);
   const facing = velocityToDirection8(flight.to.x - flight.from.x, flight.to.y - flight.from.y, state.facing);
   const energy = Math.max(0, state.energy - 0.55 * dt);
 
@@ -1464,7 +1403,6 @@ function stepFlight(state: PetAiState, dt: number, ctx: PetStepContext): PetAiSt
       position: { x, y, z: linearZ + arcOffsetZ },
       groundZ: linearZ,
       arcOffsetZ,
-      depthBaseZ,
       isPerched: false,
       facing,
       routineState: 'flutter',
@@ -1476,7 +1414,7 @@ function stepFlight(state: PetAiState, dt: number, ctx: PetStepContext): PetAiSt
   }
 
   // Land cleanly on target perch or walkable floor
-  const anchors = ctx.anchors ?? SUNLIT_PET_ANCHORS;
+  const { anchors } = ctx;
   const landedAnchor = flight.targetAnchorId
     ? anchors.find((a) => a.id === flight.targetAnchorId) ?? null
     : null;
@@ -1494,7 +1432,6 @@ function stepFlight(state: PetAiState, dt: number, ctx: PetStepContext): PetAiSt
       position: { ...flight.to },
       groundZ: flight.to.z,
       arcOffsetZ: 0,
-      depthBaseZ: flight.toDepthBaseZ,
       isPerched: true,
       perchAnchorId: flight.targetAnchorId,
       lastAnchorId: flight.targetAnchorId,
@@ -1521,7 +1458,6 @@ function stepFlight(state: PetAiState, dt: number, ctx: PetStepContext): PetAiSt
     position: { ...flight.to },
     groundZ: flight.to.z,
     arcOffsetZ: 0,
-    depthBaseZ: flight.toDepthBaseZ,
     isPerched: false,
     perchAnchorId: null,
     lastAnchorId: flight.targetAnchorId,
@@ -1609,7 +1545,6 @@ export function stepPetAi(state: PetAiState, dtSeconds: number, ctx: PetStepCont
       position: free,
       groundZ: free.z,
       arcOffsetZ: 0,
-      depthBaseZ: free.z,
       path: [],
       speed: 0,
       hop: null,
@@ -1783,7 +1718,6 @@ export function stepPetAi(state: PetAiState, dtSeconds: number, ctx: PetStepCont
   const step = stepPathFollower(next.position, next.path, dt, ctx.grid, next.speed);
   const groundZ = step.position.z;
   next.groundZ = groundZ;
-  next.depthBaseZ = groundZ;
   next.arcOffsetZ = step.arrived || burstFinished ? 0 : arcOffsetZ;
   next.position = { x: step.position.x, y: step.position.y, z: groundZ + next.arcOffsetZ };
   next.path = step.remainingPath;
@@ -1862,7 +1796,6 @@ export function toPetEntity(
     position: { ...state.position },
     groundZ: state.groundZ,
     arcOffsetZ: state.arcOffsetZ,
-    depthBaseZ: state.depthBaseZ,
     isPerched: state.isPerched,
     facing: state.facing,
     action: state.action,

@@ -2,6 +2,7 @@
 import { RouterContext } from 'next/dist/shared/lib/router-context.shared-runtime';
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createAtriumWorld } from '@/engine/atriumWorld';
 import { buildWalkGrid } from '@/engine/pathfinding';
 import { STATION_ACTIONS } from '@/features/stations';
 import { usePlanetRewardsStore } from '@/features/rewards/checkinRewards';
@@ -137,6 +138,16 @@ describe('Travel Planet Hub Switcher navigation and return lifecycle', () => {
       expect(window.sessionStorage.length).toBe(0);
     } finally {
       await view.unmount();
+    }
+  });
+
+  it('brings a player back to the floor below the mezzanine, not on top of it', () => {
+    const { grid } = createAtriumWorld();
+    const context = { userId: 'user-a', spaceId: 'space-a', worldId: 'world-a' };
+    for (const z of [0, 4.899]) {
+      rememberSunlitReturnPosition({ ...context, x: 12.5, y: 13.5, z, capturedAt: 1000 });
+      expect(consumeSunlitReturnPosition({ ...context, grid, nowMs: 2000 }))
+        .toEqual({ x: 12.5, y: 13.5, z: expect.closeTo(z, 3) });
     }
   });
 

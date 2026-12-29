@@ -1,13 +1,19 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAtriumWorld } from '@/engine/atriumWorld';
 import { worldToScreen, screenToWorld } from '@/engine/isoMath';
 import { deriveCamera } from '../../shared/worldView';
+import type { LayoutPlacement } from '../layoutContracts';
+import { FakeDatabase, LIVE_SCOPE, mockLayoutBackend, placed, testId } from './layoutBackend';
 import { useBuildStore } from '../buildStore';
 import { CATALOG, CATALOG_CATEGORIES, findCatalogItem, type Rotation } from '../catalog';
 import { furnitureArt } from '../furnitureArt';
-import { checkPlacement, depthOrder, originForTile, pickPlacementTile, withFurniture } from '../placement';
+import {
+  checkPlacement, depthOrder, originForTile, pickPlacementTile, settlePlacements, withFurniture, type Placed,
+} from '../placement';
+
+vi.mock('server-only', () => ({}));
 
 const { grid } = createAtriumWorld();
 const SOFA = 'lp2_linen_sofa';
@@ -225,6 +231,90 @@ describe('undo and cancel', () => {
     expect([store().stepBack(), store().moving]).toEqual([true, false]);
     expect([store().stepBack(), store().selectedPlacementId]).toEqual([true, null]);
     expect(store().stepBack()).toBe(false);
+  });
+});
+
+describe('settling on a floor that has changed', () => {
+  const row = (id: string, catalog_item_id: string, elevation: number, at = OPEN, rotation: Rotation = 0): Placed =>
+    ({ id, catalog_item_id, tile_x: at.x, tile_y: at.y, elevation, rotation });
+  const heights = (rows: readonly Placed[]) => Object.fromEntries(rows.map(({ id, elevation }) => [id, elevation]));
+  const LOUNGE = { x: 12, y: 30 };
+  /** Inside the back wall, where nothing can be placed any more. */
+  const WALL = { x: 20, y: 0 };
+
+  it('puts items on the floor, and small things on the table below them', () => {
+    const rows = [
+      row('lamp', LAMP, 1.64), row('table', TABLE, 0.69), row('sofa', SOFA, 0, LOUNGE), row('alone', LAMP, 0.3, { x: 26, y: 26 }),
+    ];
+    const settled = settlePlacements(grid, rows);
+    expect(heights(settled)).toEqual({ lamp: 0.95, table: 0, sofa: 0.69, alone: 0 });
+    expect(heights(settlePlacements(grid, [...rows].reverse()))).toEqual(heights(settled));
+    expect(rows[1]!.elevation).toBe(0.69);
+  });
+
+  it('keeps a lamp on its table when only one of them was saved on the new floor', () => {
+    for (const [lamp, table] of [[0.95, 0.69], [1.64, 0]] as const) {
+      expect(heights(settlePlacements(grid, [row('lamp', LAMP, lamp), row('table', TABLE, table)])))
+        .toEqual({ lamp: 0.95, table: 0 });
+    }
+  });
+
+  it('changes nothing the second time, and nothing that was placed here', () => {
+    const settled = settlePlacements(grid, [row('lamp', LAMP, 3), row('table', TABLE, 2)]);
+    expect(settlePlacements(grid, settled)).toBe(settled);
+    place(TABLE);
+    place(LAMP);
+    place(SOFA, LOUNGE.x, LOUNGE.y);
+    expect(store().placements).toHaveLength(3);
+    expect(settlePlacements(grid, store().placements)).toBe(store().placements);
+  });
+
+  /** Saved rows, as the shared layout stores them. */
+  const saved = (id: number, catalog_item_id: string, elevation: number, at = OPEN) =>
+    placed({ id: testId(id), catalog_item_id, tile_x: at.x, tile_y: at.y, elevation });
+  const savedHeights = (rows: readonly LayoutPlacement[]) =>
+    Object.fromEntries(rows.map(({ id, elevation }) => [id, elevation]));
+  const NAMES: Record<string, string> = { [testId(1)]: 'sofa', [testId(2)]: 'table' };
+  const byName = (rows: readonly LayoutPlacement[]) =>
+    Object.fromEntries(rows.map(({ id, elevation }) => [NAMES[id], elevation]));
+
+  let database: FakeDatabase;
+  beforeEach(() => {
+    ({ database } = mockLayoutBackend());
+  });
+  afterEach(() => {
+    store().reset();
+    vi.unstubAllGlobals();
+  });
+
+  it('happens on load, whichever of the floor and the furniture comes first, and is never saved', async () => {
+    database.furniture = [saved(1, SOFA, 0, LOUNGE), saved(2, TABLE, 0.69)];
+    await store().hydrate(LIVE_SCOPE);
+    expect(byName(store().placements)).toEqual({ sofa: 0.69, table: 0 });
+    await store().refresh();
+    expect(byName(store().placements)).toEqual({ sofa: 0.69, table: 0 });
+
+    store().reset();
+    useBuildStore.setState({ grid: null });
+    await store().hydrate(LIVE_SCOPE);
+    expect(byName(store().placements)).toEqual({ sofa: 0, table: 0.69 });
+    store().setGrid(grid);
+    expect(byName(store().placements)).toEqual({ sofa: 0.69, table: 0 });
+    expect(database.calls.every(({ name }) => name === 'get_world_layout')).toBe(true);
+    expect(savedHeights(database.furniture)).toEqual({ [testId(1)]: 0, [testId(2)]: 0.69 });
+  });
+
+  it('leaves items in a blocked spot where they are, to be selected and moved', async () => {
+    database.furniture = [saved(3, SOFA, 0, WALL)];
+    await store().hydrate(LIVE_SCOPE);
+    expect(checkPlacement(grid, [], findCatalogItem(SOFA)!, WALL.x, WALL.y, 0)).toMatchObject({ ok: false });
+    expect(only()).toMatchObject({ tile_x: WALL.x, tile_y: WALL.y });
+    store().selectPlacement(testId(3));
+    store().startMoving();
+    expect(store().moveSelectedTo(OPEN.x, OPEN.y)).toBe(true);
+    expect(only()).toMatchObject({ tile_x: OPEN.x, tile_y: OPEN.y, elevation: 0 });
+    await vi.waitFor(() =>
+      expect(database.calls.some(({ name }) => name === 'apply_world_layout_ops')).toBe(true));
   });
 });
 

@@ -4,7 +4,7 @@ Little Planet v2 adopts the open-source [`nb3-pixel-craft`](https://github.com/c
 
 - **Characters & Props:** `studio_64` (64×64 logical cells, 2×3 jewel eyes, warm plum `#2b1d20` 1px outline, `32 px = 1 m` 2:1 isometric projection).
 - **Multi-Species Pets:** `quad_pet_64` (parametric 4-legged sprites: cats, dogs, bunnies, foxes).
-- **Hub Architecture:** `shell_hybrid` Clean Plate + Top-Overlay foreground occlusion (no baked-in furniture—every interactive prop is a separate placeable sprite).
+- **Rooms:** One sprite per floor tile, wall bay, stair, railing and object, put together by a level file.
 
 ## Generation Modes
 
@@ -25,10 +25,9 @@ See [`manifest.json`](./manifest.json) for the exact Phase 0 deliverable list:
 - 1 blank 56-cell `studio_64` paper-doll body
 - 2 starter outfits
 - 2 starter `quad_pet_64` pets (Calico Cat, Shiba Inu)
-- University Coffee Atrium Clean Plate + Top-Overlay (`24×20` tiles, `768×432` logical px)
 - 15 core placeable furniture sprites with footprints and station bindings
 
-## Modular Sunlit Hub Assets
+## Sunlit Hub Assets
 
 ```bash
 python3 tools/art-pipeline/export-sunlit-assets.py --source path/to/art-workspace

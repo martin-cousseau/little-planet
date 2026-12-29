@@ -39,14 +39,14 @@ Before opening a PR, verify every item below:
 
 ## Strict Art Policy (Gemini / Nano Banana 3 Only)
 
-All repository and in-game art (hub plates, foreground occlusion overlays, character sheets, hair layers, furniture items, pet sprite sheets, UI emblems, and Travel Planet backdrops) **must come exclusively from Gemini / Nano Banana 3 (`nb3-pixel-craft`)**:
+All repository and in-game art (room tiles and objects, character sheets, hair layers, furniture items, pet sprite sheets, UI emblems, and Travel Planet backdrops) **must come exclusively from Gemini / Nano Banana 3 (`nb3-pixel-craft`)**:
 
 - **No other image generators:** Never generate, edit, or backfill repository art with any other AI image tool or model.
-- **Generate each item individually:** Every furniture item, pet sprite sheet, character/hair sheet, hub plate, or UI icon must be generated individually rather than packed into multi-item mashups.
+- **Generate each item individually:** Every furniture item, pet sprite sheet, character/hair sheet, room object, or UI icon must be generated individually rather than packed into multi-item mashups.
 - **Visual grammar:**
   - Characters & props: `studio_64` (`32 px = 1 m`, 2:1 orthographic isometric, warm plum `#2b1d20` outlines, zero mixels).
   - Pets: `quad_pet_64` (`4×4` sheets at `512×512`, `128×128` cells: rows `SE`/`SW`/`NW`/`NE`; cols idle / move A / move B / rest).
-  - Hubs: `shell_hybrid` clean plate + foreground occlusion rails + calibrated depth/walkability maps (see `tools/art-pipeline/sunlit-hub-greybox/`).
+  - Rooms: one sprite per floor tile, wall bay, stair, railing, and object, seen from the 2:1 isometric camera on a transparent background, with no floor or shadow baked in. The engine places, sorts, and shades them (see [Adding a New Room](#adding-a-new-room-hub)).
 - **Pipeline workflow:** Use [`cayden970207/nb3-pixel-craft`](https://github.com/cayden970207/nb3-pixel-craft) in Mode A (`GEMINI_API_KEY` in your local shell, never committed) or Mode B (Gemini Web, saving raw images to the gitignored `tools/art-pipeline/raw/` folder). See the [art pipeline guide](./tools/art-pipeline/README.md) for extraction. Check local Python dependencies with:
   ```bash
   python3 tools/art-pipeline/check_env.py
@@ -80,9 +80,13 @@ Every database change must live in a **new sequentially numbered migration** (`s
 
 ### Adding a New Room (Hub)
 
-1. **Art & geometry:** Produce the hub clean plate, foreground rails overlay, and depth/occlusion map via Gemini / Nano Banana 3 (see `tools/art-pipeline/sunlit-hub-greybox/` for the orthographic greybox reference workflow) and place tracked WebP/PNG outputs under `public/assets/hubs/`.
-2. **Pure engine data:** Add the hub's walkability grid, elevation map, stairs, station anchors, and factory function under `src/engine/` (mirroring `src/engine/sunlitHubData.ts` and `src/engine/atriumWorld.ts`) with unit tests in `src/engine/__tests__/`.
-3. **Registration:** Register the hub metadata in `DEFAULT_HUBS` (`src/store/worldStore.ts`) and connect portals via `public.worlds` / `public.world_placements` (`portal_target_world_id`, `portal_target_x`, `portal_target_y`).
+A room is data: a level file that says what stands where, and a catalog of the sprites it uses. `src/data/sunlitHubLevel.json` and `src/data/sunlitHubAssets.json` are the working example.
+
+1. **Art:** Generate every floor tile, wall bay, stair, railing, and object individually via Gemini / Nano Banana 3. `tools/art-pipeline/export-sunlit-assets.py` crops and resizes them, writes the WebP files to `public/assets/hubs/<room>/`, and writes the asset catalog. Its paths are set for the Sunlit hub, so adapt them for a new room.
+2. **Level file:** Describe the levels with their heights and floor regions, stairs, platform edges, walls, objects, stations, and pet anchors. Positions are in grid tiles and heights in meters. The schemas in `src/engine/sunlitHubLevel.ts` check the file and reject unknown assets, parents, and stations.
+3. **Engine:** Add a factory like `src/engine/atriumWorld.ts` with the hub ID and the spawns. The walk grid, the depth order, and the contact shadows are derived from the level file, so there is no separate collision map to maintain.
+4. **Tests:** Cover the room like `sunlitHubLevel.test.ts` and `hubRoutes.test.ts` in `src/engine/__tests__/`: every sprite file exists, every station and walkable pet anchor can be reached, and walking between all levels never jumps.
+5. **Registration:** Register the hub metadata in `DEFAULT_HUBS` (`src/store/worldStore.ts`) and connect portals via `public.worlds` / `public.world_placements` (`portal_target_world_id`, `portal_target_x`, `portal_target_y`).
 
 ### Adding a New Pet Species
 

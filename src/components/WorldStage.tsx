@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import { useStore } from 'zustand';
 import { createStore, type StoreApi } from 'zustand/vanilla';
-import { createAtriumWorld, resolveModularHub, type AtriumArt } from '@/engine/atriumWorld';
+import { createAtriumWorld } from '@/engine/atriumWorld';
+import type { LoadStatus } from '@/engine/imageRetry';
 import { UnifiedMovementController } from '@/engine/input/stickController';
 import type { ScreenPoint, WorldPoint } from '@/engine/isoMath';
 import { OfflinePartnerAi } from '@/engine/offlinePartnerAi';
@@ -56,6 +57,7 @@ import { RequestError, type WorldPlacement } from '@/lib/supabase/client';
 import { LOCAL_PLAYER_LABEL, useWorldStore } from '@/store/worldStore';
 import { TouchStickOverlay } from './TouchStickOverlay';
 import { useCoupleRealtime } from './useCoupleRealtime';
+import { WorldStatusScreen } from './WorldStatusScreen';
 
 /** A tab that was in the background must not walk the missed time in one step. */
 const MAX_STEP_SECONDS = 0.1;
@@ -244,13 +246,14 @@ function LiveCharacterInspector({
 }
 
 export interface WorldStageProps {
-  art?: AtriumArt;
+  /** Holds back the message of the loading screen. */
+  quietLoading?: boolean;
   outfitRev?: number;
   onSessionExpired?: () => void;
 }
 
 /** The playable world: canvas, movement, speech and HUD. Reads the session from the store. */
-export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageProps) {
+export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: WorldStageProps) {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<IsoRenderer | null>(null);
@@ -273,9 +276,8 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
     footY?: number;
   } | null>(null);
   const [kissPhase, setKissPhase] = useState<KissPhase>('idle');
-  const [world, setWorld] = useState(() => createAtriumWorld({
-    ...art, modular: resolveModularHub(typeof window === 'undefined' ? '' : window.location.search, art?.modular),
-  }));
+  const [world] = useState(createAtriumWorld);
+  const [roomStatus, setRoomStatus] = useState<LoadStatus>('loading');
   const [controller] = useState(() => new UnifiedMovementController());
   const [anchors] = useState(() => createStore<Anchors>(() => ({})));
   const [notice, setNotice] = useState<string | null>(null);
@@ -391,7 +393,7 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       initialWorldState.setLocalPosition(restoredPosition);
     }
     let position = restoredPosition ?? { x: start.x, y: start.y, z: start.z };
-    // The painted and the modular room block different tiles. Nobody may start inside a wall.
+    // A stored position can be from before a wall was built there.
     if (!isWalkable(world.grid, Math.floor(position.x), Math.floor(position.y), position.z)) {
       position = nearestWalkable(world.grid, position.x, position.y, position.z) ?? position;
     }
@@ -406,6 +408,7 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
     const offlinePartner = new OfflinePartnerAi({
       position: { x: initialPartner.x, y: initialPartner.y, z: initialPartner.z },
       facing: toEngineFacing(initialPartner.dir),
+      stations: world.stations,
     });
     offlinePartnerRef.current = offlinePartner;
     partnerPosRef.current = { x: initialPartner.x, y: initialPartner.y, z: initialPartner.z };
@@ -558,8 +561,7 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
         gestureTarget: wrapper,
         onSpeechAnchors: placeBubbles,
         onPetAnchors: (list) => deathOverlayRef.current?.updateAnchors(list),
-        // The painting is back, so its own walls have to block the way again.
-        onModularFailed: () => setWorld(createAtriumWorld({ ...art, modular: false })),
+        onRoomStatus: setRoomStatus,
       },
     );
     rendererRef.current = renderer;
@@ -599,7 +601,8 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
 
       let moving = false;
       // Whoever arranges furniture stands still. The arrow keys move the furniture then.
-      if (!kiss.isMovementLocked() && !useBuildStore.getState().buildModeActive) {
+      // Nobody walks through a room that they cannot see yet.
+      if (renderer.roomReady && !kiss.isMovementLocked() && !useBuildStore.getState().buildModeActive) {
         const step = controller.step(local.position, dt, world.grid, local.facing);
         moving = step.position.x !== local.position.x || step.position.y !== local.position.y;
         local.position = step.position;
@@ -753,7 +756,9 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       playersRef.current = [];
       partnerPosRef.current = null;
     };
-  }, [anchors, art, controller, manager, motion, world]);
+  }, [anchors, controller, manager, motion, world]);
+
+  const retryRoom = useCallback(() => rendererRef.current?.retryRoom(), []);
 
   const openInspector = useCallback((target: InspectorTarget) => {
     const { spaceId, userId, worldId, partnerUserId, partnerNickname, localPlayer, partner } =
@@ -845,7 +850,7 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
     (x: number, y: number) => {
       const local = localRef.current;
       const renderer = rendererRef.current;
-      if (!local || !renderer) return;
+      if (!local || !renderer?.roomReady) return;
 
       // Pin Placement Mode captures the tapped world coordinate without walking or interacting.
       const pinState = usePinStore.getState();
@@ -963,7 +968,7 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
 
   const handleFocusPartner = useCallback(() => {
     const local = localRef.current;
-    if (!local) return;
+    if (!local || !rendererRef.current?.roomReady) return;
     setPartnerMenu(null);
     if (kissControllerRef.current?.cancelApproach()) {
       offlinePartnerRef.current?.setPaused(false);
@@ -1018,6 +1023,17 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
           inspectorOpen={inspector !== null}
         />
       </div>
+      {roomStatus !== 'ready' && (
+        <WorldStatusScreen
+          error={
+            roomStatus === 'failed'
+              ? 'We couldn’t load the room. Check your connection and try again.'
+              : undefined
+          }
+          onRetry={retryRoom}
+          quiet={quietLoading}
+        />
+      )}
       <SpeechLayer anchors={anchors} />
       {partnerMenu && (
         <LivePartnerActionMenu

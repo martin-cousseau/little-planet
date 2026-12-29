@@ -3,8 +3,6 @@ import { tileToWorldCenter } from '../isoMath';
 import { IsoRenderer } from '../renderer';
 import type { OutfitConfig, PlayerEntity, WorldSceneState } from '../types';
 
-const FULL_WALL_URL = 'full-wall-mood.png';
-
 const OUTFIT: OutfitConfig = {
   body: 'body_studio64_neutral',
   skin: 'warm-honey',
@@ -35,7 +33,7 @@ function makePlayer(
   };
 }
 
-function makeRendererHarness(scene: WorldSceneState, opts?: { withOccludingDepth?: boolean }) {
+function makeRendererHarness(scene: WorldSceneState) {
   const drawCalls: Array<{
     op: 'translate' | 'scale' | 'fillText' | 'drawImage' | 'arc';
     args: unknown[];
@@ -117,13 +115,7 @@ function makeRendererHarness(scene: WorldSceneState, opts?: { withOccludingDepth
           }
         }
       },
-      drawImage: vi.fn((image: { src?: string }) => {
-        if (opts?.withOccludingDepth && image.src === FULL_WALL_URL) {
-          for (let o = 0; o < pixels.length; o += 4) {
-            pixels.set([255, 0, 255, 255], o);
-          }
-        }
-      }),
+      drawImage: vi.fn(),
       getImageData: () => ({ data: pixels, width, height }),
       createImageData: (w: number, h: number) => ({
         data: new Uint8ClampedArray(w * h * 4),
@@ -145,13 +137,8 @@ function makeRendererHarness(scene: WorldSceneState, opts?: { withOccludingDepth
     return { width, height, getContext: () => offCtx } as unknown as HTMLCanvasElement;
   };
 
-  const imageLoader = opts?.withOccludingDepth
-    ? vi.fn(async (src: string) => ({ src, width: 64, height: 64 }) as HTMLImageElement)
-    : undefined;
-
   const renderer = new IsoRenderer(canvas, scene, {
     canvasFactory,
-    imageLoader,
   });
 
   return { renderer, ctx, drawCalls };
@@ -174,7 +161,6 @@ describe('IsoRenderer floating ephemeral mood pill', () => {
 
     const scene: WorldSceneState = {
       hubId: 'test-room',
-      renderMode: 'modular_grid',
       gridWidth: 6,
       gridHeight: 6,
       floorHeightmap: Array.from({ length: 6 }, () => Array(6).fill(0)),
@@ -222,7 +208,6 @@ describe('IsoRenderer floating ephemeral mood pill', () => {
     });
     const scene: WorldSceneState = {
       hubId: 'test-room',
-      renderMode: 'modular_grid',
       gridWidth: 6,
       gridHeight: 6,
       floorHeightmap: Array.from({ length: 6 }, () => Array(6).fill(0)),
@@ -268,7 +253,6 @@ describe('IsoRenderer floating ephemeral mood pill', () => {
     });
     const scene: WorldSceneState = {
       hubId: 'test-room',
-      renderMode: 'modular_grid',
       gridWidth: 6,
       gridHeight: 6,
       floorHeightmap: Array.from({ length: 6 }, () => Array(6).fill(0)),
@@ -286,58 +270,6 @@ describe('IsoRenderer floating ephemeral mood pill', () => {
     const pos2 = drawCalls.filter((c) => c.op === 'translate').at(-1)!.args;
 
     expect(pos1).toEqual(pos2);
-    renderer.destroy();
-  });
-
-  it('hides remote partner mood badge when fully occluded and dims local badge to 0.35', async () => {
-    const local = makePlayer('user-a', 2, 2, {
-      isLocal: true,
-      ephemeralMood: { emoji: '☕', source: 'manual', kissStreak: 0, isSpicy: false },
-    });
-    const partner = makePlayer('user-b', 1, 1, {
-      isLocal: false,
-      ephemeralMood: { emoji: '💓', source: 'kiss_streak', kissStreak: 7, isSpicy: false },
-    });
-
-    const scene: WorldSceneState = {
-      hubId: 'test-room',
-      renderMode: 'shell_hybrid',
-      cleanPlateUrl: 'plate.png',
-      depthMapUrl: FULL_WALL_URL,
-      plate: {
-        width: 64,
-        height: 64,
-        originX: 32,
-        originY: 32,
-        scale: 4,
-        building: { left: 0, top: 0, right: 64, bottom: 64 },
-      },
-      gridWidth: 6,
-      gridHeight: 6,
-      floorHeightmap: Array.from({ length: 6 }, () => Array(6).fill(0)),
-      stairs: [],
-      furniture: [],
-      players: [local, partner],
-      pets: [],
-    };
-
-    const { renderer, drawCalls } = makeRendererHarness(scene, { withOccludingDepth: true });
-    // First frame kicks off image loading; flush microtasks then render with decoded depth map.
-    renderer.renderFrame(0);
-    await Promise.resolve();
-    await Promise.resolve();
-    drawCalls.length = 0;
-    renderer.renderFrame(100);
-
-    const textCalls = drawCalls.filter((c) => c.op === 'fillText');
-    const localCall = textCalls.find((c) => c.args[0] === '☕');
-    const partnerCall = textCalls.find((c) => c.args[0] === '💓');
-
-    // Remote partner badge is hidden when occluded; local badge draws at 0.35 silhouette alpha.
-    expect(partnerCall).toBeUndefined();
-    expect(localCall).toBeDefined();
-    expect(localCall!.alpha).toBeCloseTo(0.35, 2);
-
     renderer.destroy();
   });
 });

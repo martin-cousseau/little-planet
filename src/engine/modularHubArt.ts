@@ -6,10 +6,7 @@ import type {
   MapObjectPlacement, ModularFloorSlab, ModularLevelDef, ModularWorldLayout, RenderableItem, ScreenBounds,
 } from './types';
 
-/**
- * Canvas pixels per world pixel in the cached floors, about twice as fine as the
- * painted plate. The whole hub stays well below the canvas size limit of iOS.
- */
+/** Canvas pixels per world pixel in the cached floors. */
 const FLOOR_CACHE_SCALE = 1.5;
 /** World pixels that floor tiles overlap, so that no seam shows between them. */
 const TILE_OVERLAP = 0.75;
@@ -21,16 +18,18 @@ const CHUNKS_PER_FRAME = 2;
 const OVERVIEW_SIZE = 2048;
 const SHADOW_COLOR = '#180e0a';
 const CONTACT_SHADOW_ALPHA = 0.16;
-
-export type ModularStatus = 'loading' | 'ready' | 'failed';
+/** Floor tiles that are kept, at up to 1 MB each. More than that only if a single frame shows more. */
+export const MAX_FLOOR_TILES = 32;
 
 export type MapDrawable = RenderableItem & { kind: 'map_object'; screenBounds: ScreenBounds } & (
   { placement: MapObjectPlacement; slab?: undefined } | { slab: ModularFloorSlab; placement?: undefined }
 );
 
-/** A piece of a cached floor and the world pixels it covers. */
-interface FloorTile extends ScreenBounds {
+/** A piece of a cached floor. */
+interface FloorTile {
   canvas: SpriteImage;
+  /** The last frame that showed it on screen. */
+  shownAt: number;
 }
 
 /** Where the canvas has tile (0, 0), in whole device pixels. */
@@ -94,22 +93,24 @@ function quad(ctx: PixelContext, x: number, y: number, width: number, depth: num
  * sprites around each actor, with the actor sorted in between.
  */
 export class ModularHubArt {
-  private state: ModularStatus = 'loading';
   private readonly sprites = new Map<MapObjectPlacement, CutSprite>();
   private readonly mips = new Map<string, SpriteImage[]>();
-  private readonly floors = new Map<string, FloorTile[] | null>();
+  /** The one that was used last comes last. */
+  private readonly floorTiles = new Map<string, FloorTile>();
+  private screen?: PixelContext;
+  private frame = 0;
   /** The same objects on every frame, back to front. */
   readonly decals: MapDrawable[];
   readonly items: MapDrawable[];
   private shown?: ChunkSet;
   /** The chunks of a new zoom level, until there are enough of them to fill the view. */
   private pending?: ChunkSet;
-  /** Null where offscreen canvases are not available. */
+  /** Undefined until it is painted, null where offscreen canvases are not available. */
   private overview?: { canvas: SpriteImage; scale: number } | null;
 
   constructor(
     readonly layout: ModularWorldLayout,
-    private readonly image: (url: string) => SpriteImage | null | undefined,
+    private readonly image: (url: string) => SpriteImage | undefined,
     private readonly canvasFactory: typeof createCanvas = createCanvas,
   ) {
     const decals: MapDrawable[] = [];
@@ -128,13 +129,9 @@ export class ModularHubArt {
     this.items = ranked(items);
   }
 
-  /** Asks for whatever is still missing. One image that cannot be loaded fails the whole room. */
-  get status(): ModularStatus {
-    if (this.state !== 'loading') return this.state;
-    const images = this.layout.requiredUrls.map(this.image);
-    if (images.includes(null)) this.state = 'failed';
-    else if (!images.includes(undefined)) this.state = 'ready';
-    return this.state;
+  /** Paints the picture of the whole room. Call it once every image is there. */
+  prepare() {
+    if (this.overview === undefined) this.overview = this.paintOverview();
   }
 
   /**
@@ -143,7 +140,9 @@ export class ModularHubArt {
    * and the room has to be painted sprite by sprite.
    */
   drawStill(ctx: PixelContext, view: DeviceView, settled: boolean): boolean {
-    if (this.overview === undefined) this.overview = this.paintOverview();
+    this.screen = ctx;
+    this.frame++;
+    this.prepare();
     if (!this.overview) return false;
     this.updateChunks(view, settled);
     const { bounds } = this.layout;
@@ -280,7 +279,8 @@ export class ModularHubArt {
   clear() {
     this.sprites.clear();
     this.mips.clear();
-    this.floors.clear();
+    this.floorTiles.clear();
+    this.screen = undefined;
     this.shown = this.pending = this.overview = undefined;
   }
 
@@ -340,62 +340,73 @@ export class ModularHubArt {
   }
 
   /**
-   * A cached floor, or null where offscreen canvases are not available. It is cut into
-   * tiles because browsers stall on a canvas of tens of megabytes even when a frame
-   * needs only a corner of it.
+   * Draws a floor from its cache, which is made of tiles that are painted when they are
+   * first needed: browsers stall on a canvas of tens of megabytes even when a frame needs
+   * only a corner of it.
    */
-  private floor(key: string, bounds: ScreenBounds, paint: (ctx: PixelContext) => void): FloorTile[] | null {
-    const known = this.floors.get(key);
-    if (known !== undefined) return known;
-    const left = Math.floor(bounds.left) - 2;
-    const top = Math.floor(bounds.top) - 2;
-    const width = Math.ceil((bounds.right + 2 - left) * FLOOR_CACHE_SCALE);
-    const height = Math.ceil((bounds.bottom + 2 - top) * FLOOR_CACHE_SCALE);
-    const whole = this.canvasFactory(width, height);
-    const ctx = getPixelContext(whole);
-    let tiles: FloorTile[] | null = null;
-    if (whole && ctx && typeof ctx.clip === 'function') {
-      ctx.scale(FLOOR_CACHE_SCALE, FLOOR_CACHE_SCALE);
-      ctx.translate(-left, -top);
-      paint(ctx);
-      tiles = [];
-      for (let y = 0; y < height; y += CHUNK_SIZE) {
-        for (let x = 0; x < width; x += CHUNK_SIZE) {
-          const w = Math.min(CHUNK_SIZE, width - x);
-          const h = Math.min(CHUNK_SIZE, height - y);
-          const canvas = this.canvasFactory(w, h);
-          getPixelContext(canvas)?.drawImage(whole, -x, -y);
-          if (canvas) {
-            tiles.push({
-              canvas, left: left + x / FLOOR_CACHE_SCALE, top: top + y / FLOOR_CACHE_SCALE,
-              right: left + (x + w) / FLOOR_CACHE_SCALE, bottom: top + (y + h) / FLOOR_CACHE_SCALE,
-            });
-          }
-        }
-      }
-    }
-    this.floors.set(key, tiles);
-    return tiles;
-  }
-
   private drawFloor(
     ctx: PixelContext, key: string, bounds: ScreenBounds, paint: (ctx: PixelContext) => void,
     { scale, originX, originY }: DeviceOrigin, areas?: readonly ScreenBounds[],
   ) {
-    const tiles = this.floor(key, bounds, paint);
-    if (!tiles) {
+    // Whole world pixels, with room for the lines along the edge.
+    const left = Math.floor(bounds.left) - 2;
+    const top = Math.floor(bounds.top) - 2;
+    const width = Math.ceil((bounds.right + 2 - left) * FLOOR_CACHE_SCALE);
+    const height = Math.ceil((bounds.bottom + 2 - top) * FLOOR_CACHE_SCALE);
+    for (let y = 0; y < height; y += CHUNK_SIZE) {
+      for (let x = 0; x < width; x += CHUNK_SIZE) {
+        const w = Math.min(CHUNK_SIZE, width - x);
+        const h = Math.min(CHUNK_SIZE, height - y);
+        const part = {
+          left: left + x / FLOOR_CACHE_SCALE, right: left + (x + w) / FLOOR_CACHE_SCALE,
+          top: top + y / FLOOR_CACHE_SCALE, bottom: top + (y + h) / FLOOR_CACHE_SCALE,
+        };
+        if (areas && !areas.some(area => overlaps(area, part))) continue;
+        const tile = this.floorTile(`${key}|${x},${y}`, w, h, (target) => {
+          target.setTransform(
+            FLOOR_CACHE_SCALE, 0, 0, FLOOR_CACHE_SCALE, -left * FLOOR_CACHE_SCALE - x, -top * FLOOR_CACHE_SCALE - y);
+          paint(target);
+        });
+        if (!tile) {
+          paint(ctx);
+          return;
+        }
+        if (ctx === this.screen) tile.shownAt = this.frame;
+        const deviceLeft = Math.round(part.left * scale);
+        const deviceTop = Math.round(part.top * scale);
+        ctx.setTransform(1, 0, 0, 1, originX, originY);
+        ctx.drawImage(
+          tile.canvas, deviceLeft, deviceTop,
+          Math.round(part.right * scale) - deviceLeft, Math.round(part.bottom * scale) - deviceTop);
+        ctx.setTransform(scale, 0, 0, scale, originX, originY);
+      }
+    }
+  }
+
+  /** Null where offscreen canvases are not available. */
+  private floorTile(
+    key: string, width: number, height: number, paint: (ctx: PixelContext) => void,
+  ): FloorTile | null {
+    let tile = this.floorTiles.get(key);
+    if (tile) this.floorTiles.delete(key);
+    else {
+      const canvas = this.canvasFactory(width, height);
+      const ctx = getPixelContext(canvas);
+      if (!canvas || !ctx || typeof ctx.clip !== 'function') return null;
       paint(ctx);
-      return;
+      this.dropFloorTiles();
+      tile = { canvas, shownAt: -Infinity };
     }
-    ctx.setTransform(1, 0, 0, 1, originX, originY);
-    for (const tile of tiles) {
-      if (areas && !areas.some(area => overlaps(area, tile))) continue;
-      const left = Math.round(tile.left * scale);
-      const top = Math.round(tile.top * scale);
-      ctx.drawImage(
-        tile.canvas, left, top, Math.round(tile.right * scale) - left, Math.round(tile.bottom * scale) - top);
+    this.floorTiles.set(key, tile);
+    return tile;
+  }
+
+  /** Makes room for one more. Whatever is on screen stays, or every frame would paint it again. */
+  private dropFloorTiles() {
+    for (const [key, { shownAt }] of this.floorTiles) {
+      if (this.floorTiles.size < MAX_FLOOR_TILES) return;
+      if (shownAt < this.frame - 1) this.floorTiles.delete(key);
     }
-    ctx.setTransform(scale, 0, 0, scale, originX, originY);
   }
 
   private paintBase(ctx: PixelContext) {

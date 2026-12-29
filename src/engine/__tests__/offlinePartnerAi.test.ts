@@ -19,6 +19,7 @@ describe('OfflinePartnerAi', () => {
       position: { x: spawn.x, y: spawn.y, z: spawn.z },
       facing: 'SW',
       rng: seededRng(1337),
+      stations: world.stations,
     });
 
     const seenModes = new Set<string>();
@@ -52,6 +53,7 @@ describe('OfflinePartnerAi', () => {
       position: { x: 22.5, y: 21.5, z: 0 },
       facing: 'SW',
       rng: seededRng(7),
+      stations: world.stations,
     });
 
     ai.syncFromOnline({ position: { x: 18.5, y: 24.5, z: 0 }, facing: 'NE' });

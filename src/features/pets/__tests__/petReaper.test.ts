@@ -294,7 +294,7 @@ describe('tragic lightning + Grim Reaper death state machine', () => {
 });
 
 describe('where a pet shows its life', () => {
-  const { grid } = createAtriumWorld();
+  const { grid, petAnchors } = createAtriumWorld();
   const METERS = '[role="meter"], [role="progressbar"]';
   const FRAME_MS = 100;
 
@@ -311,6 +311,7 @@ describe('where a pet shows its life', () => {
     const map = await mount(createElement(PetDeathOverlay, { ref: overlayRef }));
     const sim = new PetSimulationController({
       baseGrid: grid,
+      anchors: petAnchors,
       onRemovePet: (id) => store().removePet(id),
       onSyncVitals: (id, vitals) => store().setVitals(id, vitals),
       onDeathStagesChange: (stages) => {
@@ -358,6 +359,7 @@ describe('where a pet shows its life', () => {
 
     const sim = new PetSimulationController({
       baseGrid: grid,
+      anchors: petAnchors,
       onRemovePet: (id) => store().removePet(id),
       onSyncVitals: (id, vitals) => store().setVitals(id, vitals),
       onDeathStagesChange: (stages) => {
@@ -389,7 +391,6 @@ describe('where a pet shows its life', () => {
             groundScreenY: 240,
             zoom: 1.5,
             deathStage: entities[0].deathStage ?? 'alive',
-            visible: true,
           },
         ]);
       }
@@ -412,7 +413,7 @@ describe('where a pet shows its life', () => {
 });
 
 describe('PetsDrawer Kill action', () => {
-  const { grid } = createAtriumWorld();
+  const { grid, petAnchors } = createAtriumWorld();
   const FRAME_MS = 100;
 
   it('requires 2-step confirmation, closes the drawer on confirm, and deletes the pet only after the full Reaper sequence completes', async () => {
@@ -537,6 +538,7 @@ describe('PetsDrawer Kill action', () => {
     const onCompleteDeath = vi.fn((id: string) => store().completePetDeath(id));
     const sim = new PetSimulationController({
       baseGrid: grid,
+      anchors: petAnchors,
       onRemovePet: (id) => store().removePet(id),
       onCompleteDeath,
       onSyncVitals: (id, vitals) => store().setVitals(id, vitals),

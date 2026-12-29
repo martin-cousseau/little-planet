@@ -1,10 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { tileToWorldCenter, worldToScreen } from '../isoMath';
+import { worldToScreen } from '../isoMath';
 import { PET_DEFAULT_PALETTES, PET_NB3_CELL_WIDTH } from '../petSprites';
 import { IsoRenderer } from '../renderer';
 import type { OutfitConfig, PetAnchor, PetEntity, PetSpecies, PlayerEntity, WorldSceneState } from '../types';
-
-const FULL_WALL_URL = 'full-wall.png';
 
 const OUTFIT: OutfitConfig = {
   body: 'body_studio64_neutral',
@@ -30,7 +28,6 @@ function makePet(id: string, species: PetSpecies, x: number, y: number, override
     position: { x, y, z: z + arcOffsetZ },
     groundZ: z,
     arcOffsetZ,
-    depthBaseZ: overrides.depthBaseZ ?? z,
     isPerched: overrides.isPerched ?? false,
     subAnimPhase: 0,
     facing: 'SE',
@@ -76,13 +73,7 @@ function makePixelCanvasFactory() {
           }
         }
       },
-      drawImage: vi.fn((image: { src?: string }) => {
-        if (image.src !== FULL_WALL_URL) return;
-        // Massive foreground depth value occluding every pixel across the entire depth map.
-        for (let o = 0; o < pixels.length; o += 4) {
-          pixels.set([255, 0, 255, 255], o);
-        }
-      }),
+      drawImage: vi.fn(),
       getImageData: () => ({ data: pixels, width, height }),
       createImageData: (w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4), width: w, height: h }),
       putImageData: (img: { data: Uint8ClampedArray }) => { pixels = new Uint8ClampedArray(img.data); },
@@ -131,7 +122,6 @@ function makeRenderer(scene: Partial<WorldSceneState> = {}, onPetAnchors?: (anch
 
   const fullScene: WorldSceneState = {
     hubId: 'pick-test',
-    renderMode: 'modular_grid',
     gridWidth: 12,
     gridHeight: 12,
     floorHeightmap: Array.from({ length: 12 }, () => Array(12).fill(0)),
@@ -197,7 +187,6 @@ describe('IsoRenderer.pickPet & PetAnchor emission', () => {
     // Reverse order: pet in front of player -> pet wins!
     renderer.setScene({
       hubId: 'pick-test',
-      renderMode: 'modular_grid',
       gridWidth: 12,
       gridHeight: 12,
       floorHeightmap: Array.from({ length: 12 }, () => Array(12).fill(0)),
@@ -230,7 +219,7 @@ describe('IsoRenderer.pickPet & PetAnchor emission', () => {
     renderer.destroy();
   });
 
-  it('ignores dying pets and fully depth-occluded pets', async () => {
+  it('ignores dying pets', () => {
     const dyingCat = makePet('dying-cat', 'cat', 5.5, 5.5, {
       routineState: 'dying',
       deathStage: 'lightning',
@@ -241,33 +230,6 @@ describe('IsoRenderer.pickPet & PetAnchor emission', () => {
     const pt = worldToScreen(dyingCat.position, renderer.camera);
     expect(renderer.pickPet({ x: pt.x, y: pt.y - 16 * renderer.camera.zoom })).toBeNull();
     renderer.destroy();
-
-    // Fully occluded pet behind a solid wall in 16-bit depth map cannot be tapped through the wall.
-    const occludedCat = makePet('wall-cat', 'cat', 2.5, 2.5, { position: tileToWorldCenter(2, 2, 0) });
-    const occluded = makeRenderer({
-      hubId: 'pick-occluded',
-      renderMode: 'shell_hybrid',
-      gridWidth: 6,
-      gridHeight: 6,
-      cleanPlateUrl: 'plate.png',
-      depthMapUrl: FULL_WALL_URL,
-      plate: {
-        width: 256,
-        height: 256,
-        originX: 128,
-        originY: 64,
-        scale: 1,
-        building: { left: 0, top: 0, right: 256, bottom: 256 },
-      },
-      pets: [occludedCat],
-    });
-    occluded.renderer.renderFrame(0);
-    await Promise.resolve();
-    occluded.renderer.renderFrame(16);
-    const occAnchor = occluded.renderer.getPetAnchors()[0]!;
-    expect(occAnchor.visible).toBe(false);
-    expect(occluded.renderer.pickPet({ x: occAnchor.screenX, y: occAnchor.screenY - 12 })).toBeNull();
-    occluded.renderer.destroy();
   });
 
   it('emits DPR-independent CSS-pixel PetAnchor coordinates across DPR 1, 2, 3 and zoom changes', () => {

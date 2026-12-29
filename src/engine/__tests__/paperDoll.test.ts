@@ -96,7 +96,6 @@ describe('procedural companions', () => {
     routineState: 'idle',
     groundZ: 0,
     arcOffsetZ: 0,
-    depthBaseZ: 0,
     isPerched: false,
     subAnimPhase: 0,
     facing: 'S',

@@ -61,24 +61,6 @@
       "status": "pending_pilot_generation"
     }
   ],
-  "atriumShell": {
-    "id": "university_coffee_atrium",
-    "cleanPlate": "public/assets/shells/atrium_clean_plate.png",
-    "topOverlay": "public/assets/shells/atrium_top_overlay.png",
-    "logicalSizePx": [
-      768,
-      432
-    ],
-    "gridTiles": {
-      "width": 24,
-      "height": 20
-    },
-    "elevations": [
-      0,
-      2
-    ],
-    "status": "pending_pilot_generation"
-  },
   "furniture": [
     {
       "id": "espresso_machine_mint",

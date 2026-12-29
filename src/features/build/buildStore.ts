@@ -16,7 +16,7 @@ import { draftPlacement, planLayoutOps, REFUSALS, standAt, visibleFurniture, wit
 import { toRequestOps, type LayoutPlacement } from './layoutContracts';
 import { LayoutSync, subjectOf, type FurnitureOp } from './layoutSync';
 import { levelIdAt } from './layoutWorld';
-import { isCarrying, rotatedSize } from './placement';
+import { isCarrying, rotatedSize, settlePlacements } from './placement';
 
 /** A step back, or a step forward again. */
 interface HistoryStep {
@@ -177,7 +177,9 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
     const live = liveScope(scope);
     return new LayoutSync(live && live.worldId, {
       onChange(layout) {
-        const placements = visibleFurniture(layout.furniture);
+        const known = visibleFurniture(layout.furniture);
+        const { grid } = get();
+        const placements = grid ? settlePlacements(grid, known) : known;
         set((state) => ({
           placements,
           ...(placements.some((row) => row.id === state.selectedPlacementId)
@@ -278,7 +280,8 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
   return {
     ...initialState(),
 
-    setGrid: (grid) => set({ grid }),
+    setGrid: (grid) =>
+      set((state) => ({ grid, placements: settlePlacements(grid, state.placements) })),
 
     async hydrate(next) {
       if (next.spaceId !== scope.spaceId || next.userId !== scope.userId || next.worldId !== scope.worldId) {

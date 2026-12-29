@@ -191,7 +191,6 @@ describe('NB3 128px 4x4 pet sprite manifest & cell mapping', () => {
       routineState: 'idle',
       groundZ: 0,
       arcOffsetZ: 0,
-      depthBaseZ: 0,
       isPerched: false,
       subAnimPhase: 0,
       facing: 'SE',
@@ -201,7 +200,6 @@ describe('NB3 128px 4x4 pet sprite manifest & cell mapping', () => {
     };
     const scene: WorldSceneState = {
       hubId: 'pet-smooth-test',
-      renderMode: 'modular_grid',
       gridWidth: 6,
       gridHeight: 6,
       floorHeightmap: Array.from({ length: 6 }, () => Array(6).fill(0)),
