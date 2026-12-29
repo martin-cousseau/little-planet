@@ -334,11 +334,14 @@ type LifeTable =
   | 'journal_entries'
   | 'cycle_logs';
 
-/** Operations the proxy accepts. RLS and column grants narrow them further. */
+/**
+ * Operations the proxy accepts. RLS and column grants narrow them further.
+ * It still takes `world_placements` from tabs that were opened before layouts
+ * were shared. New code goes through /api/world-layout.
+ */
 type Insertable =
   | 'wardrobe_state'
   | 'worlds'
-  | 'world_placements'
   | 'map_pinned_notes'
   | LifeTable;
 type Updatable =
@@ -346,7 +349,6 @@ type Updatable =
   | 'spaces'
   | 'wardrobe_state'
   | 'worlds'
-  | 'world_placements'
   | 'pets'
   | 'map_pinned_notes'
   | LifeTable;
@@ -364,6 +366,8 @@ export class RequestError extends Error {
     readonly status: number,
     message?: string,
     readonly code?: string,
+    /** Whatever else the server had to say. Check its shape before use. */
+    readonly details?: unknown,
   ) {
     super(message || `Request failed (${status})`);
     this.name = 'RequestError';
@@ -420,7 +424,8 @@ export async function postJson<T>(
     });
     if (!response.ok) {
       const data = await response.json().catch(() => null);
-      throw new RequestError(response.status, data?.error?.message, data?.error?.code);
+      const { message, code, details } = data?.error ?? {};
+      throw new RequestError(response.status, message, code, details);
     }
     return response.json();
   } finally {

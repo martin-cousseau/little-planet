@@ -1,9 +1,8 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { createAtriumWorld } from '@/engine/atriumWorld';
 import { worldToScreen, screenToWorld } from '@/engine/isoMath';
-import { mockProxy, SCOPE } from '../../shared/__tests__/server';
 import { deriveCamera } from '../../shared/worldView';
 import { useBuildStore } from '../buildStore';
 import { CATALOG, CATALOG_CATEGORIES, findCatalogItem, type Rotation } from '../catalog';
@@ -29,7 +28,6 @@ beforeEach(() => {
   store().setGrid(grid);
   store().enter();
 });
-afterEach(() => vi.unstubAllGlobals());
 
 describe('catalog', () => {
   it('fills every category with unique items', () => {
@@ -226,40 +224,6 @@ describe('undo and cancel', () => {
     expect([store().stepBack(), store().moving]).toEqual([true, false]);
     expect([store().stepBack(), store().selectedPlacementId]).toEqual([true, null]);
     expect(store().stepBack()).toBe(false);
-  });
-});
-
-describe('saving', () => {
-  it('sends each change in order, as the signed-in player', async () => {
-    const calls = mockProxy();
-    await store().hydrate(SCOPE);
-    place(SOFA);
-    store().rotate();
-    store().removeSelected();
-    await store().refresh();
-    expect(calls.map((call) => call.method)).toEqual(['select', 'insert', 'update', 'delete', 'select']);
-    expect(calls[1]!.values).toMatchObject({ space_id: 'space', world_id: 'world', placed_by: 'me', tile_x: 20 });
-    expect(calls[2]!.values).toEqual({ rotation: 1, elevation: expect.any(Number) });
-  });
-
-  it('takes a change back that could not be saved', async () => {
-    mockProxy((call) => {
-      if (call.method === 'insert') throw 500;
-    });
-    await store().hydrate(SCOPE);
-    place(SOFA);
-    expect(store().placements).toHaveLength(1);
-    await vi.waitFor(() => expect(store().placements).toEqual([]));
-    expect(store().notice).toContain('wasn’t saved');
-  });
-
-  it('loads what is known, and leaves the seeded props of the old atrium alone', async () => {
-    mockProxy((call) => call.method === 'select'
-      ? [{ id: 'a', catalog_item_id: SOFA, tile_x: 20, tile_y: 24, elevation: 0, rotation: 0 },
-        { id: 'b', catalog_item_id: 'espresso_counter_oak', tile_x: 4, tile_y: 14, elevation: 0, rotation: 0 }]
-      : undefined);
-    await store().hydrate(SCOPE);
-    expect(store().placements.map((row) => row.id)).toEqual(['a']);
   });
 });
 

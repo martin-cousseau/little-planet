@@ -100,6 +100,17 @@ export function revisionOf(state: LayoutState, key: string): number | null {
   return state.objects.find((object) => object.object_id === id)?.revision ?? 0;
 }
 
+/** Everything that was added, removed or changed between two confirmed layouts. */
+export function changedKeys(before: LayoutState, after: LayoutState): Set<string> {
+  const revisions = ({ furniture, objects }: LayoutState) => new Map([
+    ...furniture.map((item) => [furnitureKey(item.id), item.layout_revision] as const),
+    ...objects.map((object) => [objectKey(object.object_id), object.revision] as const),
+  ]);
+  const old = revisions(before);
+  const current = revisions(after);
+  return new Set([...old.keys(), ...current.keys()].filter((key) => old.get(key) !== current.get(key)));
+}
+
 function applyOp<F extends FurnitureItem>(state: LayoutState<F>, op: LayoutOp<F>): LayoutState<F> {
   switch (op.kind) {
     case 'furniture.insert':

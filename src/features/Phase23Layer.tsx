@@ -76,6 +76,7 @@ function useFeatureData(grid: WalkGrid) {
     function onOnline() {
       if (spaceId && userId) {
         requestScopedBalanceRefresh(spaceId);
+        void useBuildStore.getState().refresh();
         void usePetStore.getState().sweepStaleAndRefresh();
         void useMoodStore.getState().refresh();
         void usePinStore.getState().refresh();

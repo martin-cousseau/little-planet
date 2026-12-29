@@ -1,5 +1,5 @@
 /**
- * Typed CRUD for build mode, pets and the life modules.
+ * Typed CRUD for pets and the life modules.
  *
  * Every helper takes the scope it acts in. Without a space or a user, or on a
  * deployment without Supabase, nothing is sent: lists are empty and writes echo
@@ -43,7 +43,6 @@ import {
   type SweepStalePetDeathsResult,
   type Tables,
   type ToggleDailyTaskResult,
-  type WorldPlacement,
 } from './client';
 
 export interface FeatureScope {
@@ -59,7 +58,6 @@ interface LiveScope {
 }
 
 type FeatureTable =
-  | 'world_placements'
   | 'daily_checkins'
   | 'project_goals'
   | 'daily_tasks'
@@ -143,23 +141,6 @@ function defineFeature<T extends FeatureTable>(
       }),
   };
 }
-
-const placementTable = defineFeature('world_placements', {
-  owned: ({ spaceId, worldId }) => [
-    { column: 'space_id', op: 'eq', value: spaceId },
-    ...(worldId ? [{ column: 'world_id', op: 'eq', value: worldId } as const] : []),
-  ],
-  order: [{ column: 'updated_at', ascending: true }],
-  insertable: ['id', 'catalog_item_id', 'tile_x', 'tile_y', 'elevation', 'rotation', 'variant'],
-  updatable: ['tile_x', 'tile_y', 'elevation', 'rotation', 'variant'],
-  stamp: ({ spaceId, userId, worldId }) => ({
-    space_id: spaceId,
-    world_id: worldId ?? undefined,
-    placed_by: userId,
-  }),
-});
-
-export const placementsApi: FeatureApi<WorldPlacement> = placementTable;
 
 export const PET_ENERGY_BOOST = 15;
 
