@@ -645,8 +645,8 @@ def _extract_hair_component_mask(
     return connected | outline
 
 
-ACCESSORY_ROIS = ("eyes", "head", "neck", "torso", "full")
-ACCESSORY_EXTRACTIONS = ("diff", "hat", "headset", "scarf")
+ACCESSORY_ROIS = ("eyes", "head", "neck", "shoulder", "torso", "full")
+ACCESSORY_EXTRACTIONS = ("diff", "hat", "headset", "scarf", "camera", "ukulele")
 
 
 def accessory_roi_mask(cell_region: Dict[str, Any], roi: str) -> np.ndarray:
@@ -657,6 +657,7 @@ def accessory_roi_mask(cell_region: Dict[str, Any], roi: str) -> np.ndarray:
       into the accessory.
     - "head": rows above the neck line plus a small margin (glasses, hats, headbands, visors).
     - "neck": from just below the chin to just below the waist (scarves and other neckwear).
+    - "shoulder": from beside the head down to the hips (back-slung instruments and equipment).
     - "torso": from just above the neck line down to the feet (bags, held items).
     - "full": the whole cell (default, unchanged behaviour).
 
@@ -677,6 +678,14 @@ def accessory_roi_mask(cell_region: Dict[str, Any], roi: str) -> np.ndarray:
         return yy < neck_y + overlap + 2
     if roi == "neck":
         return (yy >= max(0, neck_y - 6)) & (yy < int(cell_region["waistY"]) + 8)
+    if roi == "shoulder":
+        region = (yy >= max(0, neck_y - 23)) & (yy < int(cell_region["waistY"]) + 14)
+        face = cell_region.get("faceBox")
+        if face:
+            x0, y0, x1, y1 = (int(v) for v in face)
+            xx = np.indices((CELL_H, CELL_W))[1]
+            region &= ~((xx >= x0) & (xx <= x1) & (yy >= y0) & (yy < min(y1, neck_y - 2)))
+        return region
     return yy >= max(0, neck_y - overlap - 2)
 
 
@@ -1176,6 +1185,19 @@ def extract_region_sheet(
                         accessory_palette,
                         roi_mask=roi_mask,
                         min_component_pixels=min_component_pixels,
+                    )
+                elif accessory_extraction in ("camera", "ukulele"):
+                    try:
+                        from .strapped import extract_camera_cell, extract_ukulele_cell
+                    except ImportError:  # pragma: no cover - direct CLI invocation
+                        from strapped import extract_camera_cell, extract_ukulele_cell  # type: ignore
+                    extractor = extract_camera_cell if accessory_extraction == "camera" else extract_ukulele_cell
+                    acc_cell = extractor(
+                        get_cell(reg_arr, row, col),
+                        get_cell(base_arr, row, col),
+                        get_cell_region(roi_regions, presentation, row, col),
+                        row,
+                        roi_mask=roi_mask,
                     )
                 elif accessory_extraction == "headset":
                     acc_cell = clean_headset_cell(acc_cell)
