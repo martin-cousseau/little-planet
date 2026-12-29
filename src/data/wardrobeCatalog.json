@@ -692,6 +692,66 @@
         "male": "/assets/characters/wardrobe/male_accessory_manuscript-satchel_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_accessory_manuscript-satchel_nb3_4x3.png"
       }
+    },
+    {
+      "id": "gum-sole-wing-runners",
+      "slot": "shoes",
+      "label": "Gum-Sole Wing Runners",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "sportive",
+      "paletteHint": "#EFE7D8",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_shoes_gum-sole-wing-runners_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_shoes_gum-sole-wing-runners_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "circuit-print-hoodie",
+      "slot": "top",
+      "label": "Circuit-Print Hoodie",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "it",
+      "paletteHint": "#47404E",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_top_circuit-print-hoodie_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_top_circuit-print-hoodie_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "8-bit-heart-knit",
+      "slot": "top",
+      "label": "8-Bit Heart Knit",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "it",
+      "paletteHint": "#4C5B78",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_top_8-bit-heart-knit_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_top_8-bit-heart-knit_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "terminal-quarter-zip",
+      "slot": "top",
+      "label": "Terminal Quarter-Zip",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "it",
+      "paletteHint": "#435759",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_top_terminal-quarter-zip_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_top_terminal-quarter-zip_nb3_4x3.png"
+      }
     }
   ],
   "sets": [
