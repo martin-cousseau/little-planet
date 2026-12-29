@@ -19,6 +19,11 @@ export interface OutfitConfig {
   top: string;
   bottom: string;
   accessory: string;
+  /**
+   * Footwear catalog id. Omitted or "none" keeps the shoes painted on the
+   * bottom; any other id is an NB3 shoes layer drawn over the bottom.
+   */
+  shoes?: string;
 }
 
 export interface Position3D {

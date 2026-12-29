@@ -12,6 +12,7 @@ import {
   HAIR,
   SHADOW,
   SHOES,
+  SHOE_STYLES,
   TOPS,
   type Art,
 } from './paperDollArt';
@@ -105,7 +106,13 @@ export function drawDoll(outfit: OutfitConfig) {
   const isUnderHair = UNDER_HAIR.includes(accessory.id);
   paint(SHADOW);
   paint(BOTTOMS[bottom.id], dye(bottom.hex));
-  paint(SHOES);
+  const shoeStyle = outfit.shoes ? SHOE_STYLES[outfit.shoes] : undefined;
+  if (shoeStyle) {
+    const shoeItem = WARDROBE_CATALOG.shoes.find((item) => item.id === outfit.shoes);
+    paint(shoeStyle, dye(shoeItem?.hex ?? '#7B4B36'), dye(shoeItem?.accentHex ?? '#EDE3D2'));
+  } else {
+    paint(SHOES);
+  }
   paint(BODY, skin);
   paint(TOPS[top.id], dye(top.hex));
   if (isUnderHair) paintAccessory();

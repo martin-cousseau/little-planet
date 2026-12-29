@@ -7,6 +7,7 @@
 import type { OutfitConfig as EngineOutfit } from '@/engine/types';
 import type { OutfitConfig } from '@/lib/realtime/interpolation';
 import type { Json, WardrobeState } from '@/lib/supabase/client';
+import { getCatalogItem } from '@/data/wardrobeCatalog';
 import { DEFAULT_OUTFIT, WARDROBE_CATALOG, type WardrobeSwatchItem } from '@/store/worldStore';
 
 type Equipped = WardrobeState['equipped'];
@@ -24,8 +25,15 @@ const SLOTS: Record<WardrobeSlot, WardrobeSwatchItem[]> = {
 const SLOT_NAMES = Object.keys(SLOTS) as WardrobeSlot[];
 
 const BODY = 'body_studio64_neutral';
+/** Engine shoe id used when the outfit wears the footwear painted on its bottom. */
 const SHOES = 'atrium-loafers';
 const SHOE_COLOR = '#6b4636';
+/** Wardrobe shoe id meaning the footwear painted on the bottom. */
+const DEFAULT_SHOES = 'none';
+
+function isCatalogShoes(id: unknown): id is string {
+  return typeof id === 'string' && id !== DEFAULT_SHOES && getCatalogItem('shoes', id) !== null;
+}
 
 function has(slot: WardrobeSlot, id: unknown): id is string {
   return SLOTS[slot].some((item) => item.id === id);
@@ -56,6 +64,13 @@ export function parseEquipped(raw: unknown, fallback: OutfitConfig = DEFAULT_OUT
       : undefined;
   const presentation = parsePresentation(rawPres);
   if (presentation) outfit.presentation = presentation;
+  const rawShoes = Object.hasOwn(source, 'shoes') ? source.shoes : undefined;
+  if (rawShoes === DEFAULT_SHOES || isCatalogShoes(rawShoes)) {
+    outfit.shoes = rawShoes;
+  } else if (rawShoes !== undefined) {
+    // Unknown shoe ids fall back to the default footwear, never to another shoe.
+    outfit.shoes = DEFAULT_SHOES;
+  }
   return outfit;
 }
 
@@ -64,6 +79,7 @@ export function toEquipped(outfit: OutfitConfig, previous: Equipped = {}): Equip
   const next: Record<string, Json> = { ...previous };
   for (const slot of SLOT_NAMES) next[slot] = outfit[slot];
   if (outfit.presentation) next.presentation = outfit.presentation;
+  if (outfit.shoes !== undefined) next.shoes = outfit.shoes;
   return next;
 }
 
@@ -82,7 +98,7 @@ export function toEngineOutfit(outfit: OutfitConfig): EngineOutfit {
     hair: outfit.hairStyle,
     top: outfit.top,
     pants: outfit.bottom,
-    shoes: SHOES,
+    shoes: isCatalogShoes(outfit.shoes) ? outfit.shoes : SHOES,
     hat: beret ? 'beret' : null,
     accessory: beret || outfit.accessory === 'none' ? null : outfit.accessory,
     palette: {
@@ -90,7 +106,9 @@ export function toEngineOutfit(outfit: OutfitConfig): EngineOutfit {
       hair: hex('hairColor', outfit.hairColor),
       top: hex('top', outfit.top),
       pants: hex('bottom', outfit.bottom),
-      shoes: SHOE_COLOR,
+      shoes: isCatalogShoes(outfit.shoes)
+        ? (getCatalogItem('shoes', outfit.shoes)?.paletteHint ?? SHOE_COLOR)
+        : SHOE_COLOR,
       hat: accent,
       accessory: accent,
     },
@@ -114,6 +132,7 @@ export function fromEngineOutfit(
       top: engine.top,
       bottom: engine.pants,
       accessory: engine.hat ?? engine.accessory ?? 'none',
+      ...(isCatalogShoes(engine.shoes) ? { shoes: engine.shoes } : {}),
     },
     fallback,
   );

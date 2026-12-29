@@ -279,6 +279,11 @@ function mergeEquippedIntoOutfit(
       matched = true;
     }
   }
+  const rawShoes = Object.hasOwn(equipped, 'shoes') ? equipped.shoes : undefined;
+  if (typeof rawShoes === 'string') {
+    next.shoes = rawShoes;
+    matched = true;
+  }
   const rawPres = Object.hasOwn(equipped, 'presentation') ? equipped.presentation : undefined;
   if (rawPres === 'male' || rawPres === 'female') {
     next.presentation = rawPres;

@@ -293,6 +293,8 @@ export const WARDROBE_CATALOG = {
 
   accessories: catalogSlotToSwatches('accessory'),
 
+  shoes: catalogSlotToSwatches('shoes'),
+
   sets: catalogSetsToPresets(),
 };
 
@@ -502,6 +504,7 @@ function mergeEquipped(
     top: outfit.top,
     bottom: outfit.bottom,
     accessory: outfit.accessory,
+    ...(outfit.shoes !== undefined ? { shoes: outfit.shoes } : {}),
     ...(outfit.presentation ? { presentation: outfit.presentation } : {}),
   };
 }

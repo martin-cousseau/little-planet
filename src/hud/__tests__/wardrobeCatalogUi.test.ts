@@ -193,4 +193,19 @@ describe('WardrobeSheet catalog-driven tabs, group filters & Short Curls (LIT-15
     expect(findButton('Dinner Jacket')).toBeDefined();
     expect(findButton('Structured Blazer')).toBeUndefined();
   });
+
+  it('lets the player pick two-tone saddle boots and return to default footwear', async () => {
+    mounted = await mount(createElement(WardrobeSheet, { onClose: () => {} }));
+    await click(findTab('Shoes'));
+    expect(findButton('Default')?.getAttribute('aria-pressed')).toBe('true');
+    expect(findButton('Two-Tone Saddle Boots')).toBeDefined();
+
+    await click(findButton('Two-Tone Saddle Boots')!);
+    expect(store().localPlayer.outfit.shoes).toBe('two-tone-saddle-boots');
+    expect(findButton('Two-Tone Saddle Boots')?.getAttribute('aria-pressed')).toBe('true');
+
+    await click(findButton('Default')!);
+    expect(store().localPlayer.outfit.shoes).toBe('none');
+    expect(findButton('Default')?.getAttribute('aria-pressed')).toBe('true');
+  });
 });

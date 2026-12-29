@@ -526,6 +526,21 @@
         "male": "/assets/characters/wardrobe/male_top_folk-braided-jacket_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_top_folk-braided-jacket_nb3_4x3.png"
       }
+    },
+    {
+      "id": "two-tone-saddle-boots",
+      "slot": "shoes",
+      "label": "Two-Tone Saddle Boots",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "creative",
+      "paletteHint": "#7B4B36",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_shoes_two-tone-saddle-boots_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_shoes_two-tone-saddle-boots_nb3_4x3.png"
+      }
     }
   ],
   "sets": [

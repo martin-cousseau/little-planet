@@ -38,6 +38,7 @@ function toOutfitPatch(outfit: OutfitConfig): Record<string, Json> {
     top: outfit.top,
     bottom: outfit.bottom,
     accessory: outfit.accessory,
+    ...(outfit.shoes !== undefined ? { shoes: outfit.shoes } : {}),
     ...(outfit.presentation ? { presentation: outfit.presentation } : {}),
   };
 }

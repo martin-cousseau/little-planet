@@ -104,6 +104,7 @@ const ITEM_ACCENT_HEX: Readonly<Record<string, string>> = {
   'bottom:wrap-culotte-pants': '#D9A15C',
   'accessory:twin-lens-vintage-camera': '#B8B5AC',
   'accessory:back-slung-ukulele': '#68432F',
+  'shoes:two-tone-saddle-boots': '#EDE3D2',
 };
 
 const VALID_SKIN_TONE_IDS = new Set([
@@ -622,6 +623,12 @@ export function validateEquippedOutfit(
     catalog,
     presentationForItems,
   );
+  const shoes = resolveShoesId(
+    Object.hasOwn(source, 'shoes') ? source.shoes : undefined,
+    fallback.shoes,
+    catalog,
+    presentationForItems,
+  );
 
   return {
     ...(presentation ? { presentation } : {}),
@@ -631,5 +638,38 @@ export function validateEquippedOutfit(
     top,
     bottom,
     accessory,
+    // Left out for default footwear so outfits saved before the shoes slot
+    // keep their previous shape and cache key.
+    ...(shoes !== DEFAULT_SHOES_ID ? { shoes } : {}),
   };
+}
+
+/** Footwear id meaning the shoes already painted on the bottom. */
+export const DEFAULT_SHOES_ID = 'none';
+
+/**
+ * Resolves the optional shoes slot. Unlike clothing slots, an unknown or
+ * unavailable id falls back to the default footwear rather than to the first
+ * catalog shoe, so a stale id never puts boots on an avatar by accident.
+ */
+function resolveShoesId(
+  candidate: unknown,
+  fallbackId: string | undefined,
+  catalog: WardrobeCatalog,
+  presentation: WardrobePresentation,
+): string {
+  if (candidate === DEFAULT_SHOES_ID) return DEFAULT_SHOES_ID;
+  if (typeof candidate === 'string' && isEquippable('shoes', candidate, presentation, catalog)) {
+    return candidate;
+  }
+  // A missing or stale id keeps the fallback footwear when that is still valid,
+  // and otherwise returns to the footwear painted on the bottom.
+  if (
+    typeof fallbackId === 'string' &&
+    fallbackId !== DEFAULT_SHOES_ID &&
+    isEquippable('shoes', fallbackId, presentation, catalog)
+  ) {
+    return fallbackId;
+  }
+  return DEFAULT_SHOES_ID;
 }

@@ -11,6 +11,7 @@ import {
   HAIR,
   SHADOW,
   SHOES,
+  SHOE_STYLES,
   TOPS,
 } from '../paperDollArt';
 
@@ -30,6 +31,7 @@ const PARTS = [
   ['top', WARDROBE_CATALOG.tops],
   ['bottom', WARDROBE_CATALOG.bottoms],
   ['accessory', WARDROBE_CATALOG.accessories],
+  ['shoes', [{ id: 'none' }, ...WARDROBE_CATALOG.shoes]],
 ] as const;
 
 function picture(outfit: OutfitConfig) {
@@ -50,11 +52,12 @@ describe('paper doll', () => {
     expect(['none', ...Object.keys(ACCESSORIES)].sort()).toEqual(
       ids(WARDROBE_CATALOG.accessories),
     );
+    expect(Object.keys(SHOE_STYLES).sort()).toEqual(ids(WARDROBE_CATALOG.shoes));
   });
 
   it('keeps every drawing on the grid', () => {
     const drawings = [SHADOW, BODY, SHOES].concat(
-      ...[HAIR, TOPS, BOTTOMS, ACCESSORIES].map((group) => Object.values(group)),
+      ...[HAIR, TOPS, BOTTOMS, ACCESSORIES, SHOE_STYLES].map((group) => Object.values(group)),
     );
     for (const { x, y, rows } of drawings) {
       const lines = rows.trim().split('\n');

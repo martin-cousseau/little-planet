@@ -101,6 +101,27 @@ kpqqrpyzzqrkyyyyyzk
 `,
 };
 
+export const SHOE_STYLES: Readonly<Record<string, Art>> = {
+  'two-tone-saddle-boots': {
+    x: 8,
+    y: 58,
+    rows: `
+.kkkk.......kkkk
+k6444k.....k6444k
+k6CC4k.....k6CC4k
+k6444k.....k6444k
+k6224k.....k6224k
+k62224k...k62224k
+k62CC24k.k62CC24k
+k622224kk.k622224k
+k6222224k.k6222224k
+k22222224k.k2222224k
+k11111114k.k1111114k
+.kkkkkkkk...kkkkkkk
+`,
+  },
+};
+
 /** By `OutfitConfig.hairStyle`. */
 export const HAIR: Readonly<Record<string, Art>> = {
   'messy-crop': {

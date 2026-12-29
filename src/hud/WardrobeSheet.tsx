@@ -27,13 +27,14 @@ import { Nb3CharacterPreview } from './Nb3CharacterPreview';
 import { findSwatch } from './PaperDoll';
 import { PartnerRenameForm } from './PartnerRename';
 
-type WardrobeTab = 'body-hair' | 'tops' | 'bottoms' | 'accessories' | 'sets';
+type WardrobeTab = 'body-hair' | 'tops' | 'bottoms' | 'shoes' | 'accessories' | 'sets';
 type WardrobeGroupFilter = 'all' | WardrobeGroup;
 
 const WARDROBE_TABS: { id: WardrobeTab; label: string }[] = [
   { id: 'body-hair', label: 'Body & Hair' },
   { id: 'tops', label: 'Tops' },
   { id: 'bottoms', label: 'Bottoms' },
+  { id: 'shoes', label: 'Shoes' },
   { id: 'accessories', label: 'Accessories' },
   { id: 'sets', label: 'Sets' },
 ];
@@ -332,6 +333,13 @@ export function WardrobeSheet({ onClose, onOutfitChange, onRenamePartner }: Ward
     () => getCatalogItemsBySlot('bottom', groupFilter, undefined, presentation).map(catalogItemToSwatch),
     [groupFilter, presentation],
   );
+  const filteredShoes = useMemo(() => {
+    const shoes = getCatalogItemsBySlot('shoes', groupFilter, undefined, presentation).map(
+      catalogItemToSwatch,
+    );
+    // "Default" restores the footwear painted on the bottom, in every style group.
+    return [{ id: 'none', label: 'Default', hex: '#6B4636' }, ...shoes];
+  }, [groupFilter, presentation]);
   const filteredAccessories = useMemo(
     () => getCatalogItemsBySlot('accessory', groupFilter, undefined, presentation).map(catalogItemToSwatch),
     [groupFilter, presentation],
@@ -669,6 +677,22 @@ export function WardrobeSheet({ onClose, onOutfitChange, onRenamePartner }: Ward
                   groupFilter === 'all'
                     ? 'No bottoms available yet.'
                     : `No bottoms in ${WARDROBE_GROUP_LABELS[groupFilter]} yet.`
+                }
+              />
+            </div>
+          )}
+
+          {activeTab === 'shoes' && (
+            <div>
+              <GroupFilterBar selected={groupFilter} onSelect={setGroupFilter} />
+              <GarmentGrid
+                items={filteredShoes}
+                selectedId={validatedOutfit.shoes ?? 'none'}
+                onSelect={(id) => handleSelectPart('shoes', id)}
+                emptyMessage={
+                  groupFilter === 'all'
+                    ? 'No shoes available yet.'
+                    : 'No shoes in ' + WARDROBE_GROUP_LABELS[groupFilter] + ' yet.'
                 }
               />
             </div>
