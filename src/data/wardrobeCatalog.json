@@ -752,6 +752,36 @@
         "male": "/assets/characters/wardrobe/male_top_terminal-quarter-zip_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_top_terminal-quarter-zip_nb3_4x3.png"
       }
+    },
+    {
+      "id": "utility-strap-cargos",
+      "slot": "bottom",
+      "label": "Utility Strap Cargos",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "it",
+      "paletteHint": "#9C8D73",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_bottom_utility-strap-cargos_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_bottom_utility-strap-cargos_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "contrast-stitch-tech-pants",
+      "slot": "bottom",
+      "label": "Contrast-Stitch Tech Pants",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "it",
+      "paletteHint": "#44444E",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_bottom_contrast-stitch-tech-pants_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_bottom_contrast-stitch-tech-pants_nb3_4x3.png"
+      }
     }
   ],
   "sets": [
