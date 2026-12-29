@@ -115,6 +115,9 @@ const ITEM_ACCENT_HEX: Readonly<Record<string, string>> = {
   'bottom:midi-pleated-skirt': '#EBDED0',
   'shoes:velvet-block-heels': '#DEB762',
   'shoes:cap-toe-oxfords': '#3B211B',
+  'accessory:glowing-pocket-console': '#92C49A',
+  'accessory:stickered-laptop-clutch': '#E0A854',
+  'accessory:silk-evening-bowtie': '#4C1E2B',
 };
 
 const VALID_SKIN_TONE_IDS = new Set([

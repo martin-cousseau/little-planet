@@ -1584,4 +1584,53 @@ k4444444444444444444443k
 ....kkkkkkkkkkkkkkkkk...
 `,
   },
+  'glowing-pocket-console': {
+    x: 19,
+    y: 37,
+    rows: `
+.kkkkkkk.
+k5555554k
+k5kEEEk4k
+k5kEFEk4k
+k5kEEEk4k
+k5kkkkk4k
+k5444444k
+k4k44414k
+kk1k4144k
+k4k44443k
+k3333333k
+.kkkkkkk.
+`,
+  },
+  'stickered-laptop-clutch': {
+    x: 18,
+    y: 36,
+    rows: `
+.kkkkkkkk.
+k55444443k
+k5444EE43k
+k5444FF43k
+k54444443k
+k44rr4443k
+k44qr4443k
+k44444443k
+k4444ww43k
+k4444vv43k
+k43333332k
+k33222222k
+.kkkkkkkk.
+`,
+  },
+  'silk-evening-bowtie': {
+    x: 13,
+    y: 31,
+    rows: `
+.kk.....kk.
+k54kk.kk45k
+k454kwk454k
+k34CkkDC43k
+k23k...k32k
+.kk.....kk.
+`,
+  },
 };

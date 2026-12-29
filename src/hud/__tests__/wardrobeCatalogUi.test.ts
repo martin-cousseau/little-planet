@@ -114,7 +114,7 @@ describe('WardrobeSheet catalog-driven tabs, group filters & Short Curls (LIT-15
       await click(findButton(check.pickLabel)!);
       expect(store().localPlayer.outfit[check.storeKey]).toBe(check.expectedId);
 
-      // Formal: male sees male formal tops and bottoms only; accessories have no Formal items yet
+      // Formal: male sees male formal tops, bottoms, and accessories only
       await click(findButton('Formal', filterBar!)!);
       expect(findButton(check.pickLabel)).toBeUndefined();
       if (check.slot === 'top') {
@@ -125,8 +125,7 @@ describe('WardrobeSheet catalog-driven tabs, group filters & Short Curls (LIT-15
         expect(findButton('Pressed Tuxedo Trousers')).toBeDefined();
         expect(findButton('Midi Pleated Skirt')).toBeUndefined();
       } else {
-        const emptyStatus = document.querySelector('[role="status"]');
-        expect(emptyStatus?.textContent).toContain('Formal');
+        expect(findButton('Silk Evening Bowtie')).toBeDefined();
       }
     }
 

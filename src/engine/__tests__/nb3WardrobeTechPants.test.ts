@@ -81,10 +81,6 @@ describe('utility cargo and contrast-stitch tech pants', () => {
         }
       });
     }
-
-    it('leaves accessories awaiting regeneration unregistered for ' + presentation, () => {
-      expect(getLayerSheetUrl('accessory', 'glowing-pocket-console', presentation)).toBeNull();
-    });
   }
 
   it('gives each pair of pants its own paper-doll drawing', () => {

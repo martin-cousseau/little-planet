@@ -1045,6 +1045,47 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_shoes_cap-toe-oxfords_nb3_4x3.png"
       }
+    },
+    {
+      "id": "glowing-pocket-console",
+      "slot": "accessory",
+      "label": "Glowing Pocket Console",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "it",
+      "paletteHint": "#DDD6C7",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_accessory_glowing-pocket-console_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_accessory_glowing-pocket-console_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "stickered-laptop-clutch",
+      "slot": "accessory",
+      "label": "Stickered Laptop Clutch",
+      "presentations": [
+        "male"
+      ],
+      "group": "it",
+      "paletteHint": "#4B5868",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_accessory_stickered-laptop-clutch_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "silk-evening-bowtie",
+      "slot": "accessory",
+      "label": "Silk Evening Bowtie",
+      "presentations": [
+        "male"
+      ],
+      "group": "formal",
+      "paletteHint": "#7D3343",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_accessory_silk-evening-bowtie_nb3_4x3.png"
+      }
     }
   ],
   "sets": [
