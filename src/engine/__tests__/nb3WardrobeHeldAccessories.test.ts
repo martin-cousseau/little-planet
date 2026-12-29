@@ -3,7 +3,6 @@ import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import {
   getCatalogItemsBySlot,
-  getLayerSheetUrl,
   validateEquippedOutfit,
 } from '@/data/wardrobeCatalog';
 import { DEFAULT_OUTFIT } from '@/store/worldStore';
@@ -20,7 +19,7 @@ async function load(url: string): Promise<Uint8ClampedArray> {
 
 const ITEMS = [
   { id: 'coffee-cup', group: 'classic', presentations: ['male', 'female'] },
-  { id: 'painters-thumb-palette', group: 'creative', presentations: ['male'] },
+  { id: 'painters-thumb-palette', group: 'creative', presentations: ['male', 'female'] },
   { id: 'manuscript-satchel', group: 'creative', presentations: ['male', 'female'] },
 ] as const;
 
@@ -63,7 +62,4 @@ describe('held and hip accessories cleaned by held extraction', () => {
     }
   }
 
-  it('does not register the female painter palette', () => {
-    expect(getLayerSheetUrl('accessory', 'painters-thumb-palette', 'female')).toBeNull();
-  });
 });

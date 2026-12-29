@@ -32,7 +32,7 @@ const ITEMS = [
     slot: 'accessory',
     group: 'it',
     label: 'Stickered Laptop Clutch',
-    presentations: ['male'],
+    presentations: ['male', 'female'],
     minFramePixels: 500,
     maxInteriorHolesPerFrame: 0,
   },

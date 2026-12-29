@@ -121,14 +121,16 @@ describe('sportive track, cycling, tennis and rugby wardrobe',
       }
     }
 
-    it('registers the cleaned espresso cup sheets and leaves the female painter palette unregistered', () => {
+    it('registers the cleaned espresso cup sheets and the female painter palette', () => {
       expect(getLayerSheetUrl('accessory', 'coffee-cup', 'male')).toBe(
         '/assets/characters/wardrobe/male_accessory_coffee-cup_nb3_4x3.png',
       );
       expect(getLayerSheetUrl('accessory', 'coffee-cup', 'female')).toBe(
         '/assets/characters/wardrobe/female_accessory_coffee-cup_nb3_4x3.png',
       );
-      expect(getLayerSheetUrl('accessory', 'painters-thumb-palette', 'female')).toBeNull();
+      expect(getLayerSheetUrl('accessory', 'painters-thumb-palette', 'female')).toBe(
+        '/assets/characters/wardrobe/female_accessory_painters-thumb-palette_nb3_4x3.png',
+      );
     });
   },
 );
