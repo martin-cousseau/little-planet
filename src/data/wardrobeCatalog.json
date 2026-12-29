@@ -496,6 +496,36 @@
         "male": "/assets/characters/wardrobe/male_accessory_back-slung-ukulele_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_accessory_back-slung-ukulele_nb3_4x3.png"
       }
+    },
+    {
+      "id": "patchwork-artist-cardi",
+      "slot": "top",
+      "label": "Patchwork Artist Cardi",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "creative",
+      "paletteHint": "#B85E45",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_top_patchwork-artist-cardi_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_top_patchwork-artist-cardi_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "folk-braided-jacket",
+      "slot": "top",
+      "label": "Folk Braided Jacket",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "creative",
+      "paletteHint": "#56634B",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_top_folk-braided-jacket_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_top_folk-braided-jacket_nb3_4x3.png"
+      }
     }
   ],
   "sets": [
