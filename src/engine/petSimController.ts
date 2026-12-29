@@ -14,6 +14,7 @@ import {
   toPetEntity,
   unfreezePetFromDeath,
   type PetAiState,
+  type PetAnchorPoint,
   type PetPlayerRef,
 } from './petAi';
 import { resolvePetCoat } from './petPalettes';
@@ -43,6 +44,8 @@ export interface PetSoundEvent {
 
 export interface PetSimulationOptions {
   baseGrid: WalkGrid;
+  /** Favorite spots and perches. Those of the painted hub if omitted. */
+  anchors?: readonly PetAnchorPoint[];
   onRemovePet: (petId: string) => void;
   /** Called once when a death sequence finishes; falls back to `onRemovePet` if omitted. */
   onCompleteDeath?: (petId: string) => void;
@@ -206,6 +209,7 @@ export class PetSimulationController {
             energy: pet.energy,
           },
           this.effectiveGrid,
+          this.options.anchors,
         );
         this.runtimes.set(pet.id, {
           state,
@@ -295,7 +299,7 @@ export class PetSimulationController {
           runtime.state = freezePetForDeath(runtime.state);
         }
         // Horizontal coordinates stay frozen; airborne owls/bunnies settle to groundZ over 0.15s.
-        runtime.state = stepPetAi(runtime.state, dt, { grid: this.effectiveGrid, players });
+        runtime.state = stepPetAi(runtime.state, dt, { grid: this.effectiveGrid, players, anchors: this.options.anchors });
       } else {
         // React to pats initiated from canvas tap, PetsDrawer button, or partner sync.
         if (pet.last_petted_at && pet.last_petted_at !== runtime.lastPettedAt) {
@@ -313,7 +317,11 @@ export class PetSimulationController {
 
         // React to call-over command.
         if (call && call.id !== this.handledCallId && call.petId === pet.id) {
-          runtime.state = applyPetCall(runtime.state, this.effectiveGrid, { x: call.x, y: call.y });
+          runtime.state = applyPetCall(runtime.state, this.effectiveGrid, {
+            x: call.x, y: call.y,
+            // Whoever calls from below the loft wants the pet down there.
+            z: players.find(player => Math.hypot(player.position.x - call.x, player.position.y - call.y) < 1)?.position.z,
+          });
           this.options.onPetSound?.({
             petId: pet.id,
             species: pet.species,
@@ -324,7 +332,7 @@ export class PetSimulationController {
         }
 
         // Advance species-specific deterministic state machine.
-        runtime.state = stepPetAi(runtime.state, dt, { grid: this.effectiveGrid, players });
+        runtime.state = stepPetAi(runtime.state, dt, { grid: this.effectiveGrid, players, anchors: this.options.anchors });
 
         // Throttled vitals sync back to store (only updates PetsDrawer when open).
         const moodChanged = runtime.state.mood !== pet.mood;

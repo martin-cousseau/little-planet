@@ -504,8 +504,8 @@ describe('roaming', () => {
       let steps = 0;
       run(born(id, id), 600, (now, before) => {
         if (id !== 'owl') {
-          expect(onFloor(grid, now.position)).toBe(true);
-          expect(now.groundZ).toBeCloseTo(getElevationAt(grid, now.position.x, now.position.y), 5);
+          expect(isWalkable(grid, Math.floor(now.position.x), Math.floor(now.position.y), now.groundZ)).toBe(true);
+          expect(now.groundZ).toBeCloseTo(getElevationAt(grid, now.position.x, now.position.y, now.groundZ), 5);
         }
         expect(now.energy).toBeGreaterThanOrEqual(0);
         expect(now.energy).toBeLessThanOrEqual(100);

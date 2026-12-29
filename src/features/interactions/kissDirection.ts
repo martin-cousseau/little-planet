@@ -130,11 +130,11 @@ function searchCandidateRing(
     const tx = partnerTile.x + ox;
     const ty = partnerTile.y + oy;
     if (tx < 0 || ty < 0 || tx >= grid.width || ty >= grid.height) continue;
-    if (!isWalkable(grid, tx, ty)) continue;
+    if (!isWalkable(grid, tx, ty, partnerPos.z)) continue;
 
     const targetX = tx + 0.5;
     const targetY = ty + 0.5;
-    const targetZ = getElevationAt(grid, targetX, targetY);
+    const targetZ = getElevationAt(grid, targetX, targetY, partnerPos.z);
     if (Math.abs(targetZ - partnerPos.z) > MAX_STEP_HEIGHT) continue;
 
     const target: WorldPoint = { x: targetX, y: targetY, z: targetZ };

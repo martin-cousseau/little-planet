@@ -20,6 +20,7 @@ import {
   projectAABBToScreenBounds, scaleWorldPx, screenToWorld, TILE_HEIGHT, TILE_WIDTH, worldToScreen,
   type CameraState, type ScreenPoint, type WorldPoint,
 } from './isoMath';
+import { ModularHubArt, overlaps, type DeviceOrigin, type MapDrawable } from './modularHubArt';
 import {
   Nb3OutfitSheetCache,
   resolveNb3OutfitLayerUrls,
@@ -41,6 +42,7 @@ import {
   resolvePetSheetUrl,
 } from './petSprites';
 import { block, logical } from './pixelBlock';
+import { stairUnder } from './sunlitHubLevel';
 import type {
   FurniturePlacement, PetAnchor, PetEntity, PlatePlacement, PlayerEntity, RenderableItem,
   RenderLayer, ScreenBounds, SpeechAnchor, WorldSceneState,
@@ -230,6 +232,8 @@ interface RendererOptions {
   wardrobeCatalog?: WardrobeCatalog;
   onSpeechAnchors?: (anchors: SpeechAnchor[]) => void;
   onPetAnchors?: (anchors: PetAnchor[]) => void;
+  /** Called once if a sprite of the modular room cannot be loaded. The painted plate stays. */
+  onModularFailed?: () => void;
 }
 
 interface DepthScratch {
@@ -257,10 +261,17 @@ type FurnitureDrawable = RenderableItem & {
   cssFilter?: string;
 };
 
+/** World pixels around an actor or a kiss in which their shadows and effects stay. */
+const REPAINT_MARGIN = 20;
+const KISS_REPAINT_RADIUS = 80;
+
 type Drawable =
   | FurnitureDrawable
+  | MapDrawable
   | (RenderableItem & { kind: 'player'; entity: PlayerEntity })
   | (RenderableItem & { kind: 'pet'; entity: PetEntity });
+
+type ActorDrawable = Extract<Drawable, { kind: 'player' | 'pet' }>;
 
 function degreesToRotation(rotation: 0 | 90 | 180 | 270): Rotation {
   return (((Math.round(rotation / 90) % 4) + 4) % 4) as Rotation;
@@ -308,7 +319,7 @@ function furnitureItem(
   };
 }
 
-function actorItem(entity: PlayerEntity | PetEntity): Drawable {
+function actorItem(entity: PlayerEntity | PetEntity): ActorDrawable {
   const { x, y, z } = entity.position;
   const p = worldToScreen(entity.position, logical);
   if ('species' in entity) {
@@ -524,7 +535,17 @@ export class IsoRenderer {
   private ownMoodBadgeBounds: ScreenBounds | null = null;
   /** The loaded plate and the version of it that melts into the backdrop. */
   private plate?: { source: SpriteImage; art: SpriteImage };
-  private depthMap?: DecodedDepthMap;
+  private paintedDepthMap?: DecodedDepthMap;
+  /** Set as long as the scene asks for a modular room, drawn as soon as all of it is loaded. */
+  private modular?: ModularHubArt;
+  private modularShown = false;
+  /** What covers the local player, and the local player cut to it. */
+  private silhouette?: {
+    cover: HTMLCanvasElement | OffscreenCanvas;
+    coverCtx: PixelContext;
+    body: HTMLCanvasElement | OffscreenCanvas;
+    bodyCtx: PixelContext;
+  };
   /**
    * Dedicated depth-compositing canvases per actor and placed furniture item.
    * Reusing one shared canvas across items within a single frame breaks on
@@ -593,14 +614,17 @@ export class IsoRenderer {
   setScene(scene: WorldSceneState) {
     const changedHub = this.scene.hubId !== scene.hubId;
     this.scene = scene;
-    if (!changedHub) return;
+    if (!changedHub) {
+      if (this.modular?.layout !== this.modularLayout()) this.loadModular();
+      return;
+    }
     this.images.clear();
     this.furnitureTints.clear();
     this.nb3Cache.clear();
     this.petNb3Cache.clear();
     this.floor = undefined;
     this.plate = undefined;
-    this.depthMap = undefined;
+    this.paintedDepthMap = undefined;
     this.walkCycles.clear();
     this.moodTransitions.clear();
     this.ownMoodBadgeBounds = null;
@@ -624,6 +648,38 @@ export class IsoRenderer {
     ]) {
       this.image(url);
     }
+    this.loadModular();
+  }
+
+  private modularLayout() {
+    return this.scene.modularEnabled ? this.scene.modularLayout : undefined;
+  }
+
+  private loadModular() {
+    const layout = this.modularLayout();
+    this.modular?.clear();
+    this.modular = layout && new ModularHubArt(layout, url => this.image(url), this.options.canvasFactory);
+    this.modularShown = false;
+    // Starts the downloads.
+    void this.modular?.status;
+  }
+
+  /** Swaps the painting for the modular room, in one frame, once nothing of it is missing. */
+  private updateModular() {
+    if (!this.modular || this.modularShown) return;
+    const { status } = this.modular;
+    if (status === 'failed') {
+      this.modular = undefined;
+      this.options.onModularFailed?.();
+    } else if (status === 'ready') {
+      this.modularShown = true;
+      this.resize(this.width, this.height, this.dpr);
+    }
+  }
+
+  /** Only the painting hides actors by pixel depth. In the modular room the sort takes care of it. */
+  private get depthMap(): DecodedDepthMap | undefined {
+    return this.modularShown ? undefined : this.paintedDepthMap;
   }
 
   private resolveFurnitureSprite(
@@ -765,6 +821,7 @@ export class IsoRenderer {
   /** What the camera keeps in view, in world pixels around tile (0, 0). */
   private room(): ScreenBounds {
     const { plate, gridWidth, gridHeight } = this.scene;
+    if (this.modular && this.modularShown) return this.modular.layout.bounds;
     if (!plate) {
       return projectAABBToScreenBounds({
         xMin: 0, xMax: gridWidth, yMin: 0, yMax: gridHeight, zMin: 0, zMax: elevations(this.scene).max + 2,
@@ -853,7 +910,8 @@ export class IsoRenderer {
   pickTile(screen: ScreenPoint) {
     const { gridWidth, gridHeight, floorHeightmap, stairs } = this.scene;
     const base = this.screenToWorld(screen);
-    return pickTileAtScreen(screen, this.view, (x, y) => {
+    const { min, max } = elevations(this.scene);
+    const top = pickTileAtScreen(screen, this.view, (x, y) => {
       const slope = stairs.find(s => s.tileX === x && s.tileY === y);
       if (!slope) return floorHeightmap[y]?.[x] ?? 0;
       // Intersect the ray (base.x + z, base.y + z) with the stair plane.
@@ -864,7 +922,13 @@ export class IsoRenderer {
         return Math.abs(slope.zStart + offset) < 1e-8 ? slope.zStart + 0.5 : NaN;
       }
       return (slope.zStart + rise * offset) / (1 - rise);
-    }, elevations(this.scene).max, gridWidth, gridHeight);
+    }, max, gridWidth, gridHeight, min);
+    // Below a mezzanine there is a second floor. The higher of the two hides the other.
+    const under = this.modularLayout()?.underHeightmap;
+    if (!under) return top;
+    const below = pickTileAtScreen(
+      screen, this.view, (x, y) => under[y]?.[x] ?? NaN, max, gridWidth, gridHeight, min);
+    return below && (!top || below.z > top.z) ? below : top;
   }
 
   getSpeechAnchors() {
@@ -949,6 +1013,13 @@ export class IsoRenderer {
     }
     if (this.floor) this.ctx.drawImage(this.floor.canvas, this.floor.x, this.floor.y);
     else drawFloor(this.ctx, this.scene);
+  }
+
+  private deviceOrigin(): DeviceOrigin {
+    const { view, dpr } = this;
+    return {
+      scale: view.zoom * dpr, originX: Math.round(view.originX * dpr), originY: Math.round(view.originY * dpr),
+    };
   }
 
   /** The nearest world coordinate on a whole device pixel. A sprite that moves in between shimmers. */
@@ -1517,6 +1588,63 @@ export class IsoRenderer {
     return { drawn: true, fullyOccluded };
   }
 
+  /**
+   * The local player shines through whatever modular pieces were drawn on top of
+   * them, just like behind the walls of the painting.
+   */
+  private drawSilhouetteBehind(item: ActorDrawable, inFront: readonly MapDrawable[], timeSec: number) {
+    if (item.kind !== 'player' || !this.modular) return;
+    const { ctx } = this;
+    const { left, top, right, bottom } = item.screenBounds!;
+    const scale = Math.min(2, this.view.zoom * this.dpr);
+    const width = Math.ceil((right - left) * scale);
+    const height = Math.ceil((bottom - top) * scale);
+    const scratch = this.ensureSilhouetteScratch(width, height);
+    if (!scratch) return;
+    const { cover, coverCtx, body, bodyCtx } = scratch;
+    const origin = { scale, originX: -Math.round(left * scale), originY: -Math.round(top * scale) };
+    for (const target of [coverCtx, bodyCtx]) {
+      target.setTransform(1, 0, 0, 1, 0, 0);
+      target.globalCompositeOperation = 'source-over';
+      target.imageSmoothingEnabled = false;
+      target.clearRect(0, 0, width, height);
+      target.setTransform(scale, 0, 0, scale, origin.originX, origin.originY);
+    }
+    for (const piece of inFront) this.modular.draw(coverCtx, piece, origin);
+
+    const player = item.entity;
+    const motion = sampleLivingMotion(
+      timeSec, player.animPhaseOffset, player.action === 'walk', this.walkCycles.get(actorKey(player)));
+    const p = worldToScreen(player.position, logical);
+    this.drawActorSprite(
+      bodyCtx, item, this.snap(p.x), this.snap(p.y - motion.strideLiftPx * AVATAR_SCALE), CELL_SIZE * AVATAR_SCALE, motion);
+    bodyCtx.setTransform(1, 0, 0, 1, 0, 0);
+    bodyCtx.globalCompositeOperation = 'source-atop';
+    bodyCtx.fillStyle = 'rgba(226, 236, 246, 0.22)';
+    bodyCtx.fillRect(0, 0, width, height);
+    bodyCtx.globalCompositeOperation = 'destination-in';
+    bodyCtx.drawImage(cover, 0, 0, width, height, 0, 0, width, height);
+    bodyCtx.globalCompositeOperation = 'source-over';
+
+    ctx.save();
+    ctx.globalAlpha = OCCLUDED_SILHOUETTE_ALPHA;
+    ctx.drawImage(
+      body, 0, 0, width, height, -origin.originX / scale, -origin.originY / scale, width / scale, height / scale);
+    ctx.restore();
+  }
+
+  private ensureSilhouetteScratch(width: number, height: number) {
+    const old = this.silhouette;
+    if (old && old.cover.width >= width && old.cover.height >= height) return old;
+    const factory = this.options.canvasFactory ?? createCanvas;
+    const cover = factory(width, height);
+    const body = factory(width, height);
+    const coverCtx = getPixelContext(cover);
+    const bodyCtx = getPixelContext(body);
+    this.silhouette = cover && body && coverCtx && bodyCtx ? { cover, coverCtx, body, bodyCtx } : undefined;
+    return this.silhouette;
+  }
+
   private isFootOccluded(
     samplePoint: ScreenPoint,
     actorZ: number,
@@ -1822,6 +1950,10 @@ export class IsoRenderer {
 
   private drawItem(item: Drawable, timeSec: number, wallNowMs: number, frameNowMs: number) {
     const { ctx } = this;
+    if (item.kind === 'map_object') {
+      this.modular?.draw(ctx, item, this.deviceOrigin());
+      return;
+    }
     if (item.kind === 'furniture') {
       const prop = item.entity;
       if (item.layout) {
@@ -2062,23 +2194,24 @@ export class IsoRenderer {
     this.lastFrame = nowMs;
     this.moveCamera(dt);
     this.advanceWalkCycles(dt);
-    const { ctx, scene, view, dpr } = this;
-    const source = scene.renderMode === 'shell_hybrid' ? this.image(scene.cleanPlateUrl) : null;
+    this.updateModular();
+    const { ctx, scene, view, dpr, modularShown } = this;
+    const source = scene.renderMode === 'shell_hybrid' && !modularShown ? this.image(scene.cleanPlateUrl) : null;
     const canvasFactory = this.options.canvasFactory ?? createCanvas;
     if (source && scene.plate && source !== this.plate?.source) {
       this.backdrop = cornerColor(source, canvasFactory) ?? FALLBACK_BACKDROP;
       this.plate = { source, art: blendSurround(source, scene.plate, this.backdrop, canvasFactory) };
     }
-    const depthSource = scene.renderMode === 'shell_hybrid' ? this.image(scene.depthMapUrl) : null;
-    if (depthSource && depthSource !== this.depthMap?.source) {
-      this.depthMap = decodeDepthMap(depthSource, canvasFactory) ?? undefined;
+    const depthSource = scene.renderMode === 'shell_hybrid' && !modularShown ? this.image(scene.depthMapUrl) : null;
+    if (depthSource && depthSource !== this.paintedDepthMap?.source) {
+      this.paintedDepthMap = decodeDepthMap(depthSource, canvasFactory) ?? undefined;
     }
 
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
     ctx.imageSmoothingEnabled = false;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = this.backdrop;
+    ctx.fillStyle = modularShown ? this.modular!.layout.backdropColor : this.backdrop;
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
     const scale = view.zoom * dpr;
     ctx.setTransform(scale, 0, 0, scale, view.originX * dpr, view.originY * dpr);
@@ -2108,14 +2241,47 @@ export class IsoRenderer {
     }));
   }
 
+  /**
+   * Copies the finished modular room onto the canvas. Returns the parts of it, in world
+   * pixels, that have to be painted again because something in them can move, or
+   * undefined if nothing is cached and all of it has to be painted.
+   */
+  private drawStillRoom(
+    modular: ModularHubArt, movable: readonly Drawable[], kiss: ScreenPoint | null,
+  ): ScreenBounds[] | undefined {
+    const { ctx, view, canvas } = this;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const drawn = modular.drawStill(
+      ctx, { ...this.deviceOrigin(), width: canvas.width, height: canvas.height }, view.zoom === this.targetZoom);
+    ctx.restore();
+    if (!drawn) return undefined;
+    // On whole device pixels, or the edges of the repainted parts would show.
+    const area = ({ left, right, top, bottom }: ScreenBounds, margin: number): ScreenBounds => ({
+      left: this.snap(left - margin), right: this.snap(right + margin),
+      top: this.snap(top - margin), bottom: this.snap(bottom + margin),
+    });
+    const areas = movable.map(item => area(item.screenBounds!, REPAINT_MARGIN));
+    if (kiss) areas.push(area({ left: kiss.x, right: kiss.x, top: kiss.y, bottom: kiss.y }, KISS_REPAINT_RADIUS));
+    return areas;
+  }
+
+  /** Lasts until the next `restore`. */
+  private clipTo(areas: readonly ScreenBounds[] | undefined) {
+    if (!areas) return;
+    const { ctx } = this;
+    ctx.save();
+    ctx.beginPath();
+    for (const { left, top, right, bottom } of areas) ctx.rect(left, top, right - left, bottom - top);
+    ctx.clip();
+  }
+
   private drawWorld(timeSec: number, frameNowMs: number) {
     const { scene } = this;
-    const painted = scene.renderMode === 'shell_hybrid';
+    const modular = this.modularShown ? this.modular : undefined;
+    const painted = !modular && scene.renderMode === 'shell_hybrid';
     const wallNowMs = Date.now();
 
-    // 1. The painted room or cached slabs, followed by ground decals (rugs).
-    if (!painted) this.modularFloor();
-    else if (this.plate) this.drawPlate(this.plate.art);
     const floorDecals: Drawable[] = [];
     const items: Drawable[] = [];
     const foreground: Drawable[] = [];
@@ -2125,6 +2291,32 @@ export class IsoRenderer {
       else if (item.layer === 'overlay') foreground.push(item);
       else items.push(item);
     }
+    for (const actor of [...scene.players, ...scene.pets]) {
+      const item = actorItem(actor);
+      if (modular) {
+        const { x, y, z } = actor.position;
+        item.parentId = stairUnder(modular.layout, x, y, z, (item.aabb.xMax - item.aabb.xMin) / 2);
+      }
+      items.push(item);
+    }
+    const kissEffect = scene.kissEffect ?? null;
+    const kissMidScreen = kissEffect ? worldToScreen(kissEffect.midPoint, logical) : null;
+
+    // 1. The painted room or cached slabs, followed by ground decals (rugs).
+    let repaint: ScreenBounds[] | undefined;
+    if (modular) {
+      repaint = this.drawStillRoom(modular, [...floorDecals, ...items], kissMidScreen);
+      const nearby = (item: MapDrawable) => !repaint || repaint.some(area => overlaps(area, item.screenBounds));
+      floorDecals.push(...modular.decals.filter(nearby));
+      items.push(...modular.items.filter(nearby));
+      this.clipTo(repaint);
+      if (repaint) {
+        this.ctx.fillStyle = modular.layout.backdropColor;
+        for (const { left, top, right, bottom } of repaint) this.ctx.fillRect(left, top, right - left, bottom - top);
+      }
+      modular.drawBase(this.ctx, this.deviceOrigin(), repaint);
+    } else if (!painted) this.modularFloor();
+    else if (this.plate) this.drawPlate(this.plate.art);
     for (const decal of sortRenderables(floorDecals)) {
       this.drawItem(decal, timeSec, wallNowMs, frameNowMs);
     }
@@ -2132,10 +2324,6 @@ export class IsoRenderer {
     // 2. World geometry, placed furniture, and actors. When the 16-bit depth map is active, it
     // handles all foreground occlusion (including rails/front walls) and the local player's silhouette.
     const overlay = painted && !this.depthMap && this.image(scene.topOverlayUrl);
-    for (const player of scene.players) items.push(actorItem(player));
-    for (const pet of scene.pets) items.push(actorItem(pet));
-    const kissEffect = scene.kissEffect ?? null;
-    const kissMidScreen = kissEffect ? worldToScreen(kissEffect.midPoint, logical) : null;
     const kissSample = kissEffect
       ? sampleKissAnimation(kissEffect.progress, prefersReducedMotion())
       : null;
@@ -2146,7 +2334,16 @@ export class IsoRenderer {
     let kissHaloDrawn = false;
 
     const above: Drawable[] = [];
+    let local: ActorDrawable | undefined;
+    const inFront: MapDrawable[] = [];
+    // The room is repainted only where somebody is. They themselves are never cut off.
+    let clipped = !!repaint;
     for (const item of sortRenderables(items)) {
+      if (repaint && clipped !== (item.kind === 'map_object')) {
+        clipped = !clipped;
+        if (clipped) this.clipTo(repaint);
+        else this.ctx.restore();
+      }
       if (overlay && item.aabb.zMin >= (scene.topOverlayElevationBand ?? Infinity)) {
         above.push(item);
       } else {
@@ -2155,8 +2352,14 @@ export class IsoRenderer {
           kissHaloDrawn = true;
         }
         this.drawItem(item, timeSec, wallNowMs, frameNowMs);
+        if (modular && item.kind === 'player' && isSeeThrough(item)) local = item;
+        else if (local && item.kind === 'map_object' && overlaps(item.screenBounds, local.screenBounds!)) {
+          inFront.push(item);
+        }
       }
     }
+    if (clipped) this.ctx.restore();
+    if (local && inFront.length > 0) this.drawSilhouetteBehind(local, inFront, timeSec);
 
     // 3. Occlusion and the part of the world above it.
     if (overlay) this.drawPlate(overlay);
@@ -2218,7 +2421,11 @@ export class IsoRenderer {
     this.emojiCache.clear();
     this.moodTransitions.clear();
     this.floor = undefined;
-    this.depthMap = undefined;
+    this.paintedDepthMap = undefined;
+    this.modular?.clear();
+    this.modular = undefined;
+    this.modularShown = false;
+    this.silhouette = undefined;
     this.depthScratches.clear();
     this.walkCycles.clear();
     this.anchors = [];

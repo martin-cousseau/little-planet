@@ -3,12 +3,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import { useStore } from 'zustand';
 import { createStore, type StoreApi } from 'zustand/vanilla';
-import { createAtriumWorld, type AtriumArt } from '@/engine/atriumWorld';
+import { createAtriumWorld, resolveModularHub, type AtriumArt } from '@/engine/atriumWorld';
 import { UnifiedMovementController } from '@/engine/input/stickController';
 import type { ScreenPoint, WorldPoint } from '@/engine/isoMath';
 import { OfflinePartnerAi } from '@/engine/offlinePartnerAi';
 import { resolveNb3Presentation } from '@/engine/paperDoll';
-import { findPath } from '@/engine/pathfinding';
+import { findPath, isWalkable } from '@/engine/pathfinding';
+import { nearestWalkable } from '@/engine/petAi';
 import { PetSimulationController } from '@/engine/petSimController';
 import { IsoRenderer } from '@/engine/renderer';
 import type { Direction8, FurniturePlacement, PlayerEntity, SpeechAnchor } from '@/engine/types';
@@ -272,7 +273,9 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
     footY?: number;
   } | null>(null);
   const [kissPhase, setKissPhase] = useState<KissPhase>('idle');
-  const [world] = useState(() => createAtriumWorld(art));
+  const [world, setWorld] = useState(() => createAtriumWorld({
+    ...art, modular: resolveModularHub(typeof window === 'undefined' ? '' : window.location.search, art?.modular),
+  }));
   const [controller] = useState(() => new UnifiedMovementController());
   const [anchors] = useState(() => createStore<Anchors>(() => ({})));
   const [notice, setNotice] = useState<string | null>(null);
@@ -384,8 +387,13 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
     if (restoredPosition) {
       initialWorldState.setLocalPosition(restoredPosition);
     }
+    let position = restoredPosition ?? { x: start.x, y: start.y, z: start.z };
+    // The painted and the modular room block different tiles. Nobody may start inside a wall.
+    if (!isWalkable(world.grid, Math.floor(position.x), Math.floor(position.y), position.z)) {
+      position = nearestWalkable(world.grid, position.x, position.y, position.z) ?? position;
+    }
     const local: LocalMotion = {
-      position: restoredPosition ?? { x: start.x, y: start.y, z: start.z },
+      position,
       facing: toEngineFacing(start.dir),
       emote: null,
     };
@@ -445,6 +453,7 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
     const initialPetStore = usePetStore.getState();
     const petSim = new PetSimulationController({
       baseGrid: world.grid,
+      anchors: world.petAnchors,
       onRemovePet: (id) => usePetStore.getState().removePet(id),
       onCompleteDeath: (id) => usePetStore.getState().completePetDeath(id),
       onClaimNeglect: (id, pos) => void usePetStore.getState().claimNeglectDeath(id, pos),
@@ -546,6 +555,8 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
         gestureTarget: wrapper,
         onSpeechAnchors: placeBubbles,
         onPetAnchors: (list) => deathOverlayRef.current?.updateAnchors(list),
+        // The painting is back, so its own walls have to block the way again.
+        onModularFailed: () => setWorld(createAtriumWorld({ ...art, modular: false })),
       },
     );
     rendererRef.current = renderer;
@@ -738,7 +749,7 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       playersRef.current = [];
       partnerPosRef.current = null;
     };
-  }, [anchors, controller, manager, motion, world]);
+  }, [anchors, art, controller, manager, motion, world]);
 
   const openInspector = useCallback((target: InspectorTarget) => {
     const { spaceId, userId, worldId, partnerUserId, partnerNickname, localPlayer, partner } =
@@ -957,7 +968,7 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
     const target = partnerPosRef.current ?? useWorldStore.getState().partner;
     // Stop two tiles short. Any closer, one avatar would cover the other.
     controller.setPath(
-      findPath(world.grid, local.position, { x: target.x, y: target.y }, { allowNearestReachable: true }).slice(0, -2),
+      findPath(world.grid, local.position, { x: target.x, y: target.y, z: target.z }, { allowNearestReachable: true }).slice(0, -2),
     );
   }, [controller, world]);
 

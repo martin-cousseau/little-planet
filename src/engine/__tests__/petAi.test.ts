@@ -17,7 +17,7 @@ import {
 } from '../petAi';
 import type { PetSpecies } from '../types';
 
-const { grid } = createAtriumWorld();
+const { grid, petAnchors } = createAtriumWorld();
 const HOME = { x: 23.5, y: 17.5 };
 const GROUND_SPECIES: PetSpecies[] = ['cat', 'dog', 'shiba', 'bunny', 'fox'];
 const ALL_SPECIES: PetSpecies[] = ['cat', 'dog', 'shiba', 'owl', 'bunny', 'fox'];
@@ -44,7 +44,7 @@ function simulate(
 
 describe('SUNLIT_PET_ANCHORS geometry verification', () => {
   it('verifies every walkable anchor is walkable and reachable from ATRIUM_SPAWNS[0]', () => {
-    const walkableAnchors = SUNLIT_PET_ANCHORS.filter((a) => a.kind === 'walkable');
+    const walkableAnchors = petAnchors.filter((a) => a.kind === 'walkable');
     const perches = SUNLIT_PET_ANCHORS.filter((a) => a.kind === 'perch');
     expect(walkableAnchors).toHaveLength(26);
     expect(perches).toHaveLength(10);
@@ -53,7 +53,7 @@ describe('SUNLIT_PET_ANCHORS geometry verification', () => {
     for (const anchor of walkableAnchors) {
       const tx = Math.floor(anchor.x);
       const ty = Math.floor(anchor.y);
-      expect(isWalkable(grid, tx, ty), `anchor ${anchor.id} (${tx},${ty}) should be walkable`).toBe(true);
+      expect(isWalkable(grid, tx, ty, anchor.z), `anchor ${anchor.id} (${tx},${ty}) should be walkable`).toBe(true);
       const sameTile = Math.floor(origin.x) === tx && Math.floor(origin.y) === ty;
       if (!sameTile) {
         const path = findPath(grid, origin, anchor);
@@ -92,8 +92,8 @@ describe('species-specific deterministic pet AI', () => {
       let movedSteps = 0;
 
       simulate(start, 600, (now, before) => {
-        expect(isWalkable(grid, Math.floor(now.position.x), Math.floor(now.position.y))).toBe(true);
-        expect(now.groundZ).toBeCloseTo(getElevationAt(grid, now.position.x, now.position.y), 5);
+        expect(isWalkable(grid, Math.floor(now.position.x), Math.floor(now.position.y), now.groundZ)).toBe(true);
+        expect(now.groundZ).toBeCloseTo(getElevationAt(grid, now.position.x, now.position.y, now.groundZ), 5);
         expect(now.position.z).toBeCloseTo(now.groundZ + now.arcOffsetZ, 5);
         expect(now.arcOffsetZ).toBeGreaterThanOrEqual(0);
         expect(now.energy).toBeGreaterThanOrEqual(0);
@@ -187,7 +187,7 @@ describe('species-specific deterministic pet AI', () => {
         sawParabolicArc = true;
       }
       if (!now.isPerched && !now.flight) {
-        expect(isWalkable(grid, Math.floor(now.position.x), Math.floor(now.position.y))).toBe(true);
+        expect(isWalkable(grid, Math.floor(now.position.x), Math.floor(now.position.y), now.groundZ)).toBe(true);
         if (visitedPerches.size > 0) sawGroundLanding = true;
       }
     });

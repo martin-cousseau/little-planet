@@ -11,6 +11,7 @@ function separation(a: RenderableItem, b: RenderableItem) {
   const x = a.screenBounds;
   const y = b.screenBounds;
   if (x && y && (x.right <= y.left || y.right <= x.left || x.bottom <= y.top || y.bottom <= x.top)) return 0;
+  if (a.rank !== undefined && b.rank !== undefined) return a.rank - b.rank;
   const layer = (a.layerOrder ?? 0) - (b.layerOrder ?? 0);
   if (layer) return layer;
   // Opposite separations on different axes give no unique ordering.
@@ -20,8 +21,31 @@ function separation(a: RenderableItem, b: RenderableItem) {
 export function sortRenderables<T extends RenderableItem>(items: readonly T[]): T[] {
   const nodes = items.map(item => ({
     item, depth: item.aabb.xMax + item.aabb.yMax,
-    edges: [] as number[], incoming: 0, drawn: false,
+    edges: [] as number[], incoming: 0, drawn: false, parent: -1,
   }));
+  const indexById = new Map<string, number>();
+  if (items.some(item => item.parentId !== undefined)) {
+    items.forEach((item, index) => indexById.set(item.id, index));
+    nodes.forEach((node, index) => {
+      const parent = indexById.get(node.item.parentId ?? '');
+      if (parent !== undefined && parent !== index) node.parent = parent;
+    });
+    // A chain of parents that comes back to itself has no first item. Cut it at its smallest id.
+    for (const start of nodes) {
+      const chain = new Set<(typeof nodes)[number]>();
+      let node: (typeof nodes)[number] | undefined = start;
+      while (node && !chain.has(node)) {
+        chain.add(node);
+        node = nodes[node.parent];
+      }
+      if (!node) continue;
+      let first = node;
+      for (let next = nodes[node.parent]!; next !== node; next = nodes[next.parent]!) {
+        if (next.item.id < first.item.id) first = next;
+      }
+      first.parent = -1;
+    }
+  }
   type Node = (typeof nodes)[number];
   const compare = (a: Node, b: Node) =>
     (a.item.layerOrder ?? 0) - (b.item.layerOrder ?? 0) ||
@@ -33,7 +57,8 @@ export function sortRenderables<T extends RenderableItem>(items: readonly T[]): 
     const a = nodes[i]!;
     for (let j = i + 1; j < nodes.length; j++) {
       const b = nodes[j]!;
-      const order = separation(a.item, b.item);
+      // Being on or in something outranks what the two boxes say.
+      const order = b.parent === i ? -1 : a.parent === j ? 1 : separation(a.item, b.item);
       if (!order) continue;
       (order < 0 ? a : b).edges.push(order < 0 ? j : i);
       (order < 0 ? b : a).incoming++;
@@ -46,8 +71,9 @@ export function sortRenderables<T extends RenderableItem>(items: readonly T[]): 
     let next = ready.pop();
     if (!next) {
       // A three-way occlusion can cycle. Break only when Kahn's frontier is empty.
+      // A child still waits for its parent. Parents are free of cycles, so somebody is always free.
       for (const n of nodes) {
-        if (!n.drawn && (!next || compare(n, next) < 0)) next = n;
+        if (!n.drawn && (nodes[n.parent]?.drawn ?? true) && (!next || compare(n, next) < 0)) next = n;
       }
     }
     if (!next) break;

@@ -3,6 +3,8 @@ import { buildWalkGrid, type WalkGrid } from './pathfinding';
 import {
   SUNLIT_COLS, SUNLIT_ELEVATION, SUNLIT_ROWS, SUNLIT_STAIRS, SUNLIT_STATIONS, SUNLIT_WALKABLE,
 } from './sunlitHubData';
+import { SUNLIT_PET_ANCHORS, type PetAnchorPoint } from './petAi';
+import { loadSunlitHub } from './sunlitHubLevel';
 import type { PlatePlacement, StairSlope, WorldSceneState } from './types';
 
 /**
@@ -54,6 +56,19 @@ export const ATRIUM_SPAWNS: readonly [Spawn, Spawn] = [
   { x: 22.5, y: 21.5, z: 0, dir: 'sw' },
 ];
 
+/**
+ * Whether the tile-based room replaces the painting for everybody. On by default.
+ * NEXT_PUBLIC_MODULAR_SUNLIT_HUB=0 restores the painted plate for a deployment,
+ * and ?modular=0 does the same for one visit.
+ */
+export const MODULAR_SUNLIT_HUB_DEFAULT = process.env.NEXT_PUBLIC_MODULAR_SUNLIT_HUB !== '0';
+
+/** `?modular=1` and `?modular=0` override the default for one visit. */
+export function resolveModularHub(search: string, fallback = MODULAR_SUNLIT_HUB_DEFAULT): boolean {
+  const choice = new URLSearchParams(search).get('modular');
+  return choice === '1' || (choice !== '0' && fallback);
+}
+
 /** Where the hub's stations stand, in engine tile coordinates. */
 export const ATRIUM_STATIONS = SUNLIT_STATIONS;
 
@@ -62,15 +77,31 @@ export interface AtriumArt {
   cleanPlateUrl?: string;
   topOverlayUrl?: string;
   depthMapUrl?: string;
+  /** Build the room from tiles and sprites, with collision to match. The plate stays as the fallback. */
+  modular?: boolean;
 }
 
 export interface AtriumWorld {
   /** Without players or pets. Spread it and add them for each frame. */
   scene: WorldSceneState;
   grid: WalkGrid;
+  /** Where pets like to go. */
+  petAnchors: readonly PetAnchorPoint[];
 }
 
 export function createAtriumWorld(art: AtriumArt = {}): AtriumWorld {
+  const world = createPaintedWorld(art);
+  if (!(art.modular ?? MODULAR_SUNLIT_HUB_DEFAULT)) return world;
+  const { grid, floorHeightmap, stairs, layout, perches } = loadSunlitHub();
+  const moved = new Map(perches.map(perch => [perch.id, perch]));
+  return {
+    grid,
+    petAnchors: SUNLIT_PET_ANCHORS.map(anchor => ({ ...anchor, ...moved.get(anchor.id) })),
+    scene: { ...world.scene, floorHeightmap, stairs, modularLayout: layout, modularEnabled: true },
+  };
+}
+
+function createPaintedWorld(art: AtriumArt): AtriumWorld {
   const stairs: StairSlope[] = SUNLIT_STAIRS.map(s => ({ ...s }));
   const floorHeightmap = SUNLIT_ELEVATION.map((row, y) => row.map((z, x) => {
     const slope = stairs.find(s => s.tileX === x && s.tileY === y);
@@ -80,6 +111,7 @@ export function createAtriumWorld(art: AtriumArt = {}): AtriumWorld {
   for (const tile of grid.tiles.flat()) tile.walkable = SUNLIT_WALKABLE[tile.y]![tile.x] === '1';
   return {
     grid,
+    petAnchors: SUNLIT_PET_ANCHORS,
     scene: {
       hubId: ATRIUM_HUB_ID, renderMode: 'shell_hybrid', gridWidth: SIZE_X, gridHeight: SIZE_Y,
       floorHeightmap, stairs, cleanPlateUrl: art.cleanPlateUrl ?? ATRIUM_PLATE_URL,

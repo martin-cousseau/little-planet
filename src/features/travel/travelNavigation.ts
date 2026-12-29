@@ -8,6 +8,8 @@ export interface SunlitReturnPosition {
   worldId: string;
   x: number;
   y: number;
+  /** Tells the loft from the floor below it. */
+  z?: number;
   capturedAt: number;
 }
 
@@ -63,6 +65,7 @@ export function rememberSunlitReturnPosition(
       worldId: snapshot.worldId,
       x: snapshot.x,
       y: snapshot.y,
+      z: snapshot.z,
       capturedAt: snapshot.capturedAt,
     };
     return pendingReturnPosition;
@@ -72,7 +75,7 @@ export function rememberSunlitReturnPosition(
   const userId = state.userId ?? state.localPlayer.id;
   const spaceId = state.spaceId ?? LOCAL_PREVIEW_SPACE_ID;
   const worldId = state.worldId ?? state.currentHubId;
-  const { x, y } = state.localPlayer;
+  const { x, y, z } = state.localPlayer;
 
   if (
     !isNonEmptyString(userId) ||
@@ -91,6 +94,7 @@ export function rememberSunlitReturnPosition(
     worldId,
     x,
     y,
+    z,
     capturedAt: Date.now(),
   };
 
@@ -140,11 +144,11 @@ export function consumeSunlitReturnPosition(
 
   const tx = Math.floor(snapshot.x);
   const ty = Math.floor(snapshot.y);
-  if (!isWalkable(context.grid, tx, ty)) {
+  if (!isWalkable(context.grid, tx, ty, snapshot.z)) {
     return null;
   }
 
-  const z = getElevationAt(context.grid, snapshot.x, snapshot.y);
+  const z = getElevationAt(context.grid, snapshot.x, snapshot.y, snapshot.z);
   if (!Number.isFinite(z)) {
     return null;
   }

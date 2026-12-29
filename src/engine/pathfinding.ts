@@ -27,7 +27,20 @@ export const MAX_STEP_HEIGHT = 0.75;
 export interface WalkGrid {
   width: number;
   height: number;
+  /** The highest floor of every column. */
   tiles: WalkTile[][];
+  /** The floor below a mezzanine, sparse. Reached by passing a `z` closer to it than to `tiles`. */
+  under?: (WalkTile | undefined)[][];
+  /** The highest curb anybody climbs without stairs. MAX_STEP_HEIGHT unless the room has real stairs. */
+  maxStep?: number;
+}
+
+/** The floor of a column that is closest to elevation z, or the highest one. */
+export function tileAt(grid: WalkGrid, tx: number, ty: number, z?: number): WalkTile | undefined {
+  const top = grid.tiles[ty]?.[tx];
+  const under = grid.under?.[ty]?.[tx];
+  if (!under || !top || z === undefined || !Number.isFinite(z)) return top;
+  return Math.abs(under.elevation - z) < Math.abs(top.elevation - z) ? under : top;
 }
 
 export function buildWalkGrid(
@@ -58,20 +71,21 @@ export function buildWalkGrid(
   return { width, height, tiles };
 }
 
-export function getElevationAt(grid: WalkGrid, x: number, y: number): number {
-  const tile = grid.tiles[Math.floor(y)]?.[Math.floor(x)];
+/** Pass the actor's current z in a room where one floor lies above another. */
+export function getElevationAt(grid: WalkGrid, x: number, y: number, z?: number): number {
+  const tile = tileAt(grid, Math.floor(x), Math.floor(y), z);
   const slope = tile?.stairSlope;
   if (!slope) return tile?.elevation ?? 0;
   const t = slope.axis === 'x' ? x - slope.tileX : y - slope.tileY;
   return slope.zStart + (slope.zEnd - slope.zStart) * t;
 }
 
-export function isWalkable(grid: WalkGrid, tx: number, ty: number): boolean {
-  return grid.tiles[ty]?.[tx]?.walkable ?? false;
+export function isWalkable(grid: WalkGrid, tx: number, ty: number, z?: number): boolean {
+  return tileAt(grid, tx, ty, z)?.walkable ?? false;
 }
 
 /** Compare the heights at the shared edge. Stairs have closed sides. */
-function connected(a: WalkTile | undefined, b: WalkTile | undefined): boolean {
+function connected(a: WalkTile | undefined, b: WalkTile | undefined, maxStep = MAX_STEP_HEIGHT): boolean {
   if (!a?.walkable || !b?.walkable) return false;
   const axis = a.x === b.x ? 'y' : 'x';
   const up = a[axis] < b[axis];
@@ -80,69 +94,92 @@ function connected(a: WalkTile | undefined, b: WalkTile | undefined): boolean {
   if ((start && start.axis !== axis) || (end && end.axis !== axis)) return false;
   const from = start ? (up ? start.zEnd : start.zStart) : a.elevation;
   const to = end ? (up ? end.zStart : end.zEnd) : b.elevation;
-  return Math.abs(from - to) <= MAX_STEP_HEIGHT;
+  return Math.abs(from - to) <= maxStep;
 }
 
-export function canMoveBetween(grid: WalkGrid, x: number, y: number, tx: number, ty: number): boolean {
-  if (Math.max(Math.abs(x - tx), Math.abs(y - ty)) !== 1) return false;
-  const a = grid.tiles[y]?.[x];
-  const b = grid.tiles[ty]?.[tx];
-  if (x === tx || y === ty) return connected(a, b);
-  const c = grid.tiles[y]?.[tx];
-  const d = grid.tiles[ty]?.[x];
-  return connected(a, c) && connected(a, d) && connected(c, b) && connected(d, b)
-    && Math.abs(a!.elevation - b!.elevation) <= MAX_STEP_HEIGHT;
+/** The floor of the neighboring column that one step leads to. */
+function stepTo(grid: WalkGrid, from: WalkTile | undefined, tx: number, ty: number): WalkTile | undefined {
+  const top = grid.tiles[ty]?.[tx];
+  if (connected(from, top, grid.maxStep)) return top;
+  const under = grid.under?.[ty]?.[tx];
+  return connected(from, under, grid.maxStep) ? under : undefined;
+}
+
+/** Where a step from a tile to one of its eight neighbors ends, if it can be made. */
+function neighborOf(grid: WalkGrid, a: WalkTile | undefined, tx: number, ty: number): WalkTile | undefined {
+  if (!a || Math.max(Math.abs(a.x - tx), Math.abs(a.y - ty)) !== 1) return undefined;
+  if (a.x === tx || a.y === ty) return stepTo(grid, a, tx, ty);
+  const b = stepTo(grid, stepTo(grid, a, tx, a.y), tx, ty);
+  // Both ways around the corner have to lead to the same floor.
+  return b && b === stepTo(grid, stepTo(grid, a, a.x, ty), tx, ty)
+    && Math.abs(a.elevation - b.elevation) <= MAX_STEP_HEIGHT ? b : undefined;
+}
+
+export function canMoveBetween(
+  grid: WalkGrid, x: number, y: number, tx: number, ty: number, z?: number,
+): boolean {
+  return neighborOf(grid, tileAt(grid, x, y, z), tx, ty) !== undefined;
 }
 
 type TilePoint = Pick<WorldPoint, 'x' | 'y'>;
+type FloorPoint = TilePoint & { z?: number };
 
 function octile(x: number, y: number) {
   return Math.max(x, y) + (Math.SQRT2 - 1) * Math.min(x, y);
 }
 
 interface SearchNode extends TilePoint {
+  tile: WalkTile;
   cost: number;
   estimate: number;
   distance: number;
   parent?: SearchNode;
 }
 
-/** Returns tile-center waypoints excluding the start. Empty means no movement. */
+/**
+ * Returns tile-center waypoints excluding the start. Empty means no movement.
+ * Where one floor lies above another, the `z` of start and goal says which one is meant.
+ */
 export function findPath(
-  grid: WalkGrid, start: TilePoint, goal: TilePoint,
-  { maxIterations = grid.width * grid.height, allowNearestReachable = false } = {},
+  grid: WalkGrid, start: FloorPoint, goal: FloorPoint,
+  { maxIterations = grid.width * grid.height * (grid.under ? 2 : 1), allowNearestReachable = false } = {},
 ): WorldPoint[] {
   const from = worldToTile(start);
   const to = worldToTile(goal);
-  if (!isWalkable(grid, from.x, from.y) || (!allowNearestReachable && !isWalkable(grid, to.x, to.y))) return [];
+  const origin = tileAt(grid, from.x, from.y, start.z);
+  const target = tileAt(grid, to.x, to.y, goal.z);
+  if (!origin?.walkable || (!allowNearestReachable && !target?.walkable)) return [];
   const frontier = new MinHeap<SearchNode>((a, b) =>
     a.estimate - b.estimate || a.distance - b.distance || a.y - b.y || a.x - b.x);
-  const best = new Float64Array(grid.width * grid.height).fill(Infinity);
-  function enqueue(x: number, y: number, cost: number, parent?: SearchNode) {
-    const index = y * grid.width + x;
+  const floorSize = grid.width * grid.height;
+  const best = new Float64Array(floorSize * (grid.under ? 2 : 1)).fill(Infinity);
+  const indexOf = (tile: WalkTile) =>
+    tile.y * grid.width + tile.x + (grid.tiles[tile.y]![tile.x] === tile ? 0 : floorSize);
+  // Right above or below the goal is still a flight of stairs away.
+  const wrongFloor = (tile: WalkTile) => (target && tile.x === to.x && tile.y === to.y && tile !== target ? 1 : 0);
+  function enqueue(tile: WalkTile, cost: number, parent?: SearchNode) {
+    const { x, y } = tile;
+    const index = indexOf(tile);
     if (cost >= best[index]!) return;
     best[index] = cost;
-    const distance = octile(Math.abs(x - to.x), Math.abs(y - to.y));
-    frontier.push({ x, y, cost, distance, estimate: cost + distance, parent });
+    const distance = octile(Math.abs(x - to.x), Math.abs(y - to.y)) + wrongFloor(tile);
+    frontier.push({ x, y, tile, cost, distance, estimate: cost + distance, parent });
   }
-  enqueue(from.x, from.y, 0);
+  enqueue(origin, 0);
   let nearest: SearchNode | undefined;
   let iterations = 0;
   while (iterations < maxIterations) {
     const node = frontier.pop();
     if (!node) break;
-    if (node.cost !== best[node.y * grid.width + node.x]) continue;
+    if (node.cost !== best[indexOf(node.tile)]) continue;
     iterations++;
     if (!nearest || node.distance < nearest.distance ||
         (node.distance === nearest.distance && node.cost < nearest.cost)) nearest = node;
     if (!node.distance) break;
     for (let dy = -1; dy <= 1; dy++) {
       for (let dx = -1; dx <= 1; dx++) {
-        const x = node.x + dx;
-        const y = node.y + dy;
-        if (canMoveBetween(grid, node.x, node.y, x, y)) {
-          enqueue(x, y, node.cost + (dx && dy ? Math.SQRT2 : 1), node);
-        }
+        const next = neighborOf(grid, node.tile, node.x + dx, node.y + dy);
+        if (next) enqueue(next, node.cost + (dx && dy ? Math.SQRT2 : 1), node);
       }
     }
   }
@@ -150,7 +187,7 @@ export function findPath(
   const path: WorldPoint[] = [];
   for (let node: SearchNode = nearest; node.parent; node = node.parent) {
     const center = tileToWorldCenter(node.x, node.y);
-    center.z = getElevationAt(grid, center.x, center.y);
+    center.z = getElevationAt(grid, center.x, center.y, node.tile.elevation);
     path.push(center);
   }
   return path.reverse();
@@ -161,7 +198,7 @@ export function stepPathFollower(
   currentPos: WorldPoint, path: readonly WorldPoint[], dtSeconds: number, grid: WalkGrid,
   speedTilesPerSec = PLAYER_WALK_SPEED_TILES_PER_SEC,
 ) {
-  let { x, y } = currentPos;
+  let { x, y, z } = currentPos;
   let budget = Math.max(0, dtSeconds) * Math.max(0, speedTilesPerSec);
   let index = 0;
   let vx = 0;
@@ -183,11 +220,12 @@ export function stepPathFollower(
     }
     x = goal.x;
     y = goal.y;
+    z = goal.z;
     index++;
   }
   const arrived = index === path.length;
   return {
-    position: { x, y, z: getElevationAt(grid, x, y) },
+    position: { x, y, z: getElevationAt(grid, x, y, z) },
     velocity: arrived ? { vx: 0, vy: 0 } : { vx, vy },
     facing: velocityToDirection8(vx, vy), remainingPath: path.slice(index), arrived,
   };
@@ -212,8 +250,8 @@ export function slideMove(
     if (edge !== center) {
       for (let i = Math.floor(cross - r); i <= Math.floor(cross + r); i++) {
         const valid = axis === 'x'
-          ? canMoveBetween(grid, center, i, edge, i)
-          : canMoveBetween(grid, i, center, i, edge);
+          ? canMoveBetween(grid, center, i, edge, i, position.z)
+          : canMoveBetween(grid, i, center, i, edge, position.z);
         if (!valid) {
           const limit = sign > 0 ? center + 1 - r - 1e-8 : center + r + 1e-8;
           if ((limit - position[axis]) * sign > 0) position[axis] = limit;
@@ -229,8 +267,8 @@ export function slideMove(
   for (let i = 0; i < steps; i++) {
     blockedX = advance('x', vx * dt / steps) || blockedX;
     blockedY = advance('y', vy * dt / steps) || blockedY;
+    position.z = getElevationAt(grid, position.x, position.y, position.z);
   }
-  position.z = getElevationAt(grid, position.x, position.y);
   return { position, blockedX, blockedY };
 }
 

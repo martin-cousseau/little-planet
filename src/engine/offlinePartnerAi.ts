@@ -189,7 +189,7 @@ export class OfflinePartnerAi {
           this.enterSleep();
           return;
         }
-        const path = findPath(grid, this.position, { x: lounge.x, y: lounge.y }, {
+        const path = findPath(grid, this.position, { x: lounge.x, y: lounge.y, z: lounge.z }, {
           allowNearestReachable: true,
         });
         if (path.length > 0) {
@@ -231,7 +231,7 @@ export class OfflinePartnerAi {
       if (candidates.length > 0) {
         const picked = candidates[Math.floor(this.rng() * candidates.length)]!;
         this.lastStationId = picked.id;
-        return { x: picked.x, y: picked.y, z: getElevationAt(grid, picked.x, picked.y) };
+        return { x: picked.x, y: picked.y, z: getElevationAt(grid, picked.x, picked.y, picked.z) };
       }
     }
 

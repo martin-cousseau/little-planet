@@ -1,4 +1,4 @@
-import type { AABB3D, Direction8, Footprint, ScreenBounds } from './types';
+import type { AABB3D, Direction8, Footprint, MapObjectAnchor, PlatePlacement, ScreenBounds } from './types';
 
 /**
  * Little Planet v2 — 2:1 Isometric Projection Math
@@ -95,6 +95,63 @@ export function worldToTile(point: Pick<WorldPoint, 'x' | 'y'>): ScreenPoint {
   return { x: Math.floor(point.x), y: Math.floor(point.y) };
 }
 
+/** The back corner of a tile. */
+export function tileToWorld(tileX: number, tileY: number, z = 0): WorldPoint {
+  return { x: tileX, y: tileY, z };
+}
+
+/** World position, on the plane at elevation z, that a pixel of the painted plate shows. */
+export function plateToWorld(
+  pixel: ScreenPoint, { originX, originY, scale }: Pick<PlatePlacement, 'originX' | 'originY' | 'scale'>, z = 0,
+): WorldPoint {
+  return screenToWorld(pixel, { originX, originY, zoom: 1 / scale }, z);
+}
+
+/** The pixel of the painted plate that shows a world position. */
+export function worldToPlate(
+  point: WorldPoint, { originX, originY, scale }: Pick<PlatePlacement, 'originX' | 'originY' | 'scale'>,
+): ScreenPoint {
+  return worldToScreen(point, { originX, originY, zoom: 1 / scale });
+}
+
+export function plateToTile(
+  pixel: ScreenPoint, plate: Pick<PlatePlacement, 'originX' | 'originY' | 'scale'>, z = 0,
+): ScreenPoint {
+  return worldToTile(plateToWorld(pixel, plate, z));
+}
+
+export interface SpriteLayout {
+  /** Offset from the projected back corner of the footprint, in world pixels. */
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Fits a sprite to a footprint without ever stretching it. At a multiplier of 1
+ * the sprite is as wide as the projected footprint, which is exact for anything
+ * drawn as an isometric box. The multiplier scales about the footprint's center,
+ * except that a sprite wider than its footprint (a tree on its trunk) still
+ * touches the ground at the footprint's front corner.
+ */
+export function uniformSpriteLayout(
+  footprint: Footprint, sprite: { width: number; height: number },
+  anchor: MapObjectAnchor = 'bottom_center', scaleMultiplier = 1,
+): SpriteLayout {
+  const span = footprint.width + footprint.depth;
+  const width = span * TILE_WIDTH / 2 * scaleMultiplier;
+  const height = width * sprite.height / sprite.width;
+  const centerX = (footprint.width - footprint.depth) * TILE_WIDTH / 4;
+  const centerY = span * TILE_HEIGHT / 4;
+  const reach = span * TILE_HEIGHT / 4 * Math.min(1, scaleMultiplier);
+  const rise = footprint.height * ELEVATION_STEP_PX;
+  const top = anchor === 'bottom_center' ? centerY + reach - height
+    : anchor === 'top_center' ? centerY - rise - reach
+      : centerY - rise / 2 - height / 2;
+  return { left: centerX - width / 2, top, width, height };
+}
+
 export function footprintToAABB(
   x: number, y: number, z: number, footprint: Footprint, rotation: 0 | 90 | 180 | 270 = 0,
 ): AABB3D {
@@ -122,7 +179,7 @@ export function projectAABBToScreenBounds(box: AABB3D, camera: CameraState): Scr
  */
 export function pickTileAtScreen(
   screen: ScreenPoint, camera: CameraState, getElevation: (tx: number, ty: number) => number,
-  maxElevation = 16, gridWidth = Infinity, gridHeight = Infinity,
+  maxElevation = 16, gridWidth = Infinity, gridHeight = Infinity, minElevation = 0,
 ): WorldPoint | null {
   const base = screenToWorld(screen, camera);
   if (![base.x, base.y, maxElevation].every(Number.isFinite)) return null;
@@ -133,14 +190,14 @@ export function pickTileAtScreen(
   while (x >= 0 && y >= 0) {
     if (x < gridWidth && y < gridHeight) {
       const z = getElevation(x, y);
-      if (z >= 0 && z <= maxElevation &&
+      if (z >= minElevation && z <= maxElevation &&
           Math.floor(base.x + z) === x && Math.floor(base.y + z) === y) {
         return { x, y, z };
       }
     }
     const exitX = x - base.x;
     const exitY = y - base.y;
-    if (Math.max(exitX, exitY) <= 0) break;
+    if (Math.max(exitX, exitY) <= minElevation) break;
     if (exitX >= exitY) x--;
     if (exitY >= exitX) y--;
   }

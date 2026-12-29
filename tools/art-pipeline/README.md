@@ -27,3 +27,11 @@ See [`manifest.json`](./manifest.json) for the exact Phase 0 deliverable list:
 - 2 starter `quad_pet_64` pets (Calico Cat, Shiba Inu)
 - University Coffee Atrium Clean Plate + Top-Overlay (`24×20` tiles, `768×432` logical px)
 - 15 core placeable furniture sprites with footprints and station bindings
+
+## Modular Sunlit Hub Assets
+
+```bash
+python3 tools/art-pipeline/export-sunlit-assets.py --source path/to/art-workspace
+```
+
+Writes `public/assets/hubs/sunlit/*.webp` and the catalog `src/data/sunlitHubAssets.json`. Sprite sizes follow from `src/data/sunlitHubLevel.json`, so run it again after enlarging something in the level.

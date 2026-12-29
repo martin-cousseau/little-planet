@@ -32,10 +32,14 @@ export interface Footprint {
 export interface RenderableItem {
   /** Unique within a render pass, including across entity kinds. */
   id: string;
-  kind: 'furniture' | 'player' | 'pet' | 'particle';
+  kind: 'furniture' | 'player' | 'pet' | 'particle' | 'map_object';
+  /** Drawn after the item with this id, whatever their boxes say (tree in planter, lamp on desk). */
+  parentId?: string;
   aabb: AABB3D;
   screenBounds?: ScreenBounds;
   layerOrder?: number;
+  /** Place in an order that was worked out earlier. Two items that both have one keep that order. */
+  rank?: number;
   meta?: Record<string, unknown>;
 }
 
@@ -247,6 +251,117 @@ export interface PlatePlacement {
   building: ScreenBounds;
 }
 
+/** The point of a sprite that is pinned to its footprint. */
+export type MapObjectAnchor = 'bottom_center' | 'center' | 'top_center';
+/** `overhead` is sorted like `world`. It never blocks the floor or casts a contact shadow. */
+export type MapObjectLayer = 'floor_decal' | 'world' | 'overhead';
+
+/** A rectangle of floor, tiled with one seamless asset. */
+export interface ModularTileRegion {
+  assetId: string;
+  spriteUrl: string;
+  x: number;
+  y: number;
+  width: number;
+  depth: number;
+  /** Grid tiles that one copy of the asset covers along each axis. */
+  span: number;
+}
+
+export interface ModularInlay {
+  color: string;
+  /** Corners of a closed line, in tiles. */
+  points: [number, number][];
+}
+
+/** The visible side of a platform, painted straight into the floor. */
+export interface ModularPlatformFace {
+  id: string;
+  axis: 'x' | 'y';
+  tileX: number;
+  tileY: number;
+  length: number;
+  /** Height of the face in elevation steps, measured down from the level. */
+  drop: number;
+  color: string;
+}
+
+export interface ModularLevelDef {
+  id: string;
+  name: string;
+  elevationM: number;
+  /** elevationM in engine elevation steps. */
+  elevationSteps: number;
+  /** A `mezzanine` floor is depth-sorted, so that actors can walk below it. */
+  floorRenderLayer: 'base' | 'mezzanine';
+  tileRegions: ModularTileRegion[];
+  /** Lines inlaid into the floor. Regions that touch share one, so none runs between them. */
+  inlays: ModularInlay[];
+  platformFaces: ModularPlatformFace[];
+  /** Darkness of the shade this level casts on the floor below, 0..1. */
+  shadeBelow: number;
+}
+
+export interface ModularStairLink {
+  id: string;
+  fromLevel: string;
+  toLevel: string;
+  axis: 'x' | 'y';
+  tiles: { tileX: number; tileY: number; zStart: number; zEnd: number }[];
+  /** The placed staircase that an actor on these tiles stands on. */
+  segmentId?: string;
+}
+
+/** One static piece of the hub. Never part of the user-editable `scene.furniture`. */
+export interface MapObjectPlacement {
+  id: string;
+  assetId: string;
+  spriteUrl: string;
+  levelId: string;
+  layer: MapObjectLayer;
+  anchor: MapObjectAnchor;
+  flipX: boolean;
+  parentId?: string;
+  solid: boolean;
+  /** The contact shadow, painted into the floor. */
+  shadow: 'box' | 'round' | 'none';
+  aabb: AABB3D;
+  /** Where the whole, uniformly scaled sprite goes, in world pixels around tile (0, 0). */
+  sprite: { left: number; top: number; width: number; height: number };
+  /** The part of the sprite that is drawn, as fractions of the unflipped image. */
+  clip?: readonly (readonly [number, number])[];
+  /** Vertical shift per world pixel to the right. Fits a handrail to the pitch of its stairs. */
+  pitch: number;
+  /** What is really drawn, after clip and pitch. */
+  screenBounds: ScreenBounds;
+}
+
+/** A piece of raised floor that is depth-sorted instead of being part of the cached base. */
+export interface ModularFloorSlab {
+  id: string;
+  levelId: string;
+  x: number;
+  y: number;
+  width: number;
+  depth: number;
+  aabb: AABB3D;
+  screenBounds: ScreenBounds;
+}
+
+export interface ModularWorldLayout {
+  levels: ModularLevelDef[];
+  stairs: ModularStairLink[];
+  slabs: ModularFloorSlab[];
+  objects: MapObjectPlacement[];
+  backdropColor: string;
+  /** Everything drawn, in world pixels around tile (0, 0). */
+  bounds: ScreenBounds;
+  /** Images that must all load before the modular room replaces the painting. */
+  requiredUrls: string[];
+  /** Row-major [y][x] floor below a mezzanine tile, NaN where there is none. */
+  underHeightmap: number[][];
+}
+
 export interface WorldSceneState {
   hubId: string;
   renderMode: RenderMode;
@@ -263,6 +378,9 @@ export interface WorldSceneState {
   plate?: PlatePlacement;
   /** Actors and props at or above this elevation appear in front of the overlay. */
   topOverlayElevationBand?: number;
+  /** The tile-based room. Drawn instead of the plate once all of its assets are there. */
+  modularLayout?: ModularWorldLayout;
+  modularEnabled?: boolean;
   furniture: FurniturePlacement[];
   players: PlayerEntity[];
   pets: PetEntity[];

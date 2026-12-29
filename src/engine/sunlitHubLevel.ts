@@ -1,0 +1,379 @@
+import { z } from 'zod';
+import assetCatalogJson from '@/data/sunlitHubAssets.json';
+import levelJson from '@/data/sunlitHubLevel.json';
+import {
+  footprintToAABB, projectAABBToScreenBounds, TILE_HEIGHT, TILE_WIDTH, tileToWorld,
+  uniformSpriteLayout, worldToScreen,
+} from './isoMath';
+import type { WalkGrid } from './pathfinding';
+import { logical } from './pixelBlock';
+import type {
+  MapObjectPlacement, ModularFloorSlab, ModularLevelDef, ModularPlatformFace, ModularStairLink,
+  ModularWorldLayout, ScreenBounds, StairSlope, WalkTile,
+} from './types';
+
+/**
+ * The Sunlit Hub as a tile-based room. `sunlitHubLevel.json` is the only source:
+ * the floor, everything standing on it and where one can walk all follow from it.
+ */
+
+/** A tile is blocked once something solid covers more than this much of it, along both axes. */
+export const COLLISION_INSET = 0.3;
+/** In a room with real stairs nobody climbs a platform edge. In elevation steps. */
+export const MODULAR_MAX_STEP = 0.3;
+/** How far below its surface a mezzanine is sorted, so that feet on its edge stay on top. */
+const SLAB_SORT_DROP = 0.3;
+const SLAB_SORT_THICKNESS = 0.3;
+
+const finite = z.number();
+const positive = finite.positive();
+const fraction = finite.min(0).max(1);
+const id = z.string().min(1);
+const color = z.string().regex(/^#[0-9a-f]{6}$/i);
+const axis = z.enum(['x', 'y']);
+const anchor = z.enum(['bottom_center', 'center', 'top_center']);
+
+const assetSchema = z.strictObject({
+  id, inventoryNo: z.int().positive(), name: id, zone: id,
+  url: z.string().regex(/^\/assets\/hubs\/sunlit\/[a-z0-9_]+\.webp$/),
+  cleanWidth: positive, cleanHeight: positive, exportedWidth: positive, exportedHeight: positive,
+  anchor, category: z.enum(['floor_tile', 'structure', 'prop']),
+  aspectRatioDiffPct: finite.min(0).max(2), needsCalibration: z.boolean(),
+}).refine(a => a.exportedWidth <= a.cleanWidth, 'A sprite may not be scaled up');
+
+export const sunlitHubAssetsSchema = z.strictObject({ version: z.literal(1), assets: z.array(assetSchema).min(1) });
+
+const footprint = z.strictObject({ width: positive, depth: positive, height: positive });
+
+const placementFields = {
+  id, assetId: id, tileX: finite, tileY: finite, footprint,
+  /** Elevation steps above the level, for whatever stands on a table or hangs on a wall. */
+  zOffset: finite.default(0),
+  anchor: anchor.default('bottom_center'),
+  layer: z.enum(['floor_decal', 'world', 'overhead']).default('world'),
+  flipX: z.boolean().default(false),
+  parentId: id.nullable().default(null),
+  solid: z.boolean().default(false),
+  /** Uniform. There is deliberately no way to scale one axis. */
+  scaleMultiplier: positive.default(1),
+  /** Where the whole sprite belongs, if only a part of it is drawn or its box differs from the footprint. */
+  art: z.strictObject({ tileX: finite, tileY: finite, width: positive, depth: positive }).optional(),
+  clip: z.array(z.tuple([fraction, fraction])).min(3).optional(),
+  pitch: finite.default(0),
+};
+const placementSchema = z.strictObject({ ...placementFields, levelId: id });
+
+const faceSchema = z.strictObject({
+  id, kind: z.literal('face'), axis, tileX: finite, tileY: finite, length: positive, drop: positive, color,
+});
+const edgeSchema = z.discriminatedUnion('kind', [
+  faceSchema, z.strictObject({ ...placementFields, kind: z.literal('asset') }),
+]);
+
+const levelSchema = z.strictObject({
+  id, name: id, elevationM: finite, elevationSteps: finite,
+  floorRenderLayer: z.enum(['base', 'mezzanine']),
+  shadeBelow: fraction.default(0),
+  tileRegions: z.array(z.strictObject({
+    assetId: id, x: finite, y: finite, width: positive, depth: positive,
+    span: z.int().positive().default(1),
+  })).min(1),
+  inlays: z.array(z.strictObject({ color, points: z.array(z.tuple([finite, finite])).min(3) })).default([]),
+  platformEdges: z.array(edgeSchema),
+});
+
+const stairSchema = z.strictObject({
+  id, fromLevel: id, toLevel: id, axis,
+  segmentId: id.optional(),
+  tiles: z.array(z.strictObject({ tileX: z.int(), tileY: z.int(), zStart: finite, zEnd: finite })).min(1),
+});
+
+const pointSchema = { id, label: id, x: finite, y: finite, z: finite };
+
+export const sunlitHubLevelSchema = z.strictObject({
+  version: z.literal(1), hubId: id, units: z.record(z.string(), z.string()),
+  grid: z.strictObject({
+    cols: z.int().positive(), rows: z.int().positive(),
+    tileWidth: z.literal(TILE_WIDTH), tileHeight: z.literal(TILE_HEIGHT), elevationPerMetre: positive,
+  }),
+  backdropColor: color,
+  levels: z.array(levelSchema).min(1),
+  stairs: z.array(stairSchema),
+  segments: z.array(placementSchema),
+  props: z.array(placementSchema),
+  stations: z.array(z.strictObject(pointSchema)),
+  /** Where the owl sits, by the id of the pet anchor that it moves. */
+  perches: z.array(z.strictObject({ id, x: finite, y: finite, z: finite })),
+}).superRefine((level, ctx) => {
+  const fail = (message: string) => ctx.addIssue({ code: 'custom', message });
+  const unique = (kind: string, ids: string[]) => {
+    const seen = new Set<string>();
+    for (const value of ids) {
+      if (seen.has(value)) fail(`Duplicate ${kind} id "${value}"`);
+      seen.add(value);
+    }
+    return seen;
+  };
+  const levels = unique('level', level.levels.map(l => l.id));
+  const edges = level.levels.flatMap(l => l.platformEdges);
+  const objects = unique('object', [...level.segments, ...level.props, ...edges].map(o => o.id));
+  unique('stair', level.stairs.map(s => s.id));
+  unique('station', level.stations.map(s => s.id));
+  for (const l of level.levels) {
+    if (Math.abs(l.elevationM * level.grid.elevationPerMetre - l.elevationSteps) > 1e-3) {
+      fail(`Level "${l.id}": elevationSteps does not match elevationM`);
+    }
+  }
+  for (const item of [...level.segments, ...level.props]) {
+    if (!levels.has(item.levelId)) fail(`"${item.id}" is on unknown level "${item.levelId}"`);
+    if (item.parentId !== null && !objects.has(item.parentId)) fail(`"${item.id}" has unknown parent "${item.parentId}"`);
+  }
+  const segments = new Set(level.segments.map(s => s.id));
+  for (const stair of level.stairs) {
+    for (const end of [stair.fromLevel, stair.toLevel]) {
+      if (!levels.has(end)) fail(`Stair "${stair.id}" leads to unknown level "${end}"`);
+    }
+    if (stair.segmentId && !segments.has(stair.segmentId)) fail(`Stair "${stair.id}" has unknown segment`);
+  }
+});
+
+export type SunlitHubAssets = z.infer<typeof sunlitHubAssetsSchema>;
+export type SunlitHubLevel = z.infer<typeof sunlitHubLevelSchema>;
+type Placement = z.infer<typeof placementSchema>;
+
+export interface ModularHub {
+  layout: ModularWorldLayout;
+  grid: WalkGrid;
+  /** Row-major [y][x] in elevation steps, the highest floor of each column. NaN where there is no floor. */
+  floorHeightmap: number[][];
+  stairs: StairSlope[];
+  stations: SunlitHubLevel['stations'];
+  perches: SunlitHubLevel['perches'];
+}
+
+function union(all: readonly ScreenBounds[]): ScreenBounds {
+  return {
+    left: Math.min(...all.map(b => b.left)), right: Math.max(...all.map(b => b.right)),
+    top: Math.min(...all.map(b => b.top)), bottom: Math.max(...all.map(b => b.bottom)),
+  };
+}
+
+function flatBounds(x: number, y: number, width: number, depth: number, elevation: number): ScreenBounds {
+  return projectAABBToScreenBounds(
+    footprintToAABB(x, y, elevation, { width, depth, height: 0 }), logical);
+}
+
+/** The id of a level's own floor among the sorted objects. Its platform edges are drawn onto it. */
+export const deckId = (levelId: string) => `slab/${levelId}`;
+
+function placeObject(
+  item: Placement, baseZ: number, sprite: { url: string; cleanWidth: number; cleanHeight: number }, shadow: MapObjectPlacement['shadow'],
+): MapObjectPlacement {
+  const elevation = baseZ + item.zOffset;
+  const art = item.art ?? { ...item.footprint, tileX: item.tileX, tileY: item.tileY };
+  const layout = uniformSpriteLayout(
+    { width: art.width, depth: art.depth, height: item.footprint.height },
+    { width: sprite.cleanWidth, height: sprite.cleanHeight }, item.anchor, item.scaleMultiplier);
+  const origin = worldToScreen(tileToWorld(art.tileX, art.tileY, elevation), logical);
+  const box = { left: origin.x + layout.left, top: origin.y + layout.top, width: layout.width, height: layout.height };
+
+  const xs = item.clip?.map(([x]) => (item.flipX ? 1 - x : x)) ?? [0, 1];
+  const ys = item.clip?.map(([, y]) => y) ?? [0, 1];
+  const left = box.left + Math.min(...xs) * box.width;
+  const right = box.left + Math.max(...xs) * box.width;
+  const shift = (right - left) * item.pitch;
+  return {
+    id: item.id, assetId: item.assetId, spriteUrl: sprite.url, levelId: item.levelId,
+    layer: item.layer, anchor: item.anchor, flipX: item.flipX, parentId: item.parentId ?? undefined,
+    solid: item.solid, shadow, clip: item.clip, pitch: item.pitch, sprite: box,
+    aabb: footprintToAABB(item.tileX, item.tileY, elevation, item.footprint),
+    screenBounds: {
+      left, right,
+      top: box.top + Math.min(...ys) * box.height + Math.min(0, shift),
+      bottom: box.top + Math.max(...ys) * box.height + Math.max(0, shift),
+    },
+  };
+}
+
+/** The base floor of every tile, and the mezzanine above it where there is one. */
+function deriveFloors(level: SunlitHubLevel) {
+  const { cols, rows } = level.grid;
+  const byElevation = [...level.levels].sort((a, b) => a.elevationSteps - b.elevationSteps);
+  const covering = (x: number, y: number, layer: 'base' | 'mezzanine') => byElevation.findLast(l =>
+    l.floorRenderLayer === layer && l.tileRegions.some(r =>
+      x + 0.5 >= r.x && x + 0.5 < r.x + r.width && y + 0.5 >= r.y && y + 0.5 < r.y + r.depth));
+  return Array.from({ length: rows }, (_, y) => Array.from({ length: cols }, (_, x) =>
+    ({ base: covering(x, y, 'base'), deck: covering(x, y, 'mezzanine') })));
+}
+
+function deriveWalkGrid(level: SunlitHubLevel, stairs: readonly StairSlope[]) {
+  const { cols, rows } = level.grid;
+  const floors = deriveFloors(level);
+  const makeTile = (x: number, y: number, floor: SunlitHubLevel['levels'][number] | undefined): WalkTile =>
+    ({ x, y, elevation: floor?.elevationSteps ?? 0, walkable: floor !== undefined });
+  const base = floors.map((row, y) => row.map((tile, x) => makeTile(x, y, tile.base)));
+  const deck = floors.map((row, y) => row.map((tile, x) => (tile.deck ? makeTile(x, y, tile.deck) : undefined)));
+
+  const isDeck = new Map(level.levels.map(l => [l.id, l.floorRenderLayer === 'mezzanine']));
+  for (const { solid, levelId, tileX, tileY, footprint: size } of [...level.segments, ...level.props]) {
+    if (!solid) continue;
+    const tiles = isDeck.get(levelId) ? deck : base;
+    for (let y = Math.floor(tileY); y < tileY + size.depth; y++) {
+      for (let x = Math.floor(tileX); x < tileX + size.width; x++) {
+        const tile = tiles[y]?.[x];
+        const coversX = Math.min(x + 1, tileX + size.width) - Math.max(x, tileX);
+        const coversY = Math.min(y + 1, tileY + size.depth) - Math.max(y, tileY);
+        if (tile && coversX > COLLISION_INSET && coversY > COLLISION_INSET) tile.walkable = false;
+      }
+    }
+  }
+  for (const slope of stairs) {
+    const tile = base[slope.tileY]?.[slope.tileX];
+    if (!tile) throw new Error(`Stair tile (${slope.tileX}, ${slope.tileY}) is outside the grid`);
+    tile.elevation = (slope.zStart + slope.zEnd) / 2;
+    tile.walkable = true;
+    tile.stairSlope = slope;
+  }
+
+  const under = deck.map((row, y) => row.map((tile, x) => (tile ? base[y]![x] : undefined)));
+  const grid: WalkGrid = {
+    width: cols, height: rows, maxStep: MODULAR_MAX_STEP, under,
+    tiles: base.map((row, y) => row.map((tile, x) => deck[y]![x] ?? tile)),
+  };
+  const heightOf = (tile: WalkTile | undefined, hasFloor: boolean) => (tile && hasFloor ? tile.elevation : NaN);
+  return {
+    grid,
+    floorHeightmap: grid.tiles.map((row, y) => row.map((tile, x) =>
+      heightOf(tile, tile.stairSlope !== undefined || Boolean(floors[y]![x]!.deck ?? floors[y]![x]!.base)))),
+    underHeightmap: under.map((row, y) => row.map((tile, x) => heightOf(tile, Boolean(floors[y]![x]!.base)))),
+    floors,
+  };
+}
+
+/**
+ * Rows of raised base floor along edges that face away from the viewer. They are
+ * drawn once more in depth order, or whoever stands behind a platform would have
+ * their feet on it.
+ */
+function backEdgeSlabs(floors: ReturnType<typeof deriveFloors>): ModularFloorSlab[] {
+  const slabs: ModularFloorSlab[] = [];
+  for (const alongX of [true, false]) {
+    const outer = alongX ? floors.length : floors[0]!.length;
+    const inner = alongX ? floors[0]!.length : floors.length;
+    for (let i = 0; i < outer; i++) {
+      let start = 0;
+      for (let j = 0; j <= inner; j++) {
+        const at = (k: number, back = 0) => (alongX ? floors[i - back]?.[k] : floors[k]?.[i - back])?.base;
+        const raised = (k: number) => {
+          const here = at(k);
+          const behind = at(k, 1);
+          return here && behind && here.elevationSteps > behind.elevationSteps + 0.05 ? here : undefined;
+        };
+        const floor = j > start ? raised(start) : undefined;
+        if (floor && raised(j) === floor) continue;
+        if (floor) {
+          const [x, y, width, depth] = alongX ? [start, i, j - start, 1] : [i, start, 1, j - start];
+          slabs.push({
+            id: `${deckId(floor.id)}/back-${alongX ? 'y' : 'x'}${i}-${start}`, levelId: floor.id, x, y, width, depth,
+            aabb: footprintToAABB(x, y, floor.elevationSteps - 0.6, { width, depth, height: 0.3 }),
+            screenBounds: flatBounds(x, y, width, depth, floor.elevationSteps),
+          });
+        }
+        start = j;
+      }
+    }
+  }
+  return slabs;
+}
+
+export function buildModularHub(levelInput: unknown, assetsInput: unknown): ModularHub {
+  const level = sunlitHubLevelSchema.parse(levelInput);
+  const assets = new Map(sunlitHubAssetsSchema.parse(assetsInput).assets.map(a => [a.id, a]));
+  const asset = (assetId: string, user: string) => {
+    const found = assets.get(assetId);
+    if (!found) throw new Error(`"${user}" uses unknown asset "${assetId}"`);
+    return found;
+  };
+
+  const stairs = level.stairs.flatMap(link => link.tiles.map((tile): StairSlope => ({ ...tile, axis: link.axis })));
+  const { grid, floorHeightmap, underHeightmap, floors } = deriveWalkGrid(level, stairs);
+
+  const levels = level.levels.map((l): ModularLevelDef => ({
+    id: l.id, name: l.name, elevationM: l.elevationM, elevationSteps: l.elevationSteps,
+    floorRenderLayer: l.floorRenderLayer, shadeBelow: l.shadeBelow,
+    tileRegions: l.tileRegions.map(r => ({ ...r, spriteUrl: asset(r.assetId, l.id).url })),
+    inlays: l.inlays,
+    platformFaces: l.platformEdges.flatMap((edge): ModularPlatformFace[] => {
+      if (edge.kind !== 'face') return [];
+      return [{
+        id: edge.id, axis: edge.axis, tileX: edge.tileX, tileY: edge.tileY,
+        length: edge.length, drop: edge.drop, color: edge.color,
+      }];
+    }),
+  }));
+
+  const elevationOf = new Map(levels.map(l => [l.id, l.elevationSteps]));
+  const place = (item: Placement, shadow: MapObjectPlacement['shadow']) =>
+    placeObject(item, elevationOf.get(item.levelId)!, asset(item.assetId, item.id), shadow);
+  const objects = [
+    ...level.levels.flatMap(l => l.platformEdges.flatMap((edge) => {
+      if (edge.kind !== 'asset') return [];
+      const parentId = edge.parentId ?? (l.floorRenderLayer === 'mezzanine' ? deckId(l.id) : null);
+      return [place({ ...edge, parentId, levelId: l.id }, 'none')];
+    })),
+    ...level.segments.map(item => place(item, 'none')),
+    // A sprite narrower than its footprint is that of something round: a pot, a table, the planter.
+    ...level.props.map(item => place(item,
+      !item.solid || item.layer !== 'world' ? 'none' : item.scaleMultiplier < 1 ? 'round' : 'box')),
+  ];
+
+  const slabs = backEdgeSlabs(floors);
+  for (const l of levels) {
+    if (l.floorRenderLayer !== 'mezzanine') continue;
+    const x = Math.min(...l.tileRegions.map(r => r.x));
+    const y = Math.min(...l.tileRegions.map(r => r.y));
+    const width = Math.max(...l.tileRegions.map(r => r.x + r.width)) - x;
+    const depth = Math.max(...l.tileRegions.map(r => r.y + r.depth)) - y;
+    slabs.push({
+      id: deckId(l.id), levelId: l.id, x, y, width, depth,
+      aabb: footprintToAABB(x, y, l.elevationSteps - SLAB_SORT_DROP - SLAB_SORT_THICKNESS,
+        { width, depth, height: SLAB_SORT_THICKNESS }),
+      screenBounds: flatBounds(x, y, width, depth, l.elevationSteps),
+    });
+  }
+
+  const floorBounds = levels.flatMap(l => l.tileRegions.map(r => flatBounds(r.x, r.y, r.width, r.depth, l.elevationSteps)));
+  const faceBounds = levels.flatMap(l => l.platformFaces.map(f =>
+    flatBounds(f.tileX, f.tileY, f.axis === 'x' ? f.length : 0, f.axis === 'y' ? f.length : 0, l.elevationSteps - f.drop)));
+  return {
+    grid, floorHeightmap, stairs, stations: level.stations, perches: level.perches,
+    layout: {
+      levels, objects, slabs, underHeightmap, backdropColor: level.backdropColor,
+      stairs: level.stairs.map((link): ModularStairLink => ({ ...link })),
+      bounds: union([...floorBounds, ...faceBounds, ...objects.map(o => o.screenBounds)]),
+      requiredUrls: [...new Set([
+        ...levels.flatMap(l => l.tileRegions.map(r => r.spriteUrl)), ...objects.map(o => o.spriteUrl),
+      ])],
+    },
+  };
+}
+
+let hub: ModularHub | undefined;
+
+/** Parsed and derived once. Throws if the level or the catalog is invalid. */
+export function loadSunlitHub(): ModularHub {
+  return hub ??= buildModularHub(levelJson, assetCatalogJson);
+}
+
+/**
+ * The staircase that an actor with this box touches, if any. The actor is drawn
+ * after it: standing on a flight of stairs means standing inside of its box.
+ */
+export function stairUnder(layout: ModularWorldLayout, x: number, y: number, elevation: number, radius: number) {
+  return layout.stairs.find(link => link.segmentId && link.tiles.some((tile) => {
+    if (x + radius <= tile.tileX || x - radius >= tile.tileX + 1 ||
+        y + radius <= tile.tileY || y - radius >= tile.tileY + 1) return false;
+    const along = Math.min(1, Math.max(0, link.axis === 'x' ? x - tile.tileX : y - tile.tileY));
+    return Math.abs(tile.zStart + (tile.zEnd - tile.zStart) * along - elevation) < 0.75;
+  }))?.segmentId;
+}

@@ -1,6 +1,6 @@
 import { velocityToDirection8, type WorldPoint } from './isoMath';
 import {
-  findPath, getElevationAt, isWalkable, stepPathFollower, type WalkGrid,
+  findPath, getElevationAt, isWalkable, stepPathFollower, tileAt, type WalkGrid,
 } from './pathfinding';
 import type {
   CharacterAction, Direction8, PetDeathStage, PetEntity, PetMood, PetPalette,
@@ -209,24 +209,29 @@ function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
-function onFloor(grid: WalkGrid, x: number, y: number): WorldPoint {
-  return { x, y, z: getElevationAt(grid, x, y) };
+function onFloor(grid: WalkGrid, x: number, y: number, z?: number): WorldPoint {
+  return { x, y, z: getElevationAt(grid, x, y, z) };
 }
 
-/** Returns the exact point if walkable, or the center of the closest walkable tile. */
-export function nearestWalkable(grid: WalkGrid, x: number, y: number): WorldPoint | null {
-  if (isWalkable(grid, Math.floor(x), Math.floor(y))) return onFloor(grid, x, y);
-  let best: { x: number; y: number; distance: number } | null = null;
+/**
+ * Returns the exact point if walkable, or the center of the closest walkable tile.
+ * Pass `z` to stay on the same floor where one lies above another.
+ */
+export function nearestWalkable(grid: WalkGrid, x: number, y: number, z?: number): WorldPoint | null {
+  if (isWalkable(grid, Math.floor(x), Math.floor(y), z)) return onFloor(grid, x, y, z);
+  let best: { x: number; y: number; z: number; distance: number } | null = null;
   for (const row of grid.tiles) {
-    for (const tile of row) {
-      if (!tile.walkable) continue;
-      const cx = tile.x + 0.5;
-      const cy = tile.y + 0.5;
-      const distance = Math.hypot(cx - x, cy - y);
-      if (!best || distance < best.distance) best = { x: cx, y: cy, distance };
+    for (const { x: tx, y: ty } of row) {
+      const tile = tileAt(grid, tx, ty, z);
+      if (!tile?.walkable) continue;
+      const cx = tx + 0.5;
+      const cy = ty + 0.5;
+      const climb = grid.under && z !== undefined ? Math.abs(tile.elevation - z) : 0;
+      const distance = Math.hypot(cx - x, cy - y) + climb;
+      if (!best || distance < best.distance) best = { x: cx, y: cy, z: tile.elevation, distance };
     }
   }
-  return best ? onFloor(grid, best.x, best.y) : null;
+  return best ? onFloor(grid, best.x, best.y, best.z) : null;
 }
 
 export function actionForRoutine(routine: PetRoutineState): CharacterAction {
@@ -266,7 +271,7 @@ function anchorsForGrid(
   return anchors.filter((a) => {
     if (a.kind !== kind) return false;
     if (a.x < 0 || a.y < 0 || a.x >= grid.width || a.y >= grid.height) return false;
-    if (kind === 'walkable') return isWalkable(grid, Math.floor(a.x), Math.floor(a.y));
+    if (kind === 'walkable') return isWalkable(grid, Math.floor(a.x), Math.floor(a.y), a.z);
     return true;
   });
 }
@@ -298,8 +303,8 @@ function findRandomLocalWalkable(
     const dist = minDist + distRoll * (maxDist - minDist);
     const gx = Math.floor(origin.x + Math.cos(angle) * dist);
     const gy = Math.floor(origin.y + Math.sin(angle) * dist);
-    if (!isWalkable(grid, gx, gy)) continue;
-    const path = findPath(grid, origin, { x: gx + 0.5, y: gy + 0.5 }, { maxIterations: 320 });
+    if (!isWalkable(grid, gx, gy, origin.z)) continue;
+    const path = findPath(grid, origin, { x: gx + 0.5, y: gy + 0.5, z: origin.z }, { maxIterations: 320 });
     if (path.length > 0 && path.length <= maxPathLen) {
       return { path, seed: curSeed };
     }
@@ -325,14 +330,14 @@ function findPoliteOffsetTile(
       const tx = Math.floor(playerPos.x + Math.cos(baseAngle + delta) * radius);
       const ty = Math.floor(playerPos.y + Math.sin(baseAngle + delta) * radius);
       if (tx === playerTx && ty === playerTy) continue;
-      if (!isWalkable(grid, tx, ty)) continue;
+      if (!isWalkable(grid, tx, ty, playerPos.z)) continue;
       const cx = tx + 0.5;
       const cy = ty + 0.5;
       const distToPlayer = Math.hypot(cx - playerPos.x, cy - playerPos.y);
       if (distToPlayer < 0.95) continue;
       const distToPet = Math.hypot(cx - petPos.x, cy - petPos.y);
       if (!best || distToPet < best.score) {
-        best = { pt: { x: cx, y: cy, z: getElevationAt(grid, cx, cy) }, score: distToPet };
+        best = { pt: { x: cx, y: cy, z: getElevationAt(grid, cx, cy, playerPos.z) }, score: distToPet };
       }
     }
     if (best) return best.pt;
@@ -487,14 +492,14 @@ export function applyPetPat(state: PetAiState, energy: number): PetAiState {
 export function applyPetCall(
   state: PetAiState,
   grid: WalkGrid,
-  target: { x: number; y: number },
+  target: { x: number; y: number; z?: number },
 ): PetAiState {
   if (state.routineState === 'dying') return state;
 
   if (state.species === 'owl' && (state.isPerched || state.flight !== null)) {
     const landing =
-      findPoliteOffsetTile(grid, state.position, { x: target.x, y: target.y, z: 0 }) ??
-      nearestWalkable(grid, target.x, target.y);
+      findPoliteOffsetTile(grid, state.position, { x: target.x, y: target.y, z: target.z ?? 0 }) ??
+      nearestWalkable(grid, target.x, target.y, target.z);
     if (!landing) return state;
     return startFlightArc(state, landing, landing.z, null, false, true);
   }
@@ -580,7 +585,7 @@ export function freezePetForDeath(
       isPerched = true;
       perchAnchorId = matchedPerch.id;
     } else {
-      groundZ = grid ? getElevationAt(grid, target.x, target.y) : state.groundZ;
+      groundZ = grid ? getElevationAt(grid, target.x, target.y, state.groundZ) : state.groundZ;
       depthBaseZ = groundZ;
       isPerched = false;
       perchAnchorId = null;
@@ -619,10 +624,10 @@ export function unfreezePetFromDeath(state: PetAiState, grid: WalkGrid): PetAiSt
   const landed =
     state.species === 'owl' && state.isPerched
       ? { x: state.position.x, y: state.position.y, z: state.groundZ }
-      : (nearestWalkable(grid, state.position.x, state.position.y) ?? {
+      : (nearestWalkable(grid, state.position.x, state.position.y, state.groundZ) ?? {
           x: state.position.x,
           y: state.position.y,
-          z: getElevationAt(grid, state.position.x, state.position.y),
+          z: getElevationAt(grid, state.position.x, state.position.y, state.groundZ),
         });
   return {
     ...state,
@@ -935,7 +940,7 @@ function chooseOwlNext(state: PetAiState, grid: WalkGrid, anchors: readonly PetA
     const landingPool = groundSpots.length > 0 ? groundSpots : anchorsForGrid(grid, anchors, 'walkable');
     if (landingPool.length > 0) {
       const [ground, s2] = pickFrom(seed, landingPool);
-      const gz = getElevationAt(grid, ground.x, ground.y);
+      const gz = getElevationAt(grid, ground.x, ground.y, ground.z);
       return startFlightArc({ ...state, seed: s2 }, { x: ground.x, y: ground.y, z: gz }, gz, ground.id, false);
     }
     // Custom tiny grid without ground anchors -> flutter to nearest walkable tile
@@ -1596,8 +1601,8 @@ export function stepPetAi(state: PetAiState, dtSeconds: number, ctx: PetStepCont
   }
 
   // Ground furniture unstick guard: if furniture was placed under a grounded pet, slide to nearestWalkable
-  if (!isWalkable(ctx.grid, Math.floor(next.position.x), Math.floor(next.position.y))) {
-    const free = nearestWalkable(ctx.grid, next.position.x, next.position.y);
+  if (!isWalkable(ctx.grid, Math.floor(next.position.x), Math.floor(next.position.y), next.position.z)) {
+    const free = nearestWalkable(ctx.grid, next.position.x, next.position.y, next.position.z);
     if (!free) return next;
     return {
       ...next,
@@ -1727,7 +1732,7 @@ export function stepPetAi(state: PetAiState, dtSeconds: number, ctx: PetStepCont
   if (next.path.length === 0) {
     return onGroundArrival(next, ctx);
   }
-  if (next.path.some((wp) => !isWalkable(ctx.grid, Math.floor(wp.x), Math.floor(wp.y)))) {
+  if (next.path.some((wp) => !isWalkable(ctx.grid, Math.floor(wp.x), Math.floor(wp.y), wp.z))) {
     return {
       ...next,
       path: [],
