@@ -17,10 +17,12 @@ interface FurnitureSpriteProps {
   hittable?: boolean;
   /** Fits the box of the parent. Without it, one unit is one world pixel. */
   icon?: boolean;
+  /** Without the contact shadow, for an item that is held above the floor. */
+  floating?: boolean;
 }
 
 export const FurnitureSprite = memo(function FurnitureSprite({
-  item, variant, rotation = 0, hittable = false, icon = false,
+  item, variant, rotation = 0, hittable = false, icon = false, floating = false,
 }: FurnitureSpriteProps) {
   const filter = variantFilter(item, variant);
 
@@ -58,7 +60,7 @@ export const FurnitureSprite = memo(function FurnitureSprite({
       className="pointer-events-none relative"
       style={{ width: layout.width, height: layout.height }}
     >
-      {item.layer === 'world' && (
+      {item.layer === 'world' && !floating && (
         <svg
           aria-hidden="true"
           width={layout.width}

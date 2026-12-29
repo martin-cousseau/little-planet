@@ -1,22 +1,35 @@
 import { create } from 'zustand';
+import type { ScreenPoint } from '@/engine/isoMath';
 import {
-  invertOps, opKey, rebaseOps, revisionOf, withBaseRevision, type FurniturePatch,
+  furnitureKey, invertOps, opKey, rebaseOps, revisionOf, withBaseRevision, type FurniturePatch,
 } from '@/engine/layout/ops';
 import type { WalkGrid } from '@/engine/pathfinding';
 import { audioEngine } from '@/lib/audio';
 import { liveScope, type FeatureScope } from '@/lib/supabase/features';
 import { LOCAL_OWNER, newId } from '../shared/sync';
+import {
+  centerTile, DEFAULT_LEVEL, levelCenter, levelForTile, nearestFit, nextFacing, previewPlacement, turnedOrigin,
+  type PlacementPreview,
+} from './buildGrid';
 import { findCatalogItem, findVariant, type CatalogItem, type Rotation } from './catalog';
 import { draftPlacement, planLayoutOps, REFUSALS, standAt, visibleFurniture, withGeometry } from './layoutCommit';
 import { toRequestOps, type LayoutPlacement } from './layoutContracts';
 import { LayoutSync, subjectOf, type FurnitureOp } from './layoutSync';
+import { levelIdAt } from './layoutWorld';
 import { isCarrying, rotatedSize } from './placement';
 
-interface UndoStep {
-  /** The edit that it takes back. */
+/** A step back, or a step forward again. */
+interface HistoryStep {
+  /** The edit that it reverses. */
   mutationId: string;
   ops: readonly FurnitureOp[];
 }
+
+/**
+ * What last moved the item in hand. While that is the mouse, it follows the mouse.
+ * After a key, a finger or a drag it waits where it is.
+ */
+export type AimSource = 'start' | 'hover' | 'pointer' | 'key';
 
 const NO_SCOPE: FeatureScope = { spaceId: null, userId: null, worldId: null };
 
@@ -28,15 +41,24 @@ interface BuildState {
   selectedCatalogItemId: string | null;
   selectedVariant: string | null;
   selectedPlacementId: string | null;
-  /** The next tap moves the selected item. */
+  /** The selected item is in hand, and has not been put down yet. */
   moving: boolean;
-  /** Placement ID temporarily hidden from the canvas while its move ghost is aimed. */
+  /** Hidden on the canvas, because the item in hand is drawn instead. */
   hiddenPlacementId: string | null;
-  /** Of the item about to be placed. */
+  /** Of the item in hand. */
   rotation: Rotation;
+  /** The back corner of the footprint of the item in hand, or null before it is on the map. */
+  aim: ScreenPoint | null;
+  aimSource: AimSource;
+  /** A finger or the mouse is holding the item in hand right now. */
+  dragging: boolean;
+  /** The floor that is being arranged. Its tiles are shown. */
+  level: string;
   placements: LayoutPlacement[];
   /** Every change since build mode was opened, oldest first. */
-  undoStack: UndoStep[];
+  undoStack: HistoryStep[];
+  /** What was undone since the last change, oldest first. */
+  redoStack: HistoryStep[];
   /** Why the last tap did nothing, or what could not be saved. */
   notice: string | null;
 }
@@ -48,7 +70,7 @@ interface BuildActions {
   refresh: () => Promise<void>;
   /** The shared layout of a world has reached this revision. */
   catchUp: (worldId: string, revision: number) => void;
-  enter: () => void;
+  enter: (level?: string) => void;
   /** Keeps every change. */
   done: () => void;
   /** Takes back every change since `enter`, and leaves build mode. */
@@ -57,8 +79,17 @@ interface BuildActions {
   /** Recolors the selected item, or the one about to be placed. */
   setVariant: (variant: string) => void;
   selectPlacement: (id: string | null) => void;
-  startMoving: () => void;
-  setHiddenPlacementId: (id: string | null) => void;
+  /** Takes the selected item in hand. False if it has to stay, because something stands on it. */
+  startMoving: () => boolean;
+  /** Shows another floor, and takes the item in hand there. */
+  setLevel: (level: string) => void;
+  /** Holds the item in hand over a tile. Nothing happens as long as the tile stays the same. */
+  aimAt: (x: number, y: number, source: AimSource, level?: string) => void;
+  /** One tile further. Takes the selected item in hand first. */
+  nudge: (dx: number, dy: number) => boolean;
+  setDragging: (dragging: boolean) => void;
+  /** Puts down the item in hand, and saves that. False if it does not fit there. */
+  confirm: () => boolean;
   /** Stops placing or moving, then lets go of the selection. False if there was nothing to stop. */
   stepBack: () => boolean;
   /** x and y are the back corner of the footprint. */
@@ -67,24 +98,72 @@ interface BuildActions {
   rotate: () => boolean;
   removeSelected: () => boolean;
   undo: () => boolean;
+  redo: () => boolean;
   setNotice: (notice: string | null) => void;
   reset: () => void;
 }
 
 export type BuildStore = BuildState & BuildActions;
 
+const EMPTY_HAND = {
+  moving: false, hiddenPlacementId: null, aim: null, aimSource: 'start', dragging: false,
+} satisfies Partial<BuildState>;
+
+const NOTHING_CHOSEN = {
+  ...EMPTY_HAND, selectedCatalogItemId: null, selectedVariant: null, selectedPlacementId: null, rotation: 0,
+} satisfies Partial<BuildState>;
+
+export interface Hand {
+  item: CatalogItem;
+  variant: string | null;
+  rotation: Rotation;
+  /** The placement that is being moved. Undefined for a new item. */
+  placementId?: string;
+}
+
+/** The item that is waiting to be put down, new or picked up from where it was. */
+export function handOf(state: Pick<
+  BuildState, 'selectedCatalogItemId' | 'selectedVariant' | 'selectedPlacementId' | 'moving' | 'rotation' | 'placements'
+>): Hand | null {
+  const { rotation } = state;
+  const fresh = findCatalogItem(state.selectedCatalogItemId);
+  if (fresh) return { item: fresh, variant: state.selectedVariant, rotation };
+  const placement = state.moving ? state.placements.find((row) => row.id === state.selectedPlacementId) : undefined;
+  const item = findCatalogItem(placement?.catalog_item_id);
+  return placement && item ? { item, variant: placement.variant, rotation, placementId: placement.id } : null;
+}
+
+let lastPreview: { key: readonly unknown[]; preview: PlacementPreview } | null = null;
+
+/**
+ * Whether the item in hand fits where it is held. Worked out again only when the
+ * tile, the rotation or the level changes, or the furniture around it.
+ */
+export function previewOf(state: BuildState): PlacementPreview | null {
+  const hand = handOf(state);
+  const { aim, grid, placements, level } = state;
+  if (!hand || !aim || !grid) return null;
+  const { item, rotation, placementId } = hand;
+  const key = [grid, placements, item, aim.x, aim.y, rotation, level, placementId];
+  if (!lastPreview?.key.every((value, index) => value === key[index])) {
+    lastPreview = { key, preview: previewPlacement(grid, placements, item, aim, rotation, level, placementId) };
+  }
+  return lastPreview!.preview;
+}
+
+/** How far outside of the map an item can be held. */
+const AIM_MARGIN = 3;
+const clamp = (value: number, size: number) => Math.min(size + AIM_MARGIN, Math.max(-AIM_MARGIN, value));
+
 function initialState(): BuildState {
   return {
     buildModeActive: false,
     grid: null,
-    selectedCatalogItemId: null,
-    selectedVariant: null,
-    selectedPlacementId: null,
-    moving: false,
-    hiddenPlacementId: null,
-    rotation: 0,
+    ...NOTHING_CHOSEN,
+    level: DEFAULT_LEVEL,
     placements: [],
     undoStack: [],
+    redoStack: [],
     notice: null,
   };
 }
@@ -103,15 +182,24 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
           placements,
           ...(placements.some((row) => row.id === state.selectedPlacementId)
             ? {}
-            : { selectedPlacementId: null, moving: false, hiddenPlacementId: null }),
+            // A new item in hand has nothing to do with the selection.
+            : state.selectedPlacementId ? { selectedPlacementId: null, ...EMPTY_HAND } : {}),
         }));
       },
-      onForeignChange: (keys) => set((state) => ({
-        undoStack: state.undoStack.filter(({ ops }) => !ops.some((op) => keys.has(opKey(op)))),
-      })),
-      onDrop: (mutationIds) => set((state) => ({
-        undoStack: state.undoStack.filter(({ mutationId }) => !mutationIds.has(mutationId)),
-      })),
+      onForeignChange: (keys) => set((state) => {
+        const untouched = ({ ops }: HistoryStep) => !ops.some((op) => keys.has(opKey(op)));
+        // Putting it down now would undo what the partner has just done to it.
+        const taken = state.moving && keys.has(furnitureKey(state.selectedPlacementId!));
+        return {
+          undoStack: state.undoStack.filter(untouched),
+          redoStack: state.redoStack.filter(untouched),
+          ...(taken ? { ...EMPTY_HAND, notice: 'Somebody else just changed that, so it was put back.' } : {}),
+        };
+      }),
+      onDrop: (mutationIds) => set((state) => {
+        const kept = ({ mutationId }: HistoryStep) => !mutationIds.has(mutationId);
+        return { undoStack: state.undoStack.filter(kept), redoStack: state.redoStack.filter(kept) };
+      }),
       onProblem: (notice) => set({ notice }),
     });
   }
@@ -120,7 +208,14 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
   function change(op: FurnitureOp) {
     const ops = invertOps(sync.layout, [op]);
     const mutationId = sync.commit([op]);
-    set((state) => ({ undoStack: [...state.undoStack, { mutationId, ops }] }));
+    // What was undone before belongs to a room that is no longer there.
+    set((state) => ({ undoStack: [...state.undoStack, { mutationId, ops }], redoStack: [] }));
+  }
+
+  /** Rows from before layouts were shared do not say it. Then the height does, or that of the table below. */
+  function levelOf({ level_id, elevation, tile_x, tile_y }: LayoutPlacement): string {
+    const floor = get().grid?.tiles[tile_y]?.[tile_x]?.elevation;
+    return level_id ?? levelIdAt(floor ?? elevation);
   }
 
   const selected = () => get().placements.find((row) => row.id === get().selectedPlacementId);
@@ -139,7 +234,7 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
   }
 
   /** Whether a step still fits what has happened since, and what it says to the server if so. */
-  function currentOps({ ops }: UndoStep): { ops: FurnitureOp[]; problem?: string } {
+  function currentOps({ ops }: HistoryStep): { ops: FurnitureOp[]; problem?: string } {
     const { layout } = sync;
     const { grid } = get();
     const current = withBaseRevision(ops, (key) => revisionOf(layout, key));
@@ -149,22 +244,29 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
     return plan.ok ? { ops: withGeometry(rebased.ops, plan.geometry) } : { ops: [], problem: REFUSALS[plan.reason] };
   }
 
-  function popUndo(): { x: number; y: number; z: number } | null {
+  /** Takes the newest step of one stack that still applies, and puts its reverse on the other. */
+  function step(from: 'undoStack' | 'redoStack', to: 'undoStack' | 'redoStack') {
     set({ notice: null });
     for (;;) {
-      const step = get().undoStack.at(-1);
-      if (!step) return null;
-      set((state) => ({ undoStack: state.undoStack.slice(0, -1), moving: false, hiddenPlacementId: null }));
-      const { ops, problem } = currentOps(step);
+      const next = get()[from].at(-1);
+      if (!next) return null;
+      set((state) => ({ [from]: state[from].slice(0, -1), ...(state.moving ? EMPTY_HAND : {}) }));
+      const { ops, problem } = currentOps(next);
       const [first] = ops;
       // Skips a step that no longer applies.
       if (!first) {
-        if (problem) set({ notice: `One step couldn’t be undone. ${problem}` });
+        if (problem) set({ notice: `One step couldn’t be ${from === 'undoStack' ? 'undone' : 'redone'}. ${problem}` });
         continue;
       }
-      const target = subjectOf(first, sync.layout);
-      sync.commit(ops);
-      return target ? centerOf(target, findCatalogItem(target.catalog_item_id)) : null;
+      const before = sync.layout;
+      const target = subjectOf(first, before);
+      const reverse = invertOps(before, ops);
+      const mutationId = sync.commit(ops);
+      set((state) => ({ [to]: [...state[to], { mutationId, ops: reverse }] }));
+      return {
+        removed: first.kind === 'furniture.delete',
+        at: target ? centerOf(target, findCatalogItem(target.catalog_item_id)) : null,
+      };
     }
   }
 
@@ -195,17 +297,14 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
       if (worldId === scope.worldId) void sync.catchUp(revision);
     },
 
-    enter: () => set({ buildModeActive: true, undoStack: [], notice: null }),
+    enter: (level = DEFAULT_LEVEL) =>
+      set({ ...NOTHING_CHOSEN, buildModeActive: true, level, undoStack: [], redoStack: [], notice: null }),
 
-    done: () =>
-      set({
-        buildModeActive: false, selectedCatalogItemId: null, selectedVariant: null,
-        selectedPlacementId: null, moving: false, hiddenPlacementId: null, rotation: 0, undoStack: [], notice: null,
-      }),
+    done: () => set({ ...NOTHING_CHOSEN, buildModeActive: false, undoStack: [], redoStack: [], notice: null }),
 
     cancel() {
       let undone = false;
-      while (popUndo()) undone = true;
+      while (step('undoStack', 'redoStack')) undone = true;
       if (undone) audioEngine.play('build.remove', { gain: 0.85 });
       get().done();
     },
@@ -218,8 +317,8 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
           selectedVariant: item
             ? item.id === state.selectedCatalogItemId ? state.selectedVariant : item.variants[0].id
             : null,
-          selectedPlacementId: null, moving: false, hiddenPlacementId: null, notice: null,
-          rotation: item?.id === state.selectedCatalogItemId ? state.rotation : 0,
+          selectedPlacementId: null, notice: null,
+          ...(item && item.id === state.selectedCatalogItemId ? {} : { ...EMPTY_HAND, rotation: 0 }),
         };
       }),
 
@@ -230,24 +329,72 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
     },
 
     selectPlacement: (id) =>
-      set((state) => ({
-        selectedPlacementId: state.placements.some((row) => row.id === id) ? id : null,
-        selectedCatalogItemId: null, selectedVariant: null, moving: false, hiddenPlacementId: null, notice: null,
-      })),
+      set((state) => {
+        const placement = state.placements.find((row) => row.id === id);
+        return {
+          ...NOTHING_CHOSEN, notice: null,
+          ...(placement ? { selectedPlacementId: placement.id, level: levelOf(placement) } : {}),
+        };
+      }),
 
     startMoving() {
       const placement = selected();
-      if (!placement) return;
-      if (isCarrying(get().placements, placement.id)) set({ notice: REFUSALS.carrying });
-      else set({ moving: true, notice: null });
+      if (!placement) return false;
+      if (isCarrying(get().placements, placement.id)) return refuse(REFUSALS.carrying);
+      const { id, tile_x: x, tile_y: y, rotation } = placement;
+      set({
+        ...EMPTY_HAND, moving: true, hiddenPlacementId: id, rotation, aim: { x, y }, level: levelOf(placement), notice: null,
+      });
+      return true;
     },
 
-    setHiddenPlacementId: (id) =>
-      set((state) => (state.hiddenPlacementId === id ? state : { hiddenPlacementId: id })),
+    setLevel(level) {
+      const { grid, placements } = get();
+      const hand = handOf(get());
+      set({ level });
+      if (!grid || !hand) return;
+      const { x, y } = levelCenter(grid, level);
+      const middle = { x: Math.floor(x), y: Math.floor(y) };
+      const aim = nearestFit(grid, placements, hand.item, hand.rotation, middle, level, hand.placementId) ?? middle;
+      set({ aim, aimSource: 'key' });
+    },
+
+    aimAt(x, y, aimSource, wanted) {
+      const state = get();
+      const hand = handOf(state);
+      if (!hand || !state.grid) return;
+      const aim = { x: clamp(x, state.grid.width), y: clamp(y, state.grid.height) };
+      const level = levelForTile(state.grid, centerTile(hand.item, hand.rotation, aim), wanted ?? state.level);
+      const same = aim.x === state.aim?.x && aim.y === state.aim.y && level === state.level;
+      if (same && aimSource === state.aimSource) return;
+      set(same ? { aimSource } : { aim, aimSource, level });
+    },
+
+    nudge(dx, dy) {
+      if (!handOf(get()) && !get().startMoving()) return false;
+      const { aim } = get();
+      if (!aim) return false;
+      get().aimAt(aim.x + dx, aim.y + dy, 'key');
+      return true;
+    },
+
+    setDragging: (dragging) => set((state) => (state.dragging === dragging ? state : { dragging })),
+
+    confirm() {
+      const { aim, moving } = get();
+      const preview = previewOf(get());
+      if (!aim || !preview) return false;
+      if (!preview.ok) {
+        // The reason is on the map already, next to the item.
+        audioEngine.play('build.refuse');
+        return false;
+      }
+      return moving ? get().moveSelectedTo(aim.x, aim.y) : get().placeAt(aim.x, aim.y) !== null;
+    },
 
     stepBack() {
       const { selectedCatalogItemId, moving, selectedPlacementId } = get();
-      if (moving) set({ moving: false, hiddenPlacementId: null, notice: null });
+      if (moving) set({ ...EMPTY_HAND, notice: null });
       else if (selectedCatalogItemId) get().selectCatalogItem(null);
       else if (selectedPlacementId) get().selectPlacement(null);
       else return false;
@@ -285,15 +432,19 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
     },
 
     moveSelectedTo(x, y) {
-      const { grid, placements } = get();
+      const { grid, placements, moving } = get();
       const placement = selected();
       const item = findCatalogItem(placement?.catalog_item_id);
       if (!grid || !placement || !item) return false;
       if (isCarrying(placements, placement.id)) return refuse(REFUSALS.carrying);
-      const standing = standAt(grid, placements, item, x, y, placement.rotation, placement.id);
+      // It may have been turned in the hand.
+      const rotation = moving ? get().rotation : placement.rotation;
+      const standing = standAt(grid, placements, item, x, y, rotation, placement.id);
       if (!standing.ok) return refuse(REFUSALS[standing.reason]);
-      if (x !== placement.tile_x || y !== placement.tile_y) editSelected(placement, standing.geometry);
-      set({ moving: false, hiddenPlacementId: null, notice: null });
+      if (x !== placement.tile_x || y !== placement.tile_y || rotation !== placement.rotation) {
+        editSelected(placement, standing.geometry);
+      }
+      set({ ...EMPTY_HAND, notice: null });
       audioEngine.playSpatial(
         'build.place',
         centerOf({ ...placement, ...standing.geometry }, item),
@@ -304,9 +455,11 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
     },
 
     rotate() {
-      const { grid, placements, selectedCatalogItemId, rotation } = get();
-      if (selectedCatalogItemId) {
-        set({ rotation: ((rotation + 1) % 4) as Rotation });
+      const { grid, placements, aim } = get();
+      const hand = handOf(get());
+      if (hand) {
+        const rotation = nextFacing(hand.rotation);
+        set({ rotation, aim: aim && turnedOrigin(hand.item, aim, hand.rotation, rotation) });
         audioEngine.play('build.rotate');
         return true;
       }
@@ -314,12 +467,12 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
       const item = findCatalogItem(placement?.catalog_item_id);
       if (!grid || !placement || !item) return false;
       if (isCarrying(placements, placement.id)) return refuse(REFUSALS.carrying);
-      // Next to a wall a long item may only fit the other way round.
-      for (let turn = 1; turn < 4; turn++) {
-        const next = ((placement.rotation + turn) % 4) as Rotation;
-        const standing = standAt(
-          grid, placements, item, placement.tile_x, placement.tile_y, next, placement.id);
-        if (!standing.ok) continue;
+      const rotation = nextFacing(placement.rotation);
+      const corner = { x: placement.tile_x, y: placement.tile_y };
+      // Next to a wall a long item may only fit if it turns around its middle.
+      for (const { x, y } of [corner, turnedOrigin(item, corner, placement.rotation, rotation)]) {
+        const standing = standAt(grid, placements, item, x, y, rotation, placement.id);
+        if (!standing.ok || standing.geometry.level_id !== levelOf(placement)) continue;
         editSelected(placement, standing.geometry);
         set({ notice: null });
         audioEngine.playSpatial(
@@ -337,15 +490,24 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
       if (isCarrying(get().placements, placement.id)) return refuse(REFUSALS.carrying);
       const item = findCatalogItem(placement.catalog_item_id);
       change({ kind: 'furniture.delete', id: placement.id, baseRevision: placement.layout_revision });
-      set({ selectedPlacementId: null, moving: false, hiddenPlacementId: null, notice: null });
+      set({ ...NOTHING_CHOSEN, notice: null });
       audioEngine.playSpatial('build.remove', centerOf(placement, item));
       return true;
     },
 
     undo() {
-      const pos = popUndo();
-      if (!pos) return false;
-      audioEngine.playSpatial('build.remove', pos, undefined, { gain: 0.85 });
+      const undone = step('undoStack', 'redoStack');
+      if (!undone) return false;
+      if (undone.at) audioEngine.playSpatial('build.remove', undone.at, undefined, { gain: 0.85 });
+      return true;
+    },
+
+    redo() {
+      const redone = step('redoStack', 'undoStack');
+      if (!redone) return false;
+      if (redone.at) {
+        audioEngine.playSpatial(redone.removed ? 'build.remove' : 'build.place', redone.at, undefined, { gain: 0.85 });
+      }
       return true;
     },
 

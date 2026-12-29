@@ -142,22 +142,23 @@ describe('arranging', () => {
     expect(store().moving).toBe(false);
   });
 
-  it('turns a quarter at a time, and all the way round', () => {
+  it('offers only the two facings that look different, until rear views exist', () => {
     place(SOFA);
-    for (const expected of [1, 2, 3, 0]) {
+    for (const expected of [1, 0, 1]) {
       expect(store().rotate()).toBe(true);
       expect(only().rotation).toBe(expected);
     }
   });
 
-  it('skips the turns that do not fit', () => {
+  it('refuses a turn that does not fit', () => {
     // Two rows of floor: long items only fit lengthwise.
     const corridor = { ...grid, tiles: grid.tiles.map((row, y) =>
       row.map((tile) => (y === 24 || y === 25 ? tile : { ...tile, walkable: false }))) };
     store().setGrid(corridor);
     place(SOFA);
-    expect(store().rotate()).toBe(true);
-    expect(only().rotation).toBe(2);
+    expect(store().rotate()).toBe(false);
+    expect(store().notice).toBeTruthy();
+    expect(only().rotation).toBe(0);
   });
 
   it('turns and recolors an item before it is placed', () => {

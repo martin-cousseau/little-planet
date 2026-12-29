@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useBuildStore } from '../buildStore';
+import { previewOf, useBuildStore } from '../buildStore';
 import { findCatalogItem } from '../catalog';
 import { draftPlacement, standAt, visibleFurniture } from '../layoutCommit';
 import type { LayoutPlacement } from '../layoutContracts';
@@ -239,6 +239,168 @@ describe('undo', () => {
     expect(store().undo()).toBe(false);
     expect(store().notice).toBe('One step couldn’t be undone. Something is already there.');
     expect(row(MINE)).toMatchObject({ tile_y: 28 });
+  });
+});
+
+describe('redo', () => {
+  it('repeats what was undone, step by step, and saves every step', async () => {
+    store().selectPlacement(MINE);
+    store().moveSelectedTo(20, 28);
+    store().setVariant('clay');
+    store().removeSelected();
+    await settled();
+    for (let i = 0; i < 3; i++) expect(store().undo()).toBe(true);
+    await settled();
+    expect(saved(MINE)).toMatchObject({ tile_y: 24, variant: 'oat' });
+    expect(store()).toMatchObject({ undoStack: [], redoStack: { length: 3 } });
+
+    expect(store().redo()).toBe(true);
+    await settled();
+    expect(saved(MINE)).toMatchObject({ tile_y: 28, variant: 'oat' });
+    expect(store().redo()).toBe(true);
+    await settled();
+    expect(saved(MINE)).toMatchObject({ tile_y: 28, variant: 'clay' });
+    expect(store().redo()).toBe(true);
+    await settled();
+    expect(saved(MINE)).toBeUndefined();
+    expect(store().redo()).toBe(false);
+    expect(database.commits).toHaveLength(9);
+
+    // And all the way back again.
+    while (store().undo());
+    await settled();
+    expect(saved(MINE)).toMatchObject({ tile_x: 20, tile_y: 24, variant: 'oat' });
+    expect(store().placements).toEqual(database.furniture);
+  });
+
+  it('brings a new item back under the same id, also before the server has answered', async () => {
+    const { id } = place(SOFA, 20, 28)!;
+    store().undo();
+    store().redo();
+    await settled();
+    expect(saved(id)).toMatchObject({ tile_x: 20, tile_y: 28 });
+    expect(store().placements).toEqual(database.furniture);
+  });
+
+  it('skips what the partner has changed since, and repeats the rest', async () => {
+    recolor(THEIRS, 'sage');
+    recolor(MINE, 'sage');
+    store().undo();
+    store().undo();
+    await settled();
+    expect(store().redoStack).toHaveLength(2);
+    database.recolor(THEIRS, 'clay');
+    await settled();
+    expect(store().redoStack).toHaveLength(1);
+    expect(store().redo()).toBe(true);
+    expect(store().redo()).toBe(false);
+    await settled();
+    expect(database.furniture.map(({ variant }) => variant)).toEqual(['sage', 'clay']);
+    expect(store().placements).toEqual(database.furniture);
+  });
+
+  it('does not bring back an item that the partner has removed', async () => {
+    recolor(MINE, 'sage');
+    store().undo();
+    await settled();
+    database.change((rows) => rows.filter(({ id }) => id !== MINE));
+    await settled();
+    expect(store().redo()).toBe(false);
+    expect(saved(MINE)).toBeUndefined();
+  });
+
+  it('loses to a partner who was faster, and says so', async () => {
+    recolor(MINE, 'sage');
+    store().undo();
+    await settled();
+    // Nobody has told this browser yet.
+    database.recolor(MINE, 'clay');
+    store().redo();
+    await settled();
+    expect(saved(MINE)!.variant).toBe('clay');
+    expect(store().placements).toEqual(database.furniture);
+    expect(store()).toMatchObject({ undoStack: [], redoStack: [] });
+    expect(store().notice).toContain('Somebody else changed that first');
+  });
+
+  it('says why a step does not fit any more', async () => {
+    store().selectPlacement(MINE);
+    store().moveSelectedTo(20, 28);
+    store().undo();
+    await settled();
+    database.change((rows, layout_revision) =>
+      [...rows, placed({ id: testId(3), tile_x: 20, tile_y: 28, layout_revision })]);
+    await settled();
+    expect(store().redo()).toBe(false);
+    expect(store().notice).toBe('One step couldn’t be redone. Something is already there.');
+    expect(row(MINE)).toMatchObject({ tile_y: 24 });
+  });
+
+  it('is over with the next change', async () => {
+    recolor(MINE, 'sage');
+    store().undo();
+    recolor(THEIRS, 'sage');
+    expect(store().redoStack).toEqual([]);
+    expect(store().redo()).toBe(false);
+  });
+});
+
+describe('an item in hand', () => {
+  it('is saved only when it is put down, in one step', async () => {
+    store().selectPlacement(MINE);
+    store().startMoving();
+    store().rotate();
+    store().nudge(0, 1);
+    store().nudge(0, 1);
+    await settled();
+    expect(database.commits).toEqual([]);
+    expect(store().confirm()).toBe(true);
+    await settled();
+    expect(database.commits).toHaveLength(1);
+    expect(saved(MINE)).toMatchObject({ rotation: 1 });
+    expect(store().undoStack).toHaveLength(1);
+  });
+
+  it('is let go of when the partner changes it meanwhile', async () => {
+    store().selectPlacement(MINE);
+    store().startMoving();
+    store().aimAt(20, 28, 'pointer');
+    database.change((rows, layout_revision) =>
+      rows.map((item) => (item.id === MINE ? { ...item, tile_y: 26, layout_revision } : item)));
+    await settled();
+    expect(store()).toMatchObject({ moving: false, aim: null, hiddenPlacementId: null });
+    expect(store().notice).toContain('Somebody else');
+    expect(store().confirm()).toBe(false);
+    expect(saved(MINE)).toMatchObject({ tile_y: 26 });
+  });
+
+  it('stays in hand when the partner changes something else, and is checked against it', async () => {
+    store().selectPlacement(MINE);
+    store().startMoving();
+    store().aimAt(20, 28, 'pointer');
+    expect(previewOf(store())!.ok).toBe(true);
+    database.change((rows, layout_revision) =>
+      rows.map((item) => (item.id === THEIRS ? { ...item, tile_x: 20, tile_y: 28, layout_revision } : item)));
+    await settled();
+    expect(store().moving).toBe(true);
+    expect(previewOf(store())).toMatchObject({ ok: false, reason: 'occupied' });
+    expect(store().confirm()).toBe(false);
+  });
+
+  it('is gone when the partner has removed it', async () => {
+    store().selectPlacement(MINE);
+    store().startMoving();
+    database.change((rows) => rows.filter(({ id }) => id !== MINE));
+    await settled();
+    expect(store()).toMatchObject({ moving: false, aim: null, selectedPlacementId: null });
+  });
+
+  it('is not disturbed by the partner while it is new', async () => {
+    store().selectCatalogItem(TABLE);
+    store().aimAt(20, 28, 'pointer');
+    database.recolor(THEIRS, 'clay');
+    await settled();
+    expect(store()).toMatchObject({ selectedCatalogItemId: TABLE, aim: { x: 20, y: 28 } });
   });
 });
 

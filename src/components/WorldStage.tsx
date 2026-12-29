@@ -280,6 +280,7 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
   const [anchors] = useState(() => createStore<Anchors>(() => ({})));
   const [notice, setNotice] = useState<string | null>(null);
   const signedIn = useWorldStore((state) => state.spaceId !== null);
+  const building = useFeatureUi((state) => state.panel === 'build');
 
   const handleRemoteInteraction = useCallback(
     (payload: InteractionBroadcastPayload) => {
@@ -329,6 +330,8 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
     const unsubBuild = useBuildStore.subscribe((state, prev) => {
       if (state.buildModeActive && !prev.buildModeActive) {
         setPartnerMenu(null);
+        controller.cancelPath();
+        controller.releaseKeys();
         if (kissControllerRef.current?.cancelApproach()) {
           controller.cancelPath();
           offlinePartnerRef.current?.setPaused(false);
@@ -595,7 +598,8 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
       }
 
       let moving = false;
-      if (!kiss.isMovementLocked()) {
+      // Whoever arranges furniture stands still. The arrow keys move the furniture then.
+      if (!kiss.isMovementLocked() && !useBuildStore.getState().buildModeActive) {
         const step = controller.step(local.position, dt, world.grid, local.facing);
         moving = step.position.x !== local.position.x || step.position.y !== local.position.y;
         local.position = step.position;
@@ -1038,14 +1042,17 @@ export function WorldStage({ art, outfitRev = 0, onSessionExpired }: WorldStageP
           onClearMood={handleInspectorClearMood}
         />
       )}
-      <EspressoHud
-        onSendChat={sync.chatSent}
-        onSendEmote={handleEmote}
-        onOutfitChange={sync.outfitChanged}
-        onRenamePartner={sync.partnerRenamed}
-        onFocusPartner={handleFocusPartner}
-        onInspectPartner={handleInspectPartner}
-      />
+      {/* The build toolbar takes the place of the HUD. Hidden and not removed, so that a draft survives. */}
+      <div className={building ? 'invisible' : undefined}>
+        <EspressoHud
+          onSendChat={sync.chatSent}
+          onSendEmote={handleEmote}
+          onOutfitChange={sync.outfitChanged}
+          onRenamePartner={sync.partnerRenamed}
+          onFocusPartner={handleFocusPartner}
+          onInspectPartner={handleInspectPartner}
+        />
+      </div>
       {(notice || !signedIn) && (
         <p
           role="status"

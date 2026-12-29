@@ -1,168 +1,182 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode, type RefObject } from 'react';
+import {
+  useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode, type RefObject,
+} from 'react';
 import { worldToScreen, type ScreenPoint } from '@/engine/isoMath';
-import { getElevationAt, type WalkGrid } from '@/engine/pathfinding';
+import type { WalkGrid } from '@/engine/pathfinding';
+import { CheckIcon, CloseIcon } from '@/hud/icons';
 import { audioEngine } from '@/lib/audio';
-import type { WorldPlacement } from '@/lib/supabase/client';
-import { MoveIcon, RotateIcon, TrashIcon } from '../shared/icons';
-import { ICON_BUTTON } from '../shared/ui';
+import { useWorldStore } from '@/store/worldStore';
+import { SearchIcon } from '../shared/icons';
 import { deriveCamera, useCameraTransform, type WorldView } from '../shared/worldView';
-import { useBuildStore } from './buildStore';
-import { findCatalogItem, type CatalogItem, type Rotation } from './catalog';
+import { BUILD_ZOOM, frameWorld, freeCenter, panBy, shiftIntoView, tilesTooSmall } from './buildCamera';
+import { BuildGesture, type GestureSample, type GestureTarget } from './buildGesture';
+import { levelCenter, nearestFit, PREVIEW_REASONS, tilePath, type PlacementPreview } from './buildGrid';
+import { createGestureHost, handMiddle, isNearHand, placementNear } from './buildPointer';
+import { handOf, previewOf, useBuildStore, type Hand } from './buildStore';
+import { findCatalogItem, type CatalogItem } from './catalog';
 import { footprintPath, WORLD_PIXELS } from './furnitureArt';
 import { FurnitureSprite } from './FurnitureSprite';
+import type { LayoutPlacement } from './layoutContracts';
+import { levelIdAt } from './layoutWorld';
 import { furnitureHitPath, furnitureSpriteLayout } from './nb3Furniture';
-import { checkPlacement, depthOrder, originForTile, pickPlacementTile, rotatedSize } from './placement';
+import { depthOrder, rotatedSize } from './placement';
+import { TileGrid } from './TileGridOverlay';
 
-const TAP_MAX_PX = 10;
 /** Above every hit target and selection ring. */
 const ON_TOP = 1_000_000;
 
 interface PlacedHitAreaProps {
   item: CatalogItem;
-  rotation: Rotation;
-  x: number;
-  y: number;
-  elevation: number;
+  placement: LayoutPlacement;
   zIndex: number;
-  /** The color of a line around the footprint when selected. */
-  ring?: string;
-  label?: string;
-  onSelect?: () => void;
+  selected: boolean;
+  /** False while something is in hand. Then a tap means the floor behind it. */
+  selectable: boolean;
 }
 
 /**
  * Invisible hit target & optional selection ring for a canvas-rendered placement.
  * Placed furniture artwork is rendered natively inside `IsoRenderer` (zero `<img>` DOM nodes).
+ * Taps and drags are up to `BuildGesture`; the click here is that of a keyboard or a screen reader.
  */
-function PlacedHitArea({
-  item, rotation, x, y, elevation, zIndex, ring, label, onSelect,
-}: PlacedHitAreaProps) {
-  const origin = worldToScreen({ x, y, z: elevation }, WORLD_PIXELS);
+function PlacedHitArea({ item, placement, zIndex, selected, selectable }: PlacedHitAreaProps) {
+  const { id, rotation, tile_x: x, tile_y: y, elevation: z } = placement;
+  const origin = worldToScreen({ x, y, z }, WORLD_PIXELS);
   const layout = furnitureSpriteLayout(item, rotation);
   const { width, depth } = rotatedSize(item, rotation);
-  const viewBox = `${layout.left} ${layout.top} ${layout.width} ${layout.height}`;
+  function select() {
+    audioEngine.play('ui.inspectorTap');
+    useBuildStore.getState().selectPlacement(id);
+  }
   return (
     <div
-      role={onSelect ? 'button' : undefined}
-      tabIndex={onSelect ? 0 : undefined}
-      aria-label={onSelect ? label : undefined}
+      role={selectable ? 'button' : undefined}
+      tabIndex={selectable ? 0 : undefined}
+      aria-label={selectable ? `Select ${item.label}` : undefined}
+      aria-pressed={selectable ? selected : undefined}
       data-placed-furniture-hit={item.id}
-      onClick={onSelect}
+      data-placement-id={id}
+      onClick={(event) => {
+        if (selectable && event.detail === 0) select();
+      }}
       onKeyDown={(event) => {
-        if (onSelect && (event.key === 'Enter' || event.key === ' ')) {
+        if (selectable && (event.key === 'Enter' || event.key === ' ')) {
           event.preventDefault();
-          onSelect();
+          select();
         }
       }}
-      className={`absolute ${onSelect ? 'cursor-pointer' : ''}`}
+      className={`absolute ${selectable ? 'cursor-grab' : ''}`}
       style={{ left: origin.x, top: origin.y, zIndex }}
     >
-      {ring && (
+      {selected && selectable && (
         <svg aria-hidden="true" className="absolute left-0 top-0 h-px w-px overflow-visible">
-          <path
-            d={footprintPath(width, depth, 0.04)}
-            fill={ring}
-            fillOpacity="0.28"
-            stroke={ring}
-            strokeWidth="2.5"
-            strokeLinejoin="round"
-            vectorEffect="non-scaling-stroke"
-          />
+          <path d={footprintPath(width, depth, 0.04)} className="lp-footprint" data-tone="selected" />
         </svg>
       )}
-      {onSelect && (
-        <div
-          className="pointer-events-none absolute"
-          style={{ left: layout.left, top: layout.top, width: layout.width, height: layout.height }}
-        >
-          <svg
-            aria-hidden="true"
-            width={layout.width}
-            height={layout.height}
-            viewBox={viewBox}
-            className="pointer-events-none absolute inset-0 block overflow-visible"
-          >
-            <path
-              d={furnitureHitPath(item, rotation)}
-              fill="transparent"
-              pointerEvents="all"
-            />
-          </svg>
-        </div>
-      )}
+      <svg
+        aria-hidden="true"
+        width={layout.width}
+        height={layout.height}
+        viewBox={`${layout.left} ${layout.top} ${layout.width} ${layout.height}`}
+        className="pointer-events-none absolute block overflow-visible"
+        style={{ left: layout.left, top: layout.top }}
+      >
+        <path d={furnitureHitPath(item, rotation)} fill="transparent" pointerEvents={selectable ? 'all' : 'none'} />
+      </svg>
     </div>
   );
 }
 
 interface GhostPreviewProps {
-  item: CatalogItem;
-  variant: string | null;
-  rotation: Rotation;
-  x: number;
-  y: number;
-  elevation: number;
-  ring: string;
+  hand: Hand;
+  aim: ScreenPoint;
+  preview: PlacementPreview;
+  dragging: boolean;
 }
 
-/** Interactive placement / move preview ghost rendered only while aiming in Build Mode. */
-function GhostPreview({ item, variant, rotation, x, y, elevation, ring }: GhostPreviewProps) {
-  const origin = worldToScreen({ x, y, z: elevation }, WORLD_PIXELS);
+/** The item in hand above the exact tiles that it would take. */
+function GhostPreview({ hand: { item, variant, rotation }, aim, preview, dragging }: GhostPreviewProps) {
+  const { ok, reason, elevation, cells } = preview;
+  const origin = worldToScreen({ ...aim, z: elevation }, WORLD_PIXELS);
   const layout = furnitureSpriteLayout(item, rotation);
   const { width, depth } = rotatedSize(item, rotation);
+  const tone = ok ? 'ok' : 'bad';
+  const cellPath = (wanted: boolean) => cells.filter((cell) => cell.ok === wanted)
+    .map(({ x, y }) => tilePath({ x: x - aim.x, y: y - aim.y }, 0, 0.04)).join('');
   return (
     <div
       data-build-ghost=""
-      className="lp-placing absolute"
-      style={{ left: origin.x, top: origin.y, zIndex: ON_TOP - 1 }}
+      data-ok={ok}
+      data-dragging={dragging || undefined}
+      className="absolute"
+      style={{ left: origin.x, top: origin.y, zIndex: ON_TOP }}
     >
       <svg aria-hidden="true" className="absolute left-0 top-0 h-px w-px overflow-visible">
-        <path
-          d={footprintPath(width, depth, 0.04)}
-          fill={ring}
-          fillOpacity="0.28"
-          stroke={ring}
-          strokeWidth="2.5"
-          strokeLinejoin="round"
-          vectorEffect="non-scaling-stroke"
-        />
+        <path d={cellPath(true)} className="lp-footprint-cell" data-tone={tone} />
+        <path d={cellPath(false)} className="lp-footprint-cell" data-tone="wrong" />
+        <path d={footprintPath(width, depth)} className="lp-footprint" data-tone={tone} />
+        <path d={footprintPath(width, depth, 0.2)} className="lp-ghost-shadow" />
       </svg>
-      <div className="absolute" style={{ left: layout.left, top: layout.top, opacity: 0.85 }}>
-        <FurnitureSprite item={item} variant={variant} rotation={rotation} />
-      </div>
-    </div>
-  );
-}
-
-function Handles({ placement, item }: { placement: WorldPlacement; item: CatalogItem }) {
-  const { rotate, startMoving, removeSelected } = useBuildStore.getState();
-  const { width, depth } = rotatedSize(item, placement.rotation);
-  const top = worldToScreen({
-    x: placement.tile_x + width / 2, y: placement.tile_y + depth / 2,
-    z: placement.elevation + item.footprint.height,
-  }, WORLD_PIXELS);
-  return (
-    <div className="absolute" style={{ left: top.x, top: top.y - 14, zIndex: ON_TOP }}>
-      <div className="lp-unzoom">
-        <div
-          role="toolbar"
-          aria-label={item.label}
-          className="lp-glass-panel lp-arrive pointer-events-auto absolute bottom-0 left-0 flex -translate-x-1/2 gap-0.5 rounded-full p-1"
+      <div className="lp-ghost-lift absolute" style={{ left: layout.left, top: layout.top }}>
+        <FurnitureSprite item={item} variant={variant} rotation={rotation} floating />
+        <svg
+          aria-hidden="true"
+          width={layout.width}
+          height={layout.height}
+          viewBox={`${layout.left} ${layout.top} ${layout.width} ${layout.height}`}
+          className="pointer-events-none absolute left-0 top-0 block cursor-grab overflow-visible"
         >
-          <button type="button" onClick={rotate} aria-label="Rotate" title="Rotate" className={ICON_BUTTON}>
-            <RotateIcon size={17} />
-          </button>
-          <button type="button" onClick={startMoving} aria-label="Move" title="Move" className={ICON_BUTTON}>
-            <MoveIcon size={17} />
-          </button>
-          <button type="button" onClick={removeSelected} aria-label="Remove" title="Remove" className={ICON_BUTTON}>
-            <TrashIcon size={17} />
-          </button>
+          <path d={furnitureHitPath(item, rotation)} data-ghost-hit="" fill="transparent" pointerEvents="all" />
+        </svg>
+      </div>
+      <div className="absolute" style={{ left: layout.left + layout.width / 2, top: layout.top - 18 }}>
+        <div className="lp-unzoom">
+          <p
+            className="lp-ghost-badge"
+            data-tone={tone}
+            style={{ '--wx': `${origin.x + layout.left + layout.width / 2}px` } as CSSProperties}
+          >
+            <span className="lp-ghost-mark">{ok ? <CheckIcon size={15} /> : <CloseIcon size={15} />}</span>
+            {reason && <span className="pr-2.5">{PREVIEW_REASONS[reason]}</span>}
+          </p>
         </div>
       </div>
     </div>
   );
+}
+
+/** Where an item came from, as long as it is in hand. */
+function OldPlace({ placement, item }: { placement: LayoutPlacement; item: CatalogItem }) {
+  const { tile_x: x, tile_y: y, elevation: z, rotation } = placement;
+  const origin = worldToScreen({ x, y, z }, WORLD_PIXELS);
+  const { width, depth } = rotatedSize(item, rotation);
+  return (
+    <svg
+      aria-hidden="true"
+      className="absolute h-px w-px overflow-visible"
+      style={{ left: origin.x, top: origin.y }}
+    >
+      <path d={footprintPath(width, depth, 0.04)} className="lp-footprint" data-tone="from" />
+    </svg>
+  );
+}
+
+/** Where a finger has to hit tiles, they have to be large enough for it. */
+const isPhone = () => window.innerWidth < 768 || window.innerHeight <= 520;
+
+const mapSize = (element: HTMLElement | null) => ({
+  width: element?.clientWidth || window.innerWidth, height: element?.clientHeight || window.innerHeight,
+});
+
+/** The drag goes on over the palette, and after the element under the finger has changed. */
+function capture(element: HTMLElement, pointerId: number) {
+  try {
+    element.setPointerCapture(pointerId);
+  } catch {
+    // The pointer has left already. Its end arrives as a cancel.
+  }
 }
 
 interface BuildModeOverlayProps {
@@ -173,130 +187,172 @@ interface BuildModeOverlayProps {
 }
 
 function ActiveBuildOverlay({ view, grid, children }: BuildModeOverlayProps) {
+  const surfaceRef = useRef<HTMLDivElement>(null);
   const worldRef = useRef<HTMLDivElement>(null);
-  const pressed = useRef<{ id: number; x: number; y: number } | null>(null);
-  /** Where the item in hand would go. */
-  const [aim, setAim] = useState<ScreenPoint | null>(null);
-  useCameraTransform(worldRef, view);
+  const gestureRef = useRef<BuildGesture | null>(null);
+  const [tooSmall, setTooSmall] = useState(false);
+  useCameraTransform(worldRef, view, ({ zoom }) => setTooSmall(tilesTooSmall(zoom) && isPhone()));
 
   const placements = useBuildStore((state) => state.placements);
   const catalogId = useBuildStore((state) => state.selectedCatalogItemId);
   const catalogVariant = useBuildStore((state) => state.selectedVariant);
-  const catalogRotation = useBuildStore((state) => state.rotation);
+  const rotation = useBuildStore((state) => state.rotation);
   const selectedId = useBuildStore((state) => state.selectedPlacementId);
   const moving = useBuildStore((state) => state.moving);
-  const { placeAt, moveSelectedTo, selectPlacement, setHiddenPlacementId } = useBuildStore.getState();
+  const aim = useBuildStore((state) => state.aim);
+  const aimSource = useBuildStore((state) => state.aimSource);
+  const dragging = useBuildStore((state) => state.dragging);
+  const level = useBuildStore((state) => state.level);
+  const preview = useBuildStore(previewOf);
 
   const depth = useMemo(() => depthOrder(placements), [placements]);
-  const selected = placements.find((row) => row.id === selectedId);
-  const selectedItem = findCatalogItem(selected?.catalog_item_id);
+  const hand = useMemo(() => handOf({
+    placements, moving, rotation,
+    selectedCatalogItemId: catalogId, selectedVariant: catalogVariant, selectedPlacementId: selectedId,
+  }), [placements, moving, rotation, catalogId, catalogVariant, selectedId]);
+  const holding = hand !== null;
+  const oldPlace = moving ? placements.find((row) => row.id === selectedId) : undefined;
+  const oldItem = findCatalogItem(oldPlace?.catalog_item_id);
 
-  // The item that the next tap puts down, new or picked up from where it was.
-  const picked = catalogId ? findCatalogItem(catalogId) : moving ? selectedItem : undefined;
-  const hand = picked && {
-    item: picked,
-    variant: catalogId ? catalogVariant : (selected?.variant ?? null),
-    rotation: catalogId ? catalogRotation : (selected?.rotation ?? 0),
-    ignoreId: catalogId ? undefined : selected?.id,
-  };
-
-  // While an existing item is being moved with an active ghost preview, hide the original on canvas.
-  const hiddenId = moving && aim && selectedId ? selectedId : null;
   useEffect(() => {
-    setHiddenPlacementId(hiddenId);
-    return () => setHiddenPlacementId(null);
-  }, [hiddenId, setHiddenPlacementId]);
-
-  function originUnder(event: PointerEvent<HTMLElement>): ScreenPoint | null {
-    if (!hand || !view.current) return null;
-    const box = event.currentTarget.getBoundingClientRect();
-    const point = { x: event.clientX - box.left, y: event.clientY - box.top };
-    const tile = pickPlacementTile(
-      point, deriveCamera(view.current), view.current.pickTile(point), placements, hand.item, hand.ignoreId);
-    return tile && originForTile(hand.item, hand.rotation, tile);
-  }
-
-  function release(event: PointerEvent<HTMLElement>) {
-    const start = pressed.current;
-    pressed.current = null;
-    if (start?.id !== event.pointerId) return;
-    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > TAP_MAX_PX) return;
-    if (!hand) {
-      selectPlacement(null);
-      return;
+    const host = createGestureHost(view);
+    const gesture = new BuildGesture(host);
+    gestureRef.current = gesture;
+    // A second finger may also come down on the palette.
+    function onPointerDown(event: globalThis.PointerEvent) {
+      if (event.pointerType !== 'mouse') gesture.otherPointerDown(event.pointerId);
     }
-    const origin = originUnder(event);
-    if (!origin) return;
-    const done = catalogId ? placeAt(origin.x, origin.y) : moveSelectedTo(origin.x, origin.y);
-    // Without a mouse there is no hover, so a refused tap shows what is in the way.
-    setAim(done ? null : origin);
+    window.addEventListener('pointerdown', onPointerDown, { capture: true });
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, { capture: true });
+      gesture.dispose();
+      host.dispose();
+      gestureRef.current = null;
+    };
+  }, [view]);
+
+  // On a phone the whole room is on the screen at first, with tiles far too small for a finger.
+  useEffect(() => {
+    const current = view.current;
+    if (!current || !isPhone()) return;
+    const { zoom } = deriveCamera(current);
+    if (!tilesTooSmall(zoom)) return;
+    const { width, height } = mapSize(surfaceRef.current);
+    const { x, y, z } = useWorldStore.getState().localPlayer;
+    frameWorld(current, { x, y, z }, freeCenter(width, height), BUILD_ZOOM);
+    return () => {
+      // Back to the whole room, unless the player has chosen a zoom of their own meanwhile.
+      if (Math.abs(deriveCamera(current).zoom - BUILD_ZOOM) < 0.01) current.setZoom?.(zoom);
+    };
+  }, [view]);
+
+  // Something new appears on the map right away, so that it can be placed without a mouse too.
+  useEffect(() => {
+    if (!holding) return;
+    surfaceRef.current?.focus({ preventScroll: true });
+    const state = useBuildStore.getState();
+    const fresh = handOf(state);
+    if (!fresh || state.aim) return;
+    const { width, height } = mapSize(surfaceRef.current);
+    const seen = view.current?.pickTile(freeCenter(width, height));
+    const floor = seen ? levelIdAt(seen.z) : state.level;
+    const around = seen ?? levelCenter(grid, floor);
+    const tile = { x: Math.floor(around.x), y: Math.floor(around.y) };
+    const spot = nearestFit(grid, state.placements, fresh.item, fresh.rotation, tile, floor) ?? tile;
+    state.aimAt(spot.x, spot.y, 'start', floor);
+  }, [holding, catalogId, grid, view]);
+
+  // The arrow keys and the level chips can take it to where nobody is looking.
+  useEffect(() => {
+    if (!aim || !view.current || (aimSource !== 'key' && aimSource !== 'start')) return;
+    const middle = handMiddle(view.current);
+    if (!middle) return;
+    const { width, height } = mapSize(surfaceRef.current);
+    const shift = shiftIntoView(middle, width, height);
+    if (shift) panBy(view.current, shift.x, shift.y);
+  }, [aim, aimSource, view]);
+
+  function sampleOf(event: PointerEvent<HTMLElement>): GestureSample {
+    const box = event.currentTarget.getBoundingClientRect();
+    return {
+      id: event.pointerId, type: event.pointerType === 'mouse' ? 'mouse' : 'touch',
+      x: event.clientX - box.left, y: event.clientY - box.top,
+    };
   }
 
-  const check = hand && aim &&
-    checkPlacement(grid, placements, hand.item, aim.x, aim.y, hand.rotation, hand.ignoreId);
+  function targetOf(event: PointerEvent<HTMLElement>, sample: GestureSample): GestureTarget {
+    const hit = event.target instanceof Element ? event.target : null;
+    const near = sample.type === 'touch' ? view.current : null;
+    if (holding) {
+      return hit?.closest('[data-ghost-hit]') || (near && isNearHand(near, sample))
+        ? { kind: 'ghost' } : { kind: 'floor' };
+    }
+    const id = hit?.closest<HTMLElement>('[data-placement-id]')?.dataset.placementId
+      ?? (near && placementNear(near, sample));
+    return id ? { kind: 'item', id } : { kind: 'floor' };
+  }
+
+  function zoomIn() {
+    if (!view.current) return;
+    const { width, height } = mapSize(surfaceRef.current);
+    const center = freeCenter(width, height);
+    const world = view.current.pickTile(center) ?? view.current.screenToWorld(center);
+    frameWorld(view.current, world, center, BUILD_ZOOM);
+  }
 
   return (
     <>
       <div
+        ref={surfaceRef}
+        role="group"
+        aria-label="Map"
+        tabIndex={-1}
         data-build-surface=""
-        className={`pointer-events-auto absolute inset-0 touch-none ${hand ? 'cursor-crosshair' : ''}`}
+        className={`pointer-events-auto absolute inset-0 touch-none outline-none ${
+          dragging ? 'cursor-grabbing' : holding ? 'cursor-crosshair' : ''}`}
         onPointerDown={(event) => {
-          // A second finger is a pinch, and never puts anything down.
-          pressed.current = event.isPrimary && event.button === 0
-            ? { id: event.pointerId, x: event.clientX, y: event.clientY }
-            : null;
+          if (event.pointerType === 'mouse' && event.button !== 0) return;
+          const sample = sampleOf(event);
+          gestureRef.current?.pointerDown(sample, targetOf(event, sample));
+          capture(event.currentTarget, event.pointerId);
         }}
-        onPointerMove={(event) => {
-          if (event.pointerType !== 'mouse') return;
-          const next = originUnder(event);
-          if (next?.x !== aim?.x || next?.y !== aim?.y) setAim(next);
-        }}
-        onPointerUp={release}
-        onPointerCancel={() => { pressed.current = null; }}
-        onPointerLeave={(event) => {
-          if (event.pointerType === 'mouse') setAim(null);
-        }}
-      />
-      <div ref={worldRef} className="lp-world">
-        {placements.map((placement) => {
-          const item = findCatalogItem(placement.catalog_item_id);
-          // While it is being moved, only the ghost shows. It comes back if nothing is under it.
-          if (!item || (moving && aim && placement.id === selectedId)) return null;
-          const isSelected = placement.id === selectedId;
-          const selectable = !hand;
-          if (!isSelected && !selectable) return null;
-          return (
-            <PlacedHitArea
-              key={placement.id}
-              item={item}
-              rotation={placement.rotation}
-              x={placement.tile_x}
-              y={placement.tile_y}
-              elevation={placement.elevation}
-              zIndex={depth.of(placement.id)}
-              ring={isSelected ? '#fff6e8' : undefined}
-              label={`Select ${item.label}`}
-              onSelect={selectable ? () => {
-                audioEngine.play('ui.inspectorTap');
-                selectPlacement(placement.id);
-              } : undefined}
-            />
-          );
-        })}
-        {hand && aim && check && (
-          <GhostPreview
-            item={hand.item}
-            variant={hand.variant}
-            rotation={hand.rotation}
-            x={aim.x}
-            y={aim.y}
-            elevation={check.ok ? check.elevation : getElevationAt(grid, aim.x, aim.y)}
-            ring={check.ok ? '#8fd0b8' : '#e5705f'}
-          />
-        )}
-        {selected && selectedItem && !hand && <Handles placement={selected} item={selectedItem} />}
-        {children}
+        onPointerMove={(event) => gestureRef.current?.pointerMove(sampleOf(event))}
+        onPointerUp={(event) => gestureRef.current?.pointerUp(sampleOf(event))}
+        onPointerCancel={(event) => gestureRef.current?.pointerCancel(event.pointerId)}
+        onLostPointerCapture={(event) => gestureRef.current?.pointerCancel(event.pointerId)}
+        // A long press belongs to the furniture, not to the menu of the browser.
+        onContextMenu={(event) => event.preventDefault()}
+      >
+        <div ref={worldRef} className="lp-world">
+          <TileGrid grid={grid} level={level} placements={placements} hand={hand} />
+          {placements.map((placement) => {
+            const item = findCatalogItem(placement.catalog_item_id);
+            return item && (
+              <PlacedHitArea
+                key={placement.id}
+                item={item}
+                placement={placement}
+                zIndex={depth.of(placement.id)}
+                selected={placement.id === selectedId}
+                selectable={!holding}
+              />
+            );
+          })}
+          {oldPlace && oldItem && <OldPlace placement={oldPlace} item={oldItem} />}
+          {hand && aim && preview && <GhostPreview hand={hand} aim={aim} preview={preview} dragging={dragging} />}
+          {children}
+        </div>
       </div>
+      {tooSmall && !dragging && (
+        <button
+          type="button"
+          onClick={zoomIn}
+          className="lp-build-zoom lp-glass-pill lp-arrive pointer-events-auto flex h-11 items-center gap-2 rounded-full px-4 text-[13px] font-semibold"
+        >
+          <SearchIcon size={15} />
+          Zoom in to place things
+        </button>
+      )}
     </>
   );
 }
@@ -308,9 +364,9 @@ function PassiveWorldChildren({ view, children }: { view: RefObject<WorldView | 
 }
 
 /**
- * Interactive Build Mode overlay (hit targets, selection ring, handles, and placement ghost).
- * Placed furniture renders natively inside `IsoRenderer`; when Build Mode is closed this
- * component renders zero furniture DOM nodes.
+ * Interactive Build Mode overlay: the tiles of the floor, hit targets, the selection ring and the
+ * item in hand. Placed furniture renders natively inside `IsoRenderer`; when Build Mode is closed
+ * this component renders zero furniture DOM nodes.
  */
 export function BuildModeOverlay({ view, grid, children }: BuildModeOverlayProps) {
   const active = useBuildStore((state) => state.buildModeActive);

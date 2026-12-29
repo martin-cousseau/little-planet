@@ -8,6 +8,7 @@ import { useWorldStore } from '@/store/worldStore';
 import { BuildModeDrawer } from './build/BuildModeDrawer';
 import { BuildModeOverlay } from './build/BuildModeOverlay';
 import { useBuildStore } from './build/buildStore';
+import { levelIdAt } from './build/layoutWorld';
 import { GymTrackerModal } from './gym';
 import { DailyCheckInPrompt } from './life/DailyCheckInPrompt';
 import { useLifeStore } from './life/lifeStore';
@@ -157,6 +158,7 @@ export function Phase23Layer({ rendererRef, grid, inspectorOpen = false }: Phase
   const [gymOpen, setGymOpen] = useState(false);
   const wasGymOpenRef = useRef(false);
   const lifeHubButtonRef = useRef<HTMLButtonElement | null>(null);
+  const buildButtonRef = useRef<HTMLButtonElement | null>(null);
   const pinPlacementMode = usePinStore((state) => state.placementMode);
   const spaceId = useWorldStore((state) => state.spaceId);
   const userId = useWorldStore((state) => state.userId);
@@ -179,17 +181,23 @@ export function Phase23Layer({ rendererRef, grid, inspectorOpen = false }: Phase
     wasGymOpenRef.current = gymOpen;
   }, [gymOpen]);
 
+  // Gives way to whatever opens after it.
+  const gymCovered = hudSheetOpen || panel !== 'none';
+  const [wasGymCovered, setWasGymCovered] = useState(gymCovered);
+  if (gymCovered !== wasGymCovered) {
+    setWasGymCovered(gymCovered);
+    if (gymCovered) setGymOpen(false);
+  }
+
   // The HUD has sheets of its own. The one that was opened last stays.
   useEffect(() => {
     if (hudSheetOpen) {
       close();
-      setGymOpen(false);
       usePinStore.getState().exitPlacementMode();
     }
   }, [close, hudSheetOpen]);
   useEffect(() => {
     if (panel !== 'none') {
-      setGymOpen(false);
       usePinStore.getState().exitPlacementMode();
       useWorldStore.getState().setActiveSheet('none');
       useTasksStore.getState().setQuickAddOpen(false);
@@ -206,7 +214,8 @@ export function Phase23Layer({ rendererRef, grid, inspectorOpen = false }: Phase
 
   useEffect(() => {
     if (panel !== 'build') return;
-    useBuildStore.getState().enter();
+    // The floor that the player stands on comes first.
+    useBuildStore.getState().enter(levelIdAt(useWorldStore.getState().localPlayer.z));
     void useBuildStore.getState().refresh();
     return () => useBuildStore.getState().done();
   }, [panel]);
@@ -234,13 +243,15 @@ export function Phase23Layer({ rendererRef, grid, inspectorOpen = false }: Phase
       {!hudSheetOpen && (
         <nav
           aria-label="World tools"
-          className="lp-glass-pill absolute top-1/2 z-10 flex -translate-y-1/2 flex-col gap-0.5 rounded-full p-1"
+          // Build mode needs the whole map, and has a way out of its own.
+          className={`lp-glass-pill absolute top-1/2 z-10 flex -translate-y-1/2 flex-col gap-0.5 rounded-full p-1 ${
+            panel === 'build' ? 'invisible' : ''}`}
           style={{ left: 'calc(var(--safe-left) + 14px)' }}
         >
           {DOCK.map(({ panel: target, label, icon: Icon }) => (
             <button
               key={target}
-              ref={target === 'life' ? lifeHubButtonRef : undefined}
+              ref={target === 'life' ? lifeHubButtonRef : target === 'build' ? buildButtonRef : undefined}
               type="button"
               onClick={() => toggle(target)}
               aria-expanded={panel === target}
@@ -267,7 +278,7 @@ export function Phase23Layer({ rendererRef, grid, inspectorOpen = false }: Phase
 
       <PinPlacementUi view={rendererRef} grid={grid} />
 
-      {panel === 'build' && <BuildModeDrawer onClose={close} />}
+      {panel === 'build' && <BuildModeDrawer view={rendererRef} openerRef={buildButtonRef} onClose={close} />}
       {panel === 'pets' && <PetsDrawer onClose={close} />}
       {panel === 'life' && (
         <LifeModulesDrawer onClose={closeLife} fallbackFocusRef={lifeHubButtonRef} />

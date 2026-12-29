@@ -7,6 +7,8 @@ export interface WorldView {
   screenToWorld(screen: ScreenPoint, z?: number): WorldPoint;
   pickTile(screen: ScreenPoint): WorldPoint | null;
   pickPet(screen: ScreenPoint): string | null;
+  /** Eases to a zoom level, while the point of the screen at `pivot` stays where it is. */
+  setZoom?(value: number, pivot?: ScreenPoint): void;
 }
 
 const PROBE_PX = 64;

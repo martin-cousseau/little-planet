@@ -77,14 +77,12 @@ describe('BuildModeOverlay (LIT-86: canvas-native furniture, zero placed DOM ima
 
     await click(sofaHit);
     expect(useBuildStore.getState().selectedPlacementId).toBe(sofa.id);
-    // Handles toolbar appears for selected item, still zero placed-furniture <img> tags.
-    expect(byLabel('Rotate')).not.toBeNull();
-    expect(byLabel('Move')).not.toBeNull();
-    expect(byLabel('Remove')).not.toBeNull();
+    // Only the ring appears around the selected item, still zero placed-furniture <img> tags.
+    expect(mounted.container.querySelectorAll('[data-tone="selected"]')).toHaveLength(1);
     expect(mounted.container.querySelectorAll('img')).toHaveLength(0);
 
-    // Start moving and aim with mouse over build surface -> ghost appears, original hidden from engine furniture.
-    await click(byLabel('Move'));
+    // Take it in hand and aim with the mouse -> ghost appears, original hidden from engine furniture.
+    await act(async () => { useBuildStore.getState().startMoving(); });
     expect(useBuildStore.getState().moving).toBe(true);
 
     const surface = mounted.container.querySelector<HTMLElement>('[data-build-surface]');
@@ -116,12 +114,8 @@ describe('BuildModeOverlay (LIT-86: canvas-native furniture, zero placed DOM ima
     );
     expect(nonGhostImgs).toHaveLength(0);
 
-    // Leaving the build surface (React maps onPointerLeave from bubbling pointerout) restores the original on canvas.
-    await act(async () => {
-      surface!.dispatchEvent(
-        new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse', relatedTarget: null }),
-      );
-    });
+    // Cancelling restores the original on canvas.
+    await act(async () => { useBuildStore.getState().stepBack(); });
     expect(useBuildStore.getState().hiddenPlacementId).toBeNull();
     expect(mounted.container.querySelectorAll('img')).toHaveLength(0);
 

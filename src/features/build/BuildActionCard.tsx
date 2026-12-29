@@ -1,0 +1,118 @@
+'use client';
+
+import type { ReactNode } from 'react';
+import { CheckIcon, CloseIcon } from '@/hud/icons';
+import { audioEngine } from '@/lib/audio';
+import { MoveIcon, PutAwayIcon, RotateIcon } from '../shared/icons';
+import { PREVIEW_REASONS } from './buildGrid';
+import { handOf, previewOf, useBuildStore } from './buildStore';
+import { findCatalogItem, findVariant, type CatalogItem } from './catalog';
+
+function Swatches({ item, variant }: { item: CatalogItem; variant: string | null }) {
+  const chosen = findVariant(item, variant);
+  return (
+    <div className="flex max-w-full flex-wrap items-center" role="group" aria-label="Color">
+      {item.variants.map((option) => (
+        <button
+          key={option.id}
+          type="button"
+          onClick={() => {
+            audioEngine.play('ui.inspectorTap');
+            useBuildStore.getState().setVariant(option.id);
+          }}
+          aria-pressed={option.id === chosen.id}
+          aria-label={option.label}
+          title={option.label}
+          className="flex h-11 w-11 items-center justify-center sm:h-10 sm:w-8 pointer-coarse:h-11 pointer-coarse:w-11"
+        >
+          <span
+            aria-hidden="true"
+            className={`h-5 w-5 rounded-full ${
+              option.id === chosen.id
+                ? 'shadow-[0_0_0_2px_var(--lp-espresso),0_0_0_3.5px_var(--lp-cream)]'
+                : 'shadow-[inset_0_0_0_1px_rgba(255,246,232,0.3)]'
+            }`}
+            style={{ background: option.main }}
+          />
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Action({
+  label, keys, onClick, disabled, primary, children,
+}: {
+  label: string;
+  keys?: string;
+  onClick: () => void;
+  disabled?: boolean;
+  primary?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      title={keys ? `${label} (${keys})` : label}
+      className={`flex h-11 min-w-11 flex-1 items-center justify-center gap-1.5 rounded-full px-2.5 text-[13px] font-semibold transition-colors disabled:cursor-default ${
+        primary
+          ? 'bg-[var(--lp-live)] text-[var(--lp-espresso)] enabled:hover:opacity-90 disabled:bg-[var(--lp-glass-wash)] disabled:text-[var(--lp-glass-muted)]'
+          : 'bg-[var(--lp-glass-wash)] text-[var(--lp-glass-ink)] enabled:hover:bg-[var(--lp-glass-ink)]/16 disabled:opacity-40'
+      }`}
+    >
+      {children}
+      {label}
+    </button>
+  );
+}
+
+/** What can be done with the item in hand, or with the selected one. It leaves while something is dragged. */
+export function BuildActionCard() {
+  const hand = useBuildStore((state) => handOf(state)?.item);
+  const placement = useBuildStore((state) => state.placements.find((row) => row.id === state.selectedPlacementId));
+  const freshVariant = useBuildStore((state) => state.selectedVariant);
+  const preview = useBuildStore(previewOf);
+  const dragging = useBuildStore((state) => state.dragging);
+  const { confirm, stepBack, rotate, startMoving, removeSelected } = useBuildStore.getState();
+  const item = hand ?? findCatalogItem(placement?.catalog_item_id);
+  if (!item) return null;
+
+  const status = !hand ? 'Placed'
+    : !preview ? 'Tap the floor to place it'
+      : preview.ok ? 'Fits here'
+        : PREVIEW_REASONS[preview.reason!];
+  const tone = !preview ? 'text-[var(--lp-glass-muted)]' : preview.ok ? 'text-[var(--lp-live)]' : 'text-[#ffa595]';
+
+  return (
+    <section
+      aria-label={item.label}
+      data-build-card=""
+      data-dragging={dragging || undefined}
+      className="lp-build-card lp-glass-panel lp-arrive flex flex-col gap-1.5 rounded-[22px] p-2"
+    >
+      <div className="flex items-center gap-2 pl-2">
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[14px] font-semibold leading-tight tracking-[-0.01em]">{item.label}</p>
+          <p role="status" className={`flex items-center gap-1 text-[12px] font-medium leading-snug ${tone}`}>
+            {hand && preview && (preview.ok ? <CheckIcon size={12} /> : <CloseIcon size={12} />)}
+            {status}
+          </p>
+        </div>
+        <Swatches item={item} variant={placement ? placement.variant : freshVariant} />
+      </div>
+      {/* A click leaves the focus on the map, so that Enter still confirms after it. */}
+      <div role="toolbar" aria-label="Arrange" onMouseDown={(event) => event.preventDefault()} className="flex gap-1.5">
+        {hand && <Action label="Cancel" keys="Esc" onClick={stepBack}><CloseIcon size={14} /></Action>}
+        {placement && (
+          <Action label="Remove" keys="Delete" onClick={removeSelected}><PutAwayIcon size={16} /></Action>
+        )}
+        <Action label="Rotate" keys="R" onClick={rotate}><RotateIcon size={16} /></Action>
+        {hand
+          ? <Action label="Confirm" keys="Enter" primary disabled={!preview?.ok} onClick={confirm}><CheckIcon size={15} /></Action>
+          : <Action label="Move" keys="Arrow keys" onClick={startMoving}><MoveIcon size={16} /></Action>}
+      </div>
+    </section>
+  );
+}
