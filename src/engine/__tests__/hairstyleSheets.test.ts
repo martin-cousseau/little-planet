@@ -404,6 +404,7 @@ describe('NB3 hairstyle caching, graceful fallback, and async upgrade', () => {
         clearRect: vi.fn(),
         drawImage: vi.fn((img: { src?: string }) => {
           drawnSrc = img.src ?? '';
+          pixels.fill(255);
         }),
         getImageData: () => ({ data: pixels, width, height }),
         putImageData: vi.fn(),
@@ -449,6 +450,35 @@ describe('NB3 hairstyle caching, graceful fallback, and async upgrade', () => {
     expect(upgraded.getDrawnSrc()).toBe('/assets/characters/hair/male_wavy_long_nb3_4x3.png');
   });
 
+  it('does not cache an in-world sheet that drew nothing, and recovers on the next frame', () => {
+    let drawable = false;
+    const fill = vi.fn();
+    const canvasFactory = (width: number, height: number) => {
+      const pixels = new Uint8ClampedArray(width * height * 4);
+      const noop = () => {};
+      const ctx = {
+        clearRect: noop, save: noop, restore: noop, translate: noop, rotate: noop,
+        beginPath: noop, moveTo: noop, lineTo: noop, ellipse: noop, stroke: noop, fill,
+        drawImage: () => { if (drawable) pixels.fill(255); },
+        getImageData: () => ({ data: pixels, width, height }),
+        putImageData: noop,
+      };
+      return { width, height, getContext: () => ctx } as unknown as HTMLCanvasElement;
+    };
+    const cache = new Nb3OutfitSheetCache({ canvasFactory });
+    const sheet = makeMockSheet(NB3_MALE_SHEET_URL);
+    const outfit = { presentation: 'male' as const, accessory: 'beret' };
+
+    expect(cache.getSheet(sheet, outfit)).toBe(sheet);
+    expect(fill).not.toHaveBeenCalled();
+
+    drawable = true;
+    const recolored = cache.getSheet(sheet, outfit);
+    expect(recolored).not.toBe(sheet);
+    expect(fill).toHaveBeenCalled();
+    expect(cache.getSheet(sheet, outfit)).toBe(recolored);
+  });
+
   it('IsoRenderer falls back to the base sheet while loading a hairstyle sheet and upgrades on the next frame', async () => {
     const baseSheet = makeMockSheet(NB3_MALE_SHEET_URL);
     const hairUrl = '/assets/characters/hair/male_wavy_long_nb3_4x3.png';
@@ -490,6 +520,7 @@ describe('NB3 hairstyle caching, graceful fallback, and async upgrade', () => {
         fillRect: vi.fn(),
         drawImage: vi.fn((img: { src?: string }) => {
           sourceTag = img.src ?? '';
+          pixels.fill(255);
         }),
         getImageData: () => ({ data: pixels, width, height }),
         putImageData: vi.fn(),
@@ -596,6 +627,7 @@ describe('NB3 hairstyle caching, graceful fallback, and async upgrade', () => {
           clearRect: vi.fn(),
           drawImage: vi.fn((img: { src?: string }) => {
             drawnSrc = img.src ?? '';
+            pixels.fill(255);
           }),
           getImageData: () => ({ data: pixels, width: NB3_CELL_WIDTH, height: NB3_CELL_HEIGHT }),
           putImageData: vi.fn(),

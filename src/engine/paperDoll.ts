@@ -24,10 +24,16 @@ export type PixelContext = CanvasRenderingContext2D | OffscreenCanvasRenderingCo
 export type SpriteImage = HTMLImageElement | ImageBitmap | Sheet;
 export type ImageLoader = (url: string) => Promise<SpriteImage>;
 
+/**
+ * Resolves once the image is decoded, not merely loaded: sprites are copied to a canvas
+ * once and cached, so a copy taken before the pixels are ready would stay empty.
+ */
 export const loadImage: ImageLoader = (url) => new Promise((resolve, reject) => {
   if (typeof Image === 'undefined') return reject(new Error('No image decoder'));
   const image = new Image();
-  image.onload = () => resolve(image);
+  const settle = () => resolve(image);
+  // The bytes did arrive, so a failed decode is left to whoever reads the pixels.
+  image.onload = () => { image.decode().then(settle, settle); };
   image.onerror = () => reject(new Error('Image unavailable'));
   image.src = url;
 });

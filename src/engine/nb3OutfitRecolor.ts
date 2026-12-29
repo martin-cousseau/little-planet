@@ -604,6 +604,17 @@ export function recolorNb3Pixels(
   return data;
 }
 
+/**
+ * Whether a sheet left no pixels on the canvas. Every NB3 cell holds a character, so this
+ * means that the browser had nothing decoded to copy, which `drawImage` does not report.
+ */
+function isBlank(data: Uint8ClampedArray): boolean {
+  for (let alpha = 3; alpha < data.length; alpha += 4) {
+    if (data[alpha] !== 0) return false;
+  }
+  return true;
+}
+
 // --- Crisp NB3-scale accessory overlays -------------------------------------
 
 interface CellAnchors {
@@ -1101,6 +1112,8 @@ export class Nb3OutfitSheetCache {
 
     try {
       const img = ctx.getImageData(0, 0, width, height);
+      // Not cached, so the next frame tries again.
+      if (isBlank(img.data)) return baseSheet;
       recolorNb3Pixels(img.data, width, height, palette, 0, 0);
       ctx.putImageData(img, 0, 0);
     } catch {
@@ -1154,6 +1167,38 @@ function loadSheetByUrl(
   return pending;
 }
 
+/** Drops a sheet that could not be drawn, so that the next load decodes it afresh. */
+function forgetSheet(url: string, sheet: SpriteImage): void {
+  if (sheetLoadedCache.get(url) !== sheet) return;
+  sheetLoadedCache.delete(url);
+  sheetPromiseCache.delete(url);
+}
+
+/** Renders the preview cell of an already-decoded sheet, or forgets a sheet that draws nothing. */
+function renderLoadedSheet(url: string, palette: Nb3RecolorPalette): string | null {
+  const sheet = sheetLoadedCache.get(url);
+  if (!sheet) return null;
+  const dataUrl = renderCellDataUrl(sheet, palette);
+  if (!dataUrl) forgetSheet(url, sheet);
+  return dataUrl;
+}
+
+/** Loads a sheet and renders its preview cell, decoding it once more if it draws nothing. */
+async function loadAndRenderSheet(
+  url: string,
+  palette: Nb3RecolorPalette,
+  loader: ImageLoader,
+): Promise<string | null> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const sheet = await loadSheetByUrl(url, loader);
+    if (!sheet) return null;
+    const dataUrl = renderCellDataUrl(sheet, palette);
+    if (dataUrl) return dataUrl;
+    forgetSheet(url, sheet);
+  }
+  return null;
+}
+
 function renderCellDataUrl(baseSheet: SpriteImage, palette: Nb3RecolorPalette): string | null {
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
@@ -1178,6 +1223,8 @@ function renderCellDataUrl(baseSheet: SpriteImage, palette: Nb3RecolorPalette): 
 
   try {
     const img = ctx.getImageData(0, 0, NB3_CELL_WIDTH, NB3_CELL_HEIGHT);
+    // The accessory is drawn as vectors and would be left floating on its own.
+    if (isBlank(img.data)) return null;
     recolorNb3Pixels(img.data, NB3_CELL_WIDTH, NB3_CELL_HEIGHT, palette, 0, 0);
     ctx.putImageData(img, 0, 0);
   } catch {
@@ -1210,9 +1257,7 @@ export function peekNb3PreviewDataUrl(
     return hit;
   }
   const sheetUrl = resolveNb3BaseSheetUrl(palette.presentation, palette.hairStyle);
-  const loadedSheet = sheetLoadedCache.get(sheetUrl);
-  if (!loadedSheet) return null;
-  const dataUrl = renderCellDataUrl(loadedSheet, palette);
+  const dataUrl = renderLoadedSheet(sheetUrl, palette);
   if (!dataUrl) return null;
   setLru(previewUrlCache, key, dataUrl, PREVIEW_CACHE_LIMIT);
   return dataUrl;
@@ -1232,15 +1277,14 @@ export function peekNb3FallbackPreviewDataUrl(
   if (sheetLoadedCache.has(sheetUrl)) return null;
   const baseUrl = palette.presentation === 'female' ? NB3_FEMALE_SHEET_URL : NB3_MALE_SHEET_URL;
   if (sheetUrl === baseUrl) return null;
-  const baseSheet = sheetLoadedCache.get(baseUrl);
-  if (!baseSheet) return null;
+  if (!sheetLoadedCache.has(baseUrl)) return null;
   const fallbackKey = `${baseUrl}|${nb3OutfitCacheKey(outfit, palette.presentation)}`;
   const hit = fallbackPreviewCache.get(fallbackKey);
   if (hit) {
     setLru(fallbackPreviewCache, fallbackKey, hit, DEFAULT_CACHE_LIMIT);
     return hit;
   }
-  const dataUrl = renderCellDataUrl(baseSheet, palette);
+  const dataUrl = renderLoadedSheet(baseUrl, palette);
   if (!dataUrl) return null;
   setLru(fallbackPreviewCache, fallbackKey, dataUrl, DEFAULT_CACHE_LIMIT);
   return dataUrl;
@@ -1264,23 +1308,15 @@ export async function getNb3PreviewDataUrl(
   const sheetUrl = resolveNb3BaseSheetUrl(palette.presentation, palette.hairStyle);
   const baseUrl = palette.presentation === 'female' ? NB3_FEMALE_SHEET_URL : NB3_MALE_SHEET_URL;
 
-  let usedFallback = false;
-  let sheet = await loadSheetByUrl(sheetUrl, loader);
-  if (!sheet && sheetUrl !== baseUrl) {
-    usedFallback = true;
-    sheet = await loadSheetByUrl(baseUrl, loader);
+  const dataUrl = await loadAndRenderSheet(sheetUrl, palette, loader);
+  if (dataUrl) {
+    if (epoch === cacheEpoch) setLru(previewUrlCache, key, dataUrl, PREVIEW_CACHE_LIMIT);
+    return dataUrl;
   }
-  if (!sheet) return null;
-
-  const dataUrl = renderCellDataUrl(sheet, palette);
-  if (!dataUrl) return null;
 
   // Never cache a fallback base-sheet render under the hairstyle outfit key so
   // the preview always upgrades once the real hairstyle sheet can be loaded.
-  if (epoch === cacheEpoch && !usedFallback) {
-    setLru(previewUrlCache, key, dataUrl, PREVIEW_CACHE_LIMIT);
-  }
-  return dataUrl;
+  return sheetUrl === baseUrl ? null : loadAndRenderSheet(baseUrl, palette, loader);
 }
 
 /** Clears the preview data-URL and decoded sheet caches (used by tests). */

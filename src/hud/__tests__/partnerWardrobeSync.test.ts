@@ -462,6 +462,7 @@ describe('WardrobeSheet partner reactivity & Avatar style toggle', () => {
       height = 576;
       onload: (() => void) | null = null;
       onerror: (() => void) | null = null;
+      decode = async () => {};
       private _src = '';
       get src() {
         return this._src;
@@ -488,6 +489,7 @@ describe('WardrobeSheet partner reactivity & Avatar style toggle', () => {
             clearRect: vi.fn(),
             drawImage: vi.fn((img: { src?: string }) => {
               drawnSrc = img.src ?? '';
+              pixels.fill(255);
             }),
             getImageData: () => ({ data: pixels, width: NB3_CELL_WIDTH, height: NB3_CELL_HEIGHT }),
             putImageData: vi.fn(),
@@ -541,6 +543,169 @@ describe('WardrobeSheet partner reactivity & Avatar style toggle', () => {
     } finally {
       createElementSpy.mockRestore();
     }
+  });
+});
+
+describe('wardrobe preview layers', () => {
+  type DrawFault = 'none' | 'until-decoded' | 'first-draw' | 'always';
+
+  /**
+   * A browser whose canvases hold the pixels of the real sheets, except where `fault` makes
+   * `drawImage` paint nothing. Returns what the preview shows, or null for the raw sheet.
+   */
+  function stubBrowser(fault: DrawFault) {
+    const renders: Uint8ClampedArray[] = [];
+    const drawnOnce = new Set<string>();
+
+    class SheetImage {
+      width = 288;
+      height = 576;
+      decoded = false;
+      onload: (() => void) | null = null;
+      private url = '';
+      get src() {
+        return this.url;
+      }
+      set src(url: string) {
+        this.url = url;
+        queueMicrotask(() => this.onload?.());
+      }
+      async decode() {
+        this.decoded = true;
+      }
+    }
+    vi.stubGlobal('Image', SheetImage);
+
+    const paints = (image: SheetImage) => {
+      if (fault === 'always') return false;
+      if (fault === 'until-decoded') return image.decoded;
+      if (fault === 'none' || drawnOnce.has(image.src)) return true;
+      drawnOnce.add(image.src);
+      return false;
+    };
+
+    const createCanvas = () => {
+      const pixels = new Uint8ClampedArray(NB3_CELL_WIDTH * NB3_CELL_HEIGHT * 4);
+      const noop = () => {};
+      const context = {
+        clearRect: () => pixels.fill(0),
+        drawImage: (image: SheetImage) => {
+          if (paints(image)) pixels.set(idleCell(image.src));
+        },
+        getImageData: () => ({ data: new Uint8ClampedArray(pixels) }),
+        putImageData: (image: { data: Uint8ClampedArray }) => pixels.set(image.data),
+        // Vector accessories always paint. One pixel in the empty corner stands for them.
+        fill: () => pixels.set([1, 2, 3, 255]),
+        save: noop, restore: noop, translate: noop, rotate: noop, beginPath: noop,
+        moveTo: noop, lineTo: noop, ellipse: noop, stroke: noop,
+      };
+      return {
+        getContext: () => context,
+        toDataURL: () => `data:image/png;base64,${renders.push(new Uint8ClampedArray(pixels)) - 1}`,
+      };
+    };
+    const createElementInDom = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation(
+      (tag: string, options?: ElementCreationOptions) =>
+        tag === 'canvas'
+          ? (createCanvas() as unknown as HTMLCanvasElement)
+          : createElementInDom(tag, options),
+    );
+
+    return () => {
+      const background = byLabel('Live avatar outfit preview')!.style.backgroundImage;
+      const render = /base64,(\d+)/.exec(background);
+      return { background, pixels: render ? renders[Number(render[1])]! : null };
+    };
+  }
+
+  /** The front idle cell of a sheet in `public/`. */
+  function idleCell(url: string): Uint8ClampedArray {
+    const sheet = decodePngRgba(path.join(process.cwd(), 'public', url));
+    const cell = new Uint8ClampedArray(NB3_CELL_WIDTH * NB3_CELL_HEIGHT * 4);
+    for (let y = 0; y < NB3_CELL_HEIGHT; y++) {
+      const start = y * sheet.width * 4;
+      cell.set(sheet.data.subarray(start, start + NB3_CELL_WIDTH * 4), y * NB3_CELL_WIDTH * 4);
+    }
+    return cell;
+  }
+
+  /** Asserts that each layer of the avatar is painted, in the colors of the outfit. */
+  function expectDressed(pixels: Uint8ClampedArray | null, outfit: OutfitConfig, sheetUrl: string) {
+    expect(pixels).not.toBeNull();
+    const presentation = resolveNb3Presentation(outfit);
+    const source = idleCell(sheetUrl);
+    const dressed = recolorNb3Pixels(
+      new Uint8ClampedArray(source),
+      NB3_CELL_WIDTH,
+      NB3_CELL_HEIGHT,
+      resolveNb3RecolorPalette(outfit),
+    );
+    const layers = { skin: 0, hair: 0, top: 0, bottom: 0, shoes: 0 };
+    let wrong = 0;
+    for (let i = 4; i < source.length; i += 4) {
+      if (source[i + 3] === 0) continue;
+      if ([0, 1, 2, 3].some((channel) => pixels![i + channel] !== dressed[i + channel])) {
+        wrong += 1;
+        continue;
+      }
+      const x = (i / 4) % NB3_CELL_WIDTH;
+      const y = Math.floor(i / 4 / NB3_CELL_WIDTH);
+      const hsl = rgbToHsl(source[i]!, source[i + 1]!, source[i + 2]!);
+      const region = classifyNb3Pixel(presentation, x, y, 0, ...hsl);
+      if (region !== 'none') layers[region] += 1;
+      else if (y >= 124) layers.shoes += 1;
+    }
+    expect(wrong).toBe(0);
+    for (const [layer, count] of Object.entries(layers)) {
+      expect(count, `${layer} pixels`).toBeGreaterThan(80);
+    }
+    expect([...pixels!.subarray(0, 4)], 'accessory').toEqual([1, 2, 3, 255]);
+  }
+
+  const me: OutfitConfig = {
+    presentation: 'male',
+    skinTone: 'warm-honey',
+    hairStyle: 'side-part',
+    hairColor: 'chestnut',
+    top: 'oat-turtleneck',
+    bottom: 'camel-chinos',
+    accessory: 'beret',
+  };
+  const partner: OutfitConfig = { ...me, presentation: 'female', hairStyle: 'wavy-long' };
+  const mySheet = '/assets/characters/hair/male_side_part_nb3_4x3.png';
+  const partnerSheet = '/assets/characters/hair/female_wavy_long_nb3_4x3.png';
+
+  async function openWardrobe() {
+    store().hydrateSession(makeSession({ localOutfit: me, partnerOutfit: partner }));
+    mounted = await mount(createElement(WardrobeSheet, { onClose: () => {} }));
+    await settle();
+  }
+  const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each(['none', 'until-decoded', 'first-draw'] as const)(
+    'paints body, hair, clothes and accessory on both tabs (draw fault: %s)',
+    async (fault) => {
+      const shown = stubBrowser(fault);
+      await openWardrobe();
+      expectDressed(shown().pixels, me, mySheet);
+
+      await click(byLabel('Dress Partner Alpha'));
+      await settle();
+      expectDressed(shown().pixels, partner, partnerSheet);
+
+      await click(byLabel('Dress Me'));
+      expectDressed(shown().pixels, me, mySheet);
+    },
+  );
+
+  it('shows the plain sheet, never a lone accessory, when no sheet can be drawn', async () => {
+    const shown = stubBrowser('always');
+    await openWardrobe();
+    expect(shown().pixels).toBeNull();
+    expect(shown().background).toContain(mySheet);
   });
 });
 
