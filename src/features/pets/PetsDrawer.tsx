@@ -349,10 +349,6 @@ function AdoptForm({ onAdopted }: { onAdopted: () => void }) {
     }
   }
 
-  const formattedBalance = isBalanceLoading || isBalanceUnavailable || isScopeMismatch
-    ? '—'
-    : displayedBalance.toLocaleString('en-US');
-
   return (
     <form
       className="space-y-5"
@@ -361,21 +357,6 @@ function AdoptForm({ onAdopted }: { onAdopted: () => void }) {
         void submitAdoption();
       }}
     >
-      <div className="lp-card flex items-center justify-between gap-2 px-3 py-2.5 text-xs">
-        <div>
-          <p className={`font-semibold ${QUIET}`}>Planet balance</p>
-          <p className="lp-tabular mt-0.5 font-mono text-sm font-semibold text-[var(--lp-coin-light)]">
-            {formattedBalance} Sunlit Coins
-          </p>
-        </div>
-        <div className="text-right">
-          <p className={`font-semibold ${QUIET}`}>Adoption cost</p>
-          <p className="lp-tabular mt-0.5 font-mono text-sm font-semibold">
-            {PET_ADOPTION_COST} Sunlit Coins
-          </p>
-        </div>
-      </div>
-
       <div role="group" aria-label="Species" className="grid grid-cols-3 gap-1.5">
         {PET_SPECIES.map((option) => {
           const chosen = option.id === activeSpecies;
@@ -517,7 +498,7 @@ export function PetsDrawer({ onClose }: { onClose: () => void }) {
         {tab === 'adopt' ? (
           <AdoptForm onAdopted={() => setTab('home')} />
         ) : pets.length === 0 ? (
-          <Empty>Nobody lives here yet. Adopt a pet and it will roam the conservatory.</Empty>
+          <Empty>Nobody lives here yet.</Empty>
         ) : (
           <ul className="space-y-2.5">
             {pets.map((pet) => (

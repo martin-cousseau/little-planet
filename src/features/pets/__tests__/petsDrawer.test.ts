@@ -265,6 +265,10 @@ describe('PetsDrawer NB3 previews and species coat picker', () => {
     fundGuest(20);
     view = await mount(createElement(PetsDrawer, { onClose: () => {} }));
     expect(submitBtn().disabled).toBe(false);
+    expect(submitBtn().textContent).toBe(`Adopt Miso · ${PET_ADOPTION_COST} Sunlit Coins`);
+    expect(document.querySelector('form')?.textContent).not.toContain('Planet balance');
+    expect(document.querySelector('form')?.textContent).not.toContain('Adoption cost');
+    expect(document.querySelector('[role="status"]')).toBeNull();
     await click(submitBtn());
     expect(usePetStore.getState().pets).toHaveLength(1);
     expect(usePlanetRewardsStore.getState().balance).toBe(0);
