@@ -417,4 +417,79 @@ describe('DailyTasksHudButton + QuickTasksSheet interactive HUD flow', () => {
     expect(input.value).toBe('');
     expect(document.activeElement).toBe(input);
   });
+
+  it('shows full 160-character task titles with word and unbroken-string wrapping in QuickTasksSheet (QA-16)', async () => {
+    const today = formatLocalDate();
+    const longMultiWord =
+      'Book direct morning trains, pack rain shells, charge camera batteries, confirm museum entry window, and bring snacks for the scenic coastal stretch back home.';
+    const longUnbroken = 'Supercalifragilistic'.repeat(8); // 160 chars, no spaces
+
+    const t1 = await useTasksStore.getState().addTask({
+      title: longMultiWord,
+      scheduled_date: today,
+    });
+    const t2 = await useTasksStore.getState().addTask({
+      title: longUnbroken,
+      scheduled_date: today,
+    });
+    await useTasksStore.getState().toggleTask(t2!.id, true, today);
+
+    view = await mount(createElement(EspressoHud));
+    await click(document.querySelector('[data-testid="daily-tasks-hud-button"]'));
+
+    const activeTitle = document.querySelector<HTMLElement>(
+      `[data-testid="quick-task-title-${t1!.id}"]`,
+    )!;
+    expect(activeTitle.textContent).toBe(longMultiWord);
+    expect(activeTitle.className.split(/\s+/)).not.toContain('truncate');
+    expect(activeTitle.className).toContain('break-words');
+    expect(activeTitle.className).toContain('[overflow-wrap:anywhere]');
+
+    // Also verify completed task titles wrap cleanly without truncation.
+    await click(document.querySelector('[data-testid="quick-tasks-completed-toggle"]'));
+    const completedTitle = document.querySelector<HTMLElement>(
+      `[data-testid="quick-task-title-${t2!.id}"]`,
+    )!;
+    expect(completedTitle.textContent).toBe(longUnbroken);
+    expect(completedTitle.className.split(/\s+/)).not.toContain('truncate');
+    expect(completedTitle.className).toContain('break-words');
+    expect(completedTitle.className).toContain('[overflow-wrap:anywhere]');
+  });
+
+  it('wraps QuickTasksSheet Goal & Emoji trays without hidden scrollbars and bounds tall goal lists (QA-19)', async () => {
+    const longGoalTitle =
+      'Plan an autumn mountain cabin retreat with hikes, warm soup recipes, and stargazing checklists';
+    await useTasksStore.getState().createGoal({
+      title: longGoalTitle,
+      emoji: '🏔️',
+      color_token: 'amber',
+      shared_with_partner: true,
+    });
+
+    view = await mount(createElement(EspressoHud));
+    await click(document.querySelector('[data-testid="daily-tasks-hud-button"]'));
+
+    await click(document.querySelector('[data-testid="quick-add-goal-pill"]'));
+    const goalTray = document.querySelector<HTMLElement>('[data-testid="quick-add-goal-tray"]')!;
+    expect(goalTray.className).toContain('flex-wrap');
+    expect(goalTray.className).toContain('max-h-40');
+    expect(goalTray.className).toContain('overflow-y-auto');
+    expect(goalTray.className).not.toContain('overflow-x-auto');
+    expect(goalTray.className).not.toContain('[scrollbar-width:none]');
+
+    const goalChip = goalTray.querySelector<HTMLButtonElement>('button')!;
+    expect(goalChip.className).toContain('max-w-full');
+    const goalLabel = [...goalChip.querySelectorAll('span')].find(
+      (el) => el.textContent === longGoalTitle,
+    );
+    expect(goalLabel?.className).toContain('min-w-0');
+    expect(goalLabel?.className).toContain('truncate');
+
+    await click(document.querySelector('[data-testid="quick-add-emoji-pill"]'));
+    const emojiTray = document.querySelector<HTMLElement>('[data-testid="quick-add-emoji-tray"]')!;
+    expect(emojiTray.className).toContain('flex-wrap');
+    expect(emojiTray.className).not.toContain('overflow-x-auto');
+    expect(emojiTray.className).not.toContain('[scrollbar-width:none]');
+    expect(emojiTray.querySelectorAll('button')).toHaveLength(8);
+  });
 });

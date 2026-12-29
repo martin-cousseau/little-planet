@@ -17,6 +17,7 @@ import { useWorldStore } from '@/store/worldStore';
 import { useTasksStore } from '@/stores/useTasksStore';
 import { GoalsTasksDashboard } from '../GoalsTasksDashboard';
 import { formatLocalDate } from '../helpers';
+import { clampTaskActionsMenuPosition } from '../TaskActionsMenu';
 
 const TODAY = '2026-06-15';
 const YESTERDAY = '2026-06-14';
@@ -581,10 +582,17 @@ describe('GoalsTasksDashboard (Phase 3 / LIT-116)', () => {
       document.querySelector(`[data-testid="goal-progress-fill-${goal!.id}"]`)?.className,
     ).toContain('motion-reduce:transition-none');
 
-    // 2. Clickable goal pill inside Today task row has accessible label and expanded touch hit area.
+    // 2. Clickable goal pill inside Today task row has accessible label, unclipped 44px touch area (28px + 2x8px), and inner truncation.
     const goalPillBtn = byLabel('View goal Garden Balcony');
     expect(goalPillBtn).not.toBeNull();
-    expect(goalPillBtn!.className).toContain('after:-inset-y-2.5');
+    expect(goalPillBtn!.className.split(/\s+/)).not.toContain('truncate');
+    expect(goalPillBtn!.className).toContain('min-h-7');
+    expect(goalPillBtn!.className).toContain('after:-inset-y-2');
+    const goalPillLabel = [...goalPillBtn!.querySelectorAll('span')].find(
+      (el) => el.textContent === 'Garden Balcony',
+    );
+    expect(goalPillLabel?.className).toContain('min-w-0');
+    expect(goalPillLabel?.className).toContain('truncate');
 
     // 3. Dashboard quick-add color tray wraps on narrow mobile widths, and Escape closes the tray without closing GlassDrawer.
     await click(document.querySelector('[data-testid="dashboard-quick-color-pill"]'));
@@ -772,5 +780,235 @@ describe('GoalsTasksDashboard (Phase 3 / LIT-116)', () => {
     expect(updateCalls).toHaveLength(1);
     expect(updateCalls[0]!.values!.target_date).toBeNull();
     vi.unstubAllGlobals();
+  });
+
+  it('supports mobile goal-task overflow menu (portal, Pin/Unpin, Detach, Escape without closing drawer, outside dismissal, keyboard nav, focus restore)', async () => {
+    const goal = await useTasksStore.getState().createGoal({
+      title: 'Weekend Studio Tidy',
+      emoji: '🏡',
+      color_token: 'sage',
+      shared_with_partner: true,
+    });
+    const task = await useTasksStore.getState().addTask({
+      title: 'Sort watercolor brushes and rinse jars thoroughly',
+      goal_id: goal!.id,
+      scheduled_date: null,
+    });
+
+    const onCloseDrawer = vi.fn();
+    useFeatureUi.getState().open('life', 'goals');
+    view = await mount(createElement(LifeModulesDrawer, { onClose: onCloseDrawer }));
+
+    const drawer = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    const goalCard = document.querySelector<HTMLElement>(`[data-testid="goal-card-${goal!.id}"]`)!;
+    const trigger = document.querySelector<HTMLButtonElement>(
+      `[data-testid="task-actions-menu-btn-${task!.id}"]`,
+    )!;
+    expect(trigger).not.toBeNull();
+    expect(trigger.getAttribute('aria-haspopup')).toBe('menu');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(document.querySelector(`[data-testid="task-pinned-badge-${task!.id}"]`)).toBeNull();
+
+    // Open menu via click -> portaled directly to document.body (outside GoalCard overflow-hidden & GlassDrawer).
+    await click(trigger);
+    const menu = document.querySelector<HTMLElement>(`[data-testid="task-actions-menu-${task!.id}"]`);
+    expect(menu).not.toBeNull();
+    expect(menu!.parentElement).toBe(document.body);
+    expect(goalCard.contains(menu)).toBe(false);
+    expect(drawer.contains(menu)).toBe(false);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+    const pinMenuItem = document.querySelector<HTMLButtonElement>(
+      `[data-testid="task-menu-pin-today-${task!.id}"]`,
+    )!;
+    const detachMenuItem = document.querySelector<HTMLButtonElement>(
+      `[data-testid="task-menu-detach-${task!.id}"]`,
+    )!;
+    expect(pinMenuItem.textContent).toContain('Pin to Today');
+    expect(detachMenuItem.textContent).toContain('Detach from goal');
+    expect(pinMenuItem.className).toContain('min-h-11');
+    expect(detachMenuItem.className).toContain('min-h-11');
+    // Opening focuses first menuitem.
+    expect(document.activeElement).toBe(pinMenuItem);
+
+    // ArrowDown / ArrowUp / Home / End navigate between menuitems cleanly.
+    await act(async () => {
+      pinMenuItem.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    });
+    expect(document.activeElement).toBe(detachMenuItem);
+    await act(async () => {
+      detachMenuItem.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+    });
+    expect(document.activeElement).toBe(pinMenuItem);
+    await act(async () => {
+      pinMenuItem.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+    });
+    expect(document.activeElement).toBe(detachMenuItem);
+    await act(async () => {
+      detachMenuItem.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+    });
+    expect(document.activeElement).toBe(pinMenuItem);
+
+    // Escape closes the overflow menu, restores focus to trigger, and does NOT close GlassDrawer.
+    await act(async () => {
+      pinMenuItem.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+    });
+    expect(document.querySelector(`[data-testid="task-actions-menu-${task!.id}"]`)).toBeNull();
+    expect(onCloseDrawer).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(trigger);
+
+    // Opening with ArrowUp focuses last item; outside backdrop click closes & restores focus.
+    await act(async () => {
+      trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+    });
+    expect(document.activeElement).toBe(
+      document.querySelector(`[data-testid="task-menu-detach-${task!.id}"]`),
+    );
+    await click(document.querySelector(`[data-testid="task-actions-backdrop-${task!.id}"]`));
+    expect(document.querySelector(`[data-testid="task-actions-menu-${task!.id}"]`)).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    // Outside pointerdown on document.body also dismisses the menu cleanly.
+    await click(trigger);
+    expect(document.querySelector(`[data-testid="task-actions-menu-${task!.id}"]`)).not.toBeNull();
+    await act(async () => {
+      document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    });
+    expect(document.querySelector(`[data-testid="task-actions-menu-${task!.id}"]`)).toBeNull();
+
+    // Selecting "Pin to Today" pins the task, reveals mobile Today badge, and restores focus.
+    await click(trigger);
+    await click(document.querySelector(`[data-testid="task-menu-pin-today-${task!.id}"]`));
+    expect(useTasksStore.getState().tasksById[task!.id]!.scheduled_date).toBe(formatLocalDate());
+    expect(document.querySelector(`[data-testid="task-pinned-badge-${task!.id}"]`)?.textContent).toContain(
+      'Today',
+    );
+    expect(document.activeElement).toBe(trigger);
+
+    // Reopening shows "Unpin from Today"; selecting "Detach from goal" detaches the task.
+    await click(trigger);
+    expect(
+      document.querySelector(`[data-testid="task-menu-pin-today-${task!.id}"]`)?.textContent,
+    ).toContain('Unpin from Today');
+    await click(document.querySelector(`[data-testid="task-menu-detach-${task!.id}"]`));
+    expect(useTasksStore.getState().tasksById[task!.id]!.goal_id).toBeNull();
+  });
+
+  it('clamps the task overflow menu inside narrow mobile viewports and flips above near bottom edges', () => {
+    const narrow = clampTaskActionsMenuPosition({
+      triggerRect: { top: 100, bottom: 144, left: 270, right: 314 },
+      menuWidth: 196,
+      menuHeight: 100,
+      viewportWidth: 320,
+      viewportHeight: 568,
+    });
+    expect(narrow.placement).toBe('below');
+    expect(narrow.left).toBeGreaterThanOrEqual(12);
+    expect(narrow.left + 196).toBeLessThanOrEqual(320 - 12);
+    expect(narrow.top).toBe(150);
+
+    const flipped = clampTaskActionsMenuPosition({
+      triggerRect: { top: 610, bottom: 654, left: 315, right: 359 },
+      menuWidth: 196,
+      menuHeight: 100,
+      viewportWidth: 375,
+      viewportHeight: 667,
+    });
+    expect(flipped.placement).toBe('above');
+    expect(flipped.top).toBe(504);
+  });
+
+  it('renders short GoalCard inline placeholder, accessible Shift+Enter hint, and Shift+Enter pin behavior (QA-17)', async () => {
+    const goal = await useTasksStore.getState().createGoal({
+      title: 'Spring Garden',
+      emoji: '🌱',
+      color_token: 'sage',
+      shared_with_partner: false,
+    });
+
+    view = await mount(createElement(GoalsTasksDashboard, { localToday: TODAY }));
+
+    await click(document.querySelector(`[data-testid="goal-add-task-btn-${goal!.id}"]`));
+    const input = byLabel(`Add task to ${goal!.title}`) as HTMLInputElement;
+    expect(input.placeholder).toBe('Add a step…');
+
+    const hintId = input.getAttribute('aria-describedby');
+    expect(hintId).toBeTruthy();
+    const hint = document.getElementById(hintId!);
+    expect(hint?.textContent).toContain('Shift+Enter');
+    expect(hint?.className).toContain('hidden');
+    expect(hint?.className).toContain('sm:block');
+    expect(hint?.className).toContain('pointer-coarse:hidden');
+
+    // Shift+Enter still submits and pins the new step to Today.
+    await typeInto(input, 'Plant rosemary cuttings');
+    await act(async () => {
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }),
+      );
+    });
+    const created = Object.values(useTasksStore.getState().tasksById).find(
+      (item) => item.title === 'Plant rosemary cuttings',
+    );
+    expect(created).toMatchObject({
+      goal_id: goal!.id,
+      scheduled_date: TODAY,
+    });
+  });
+
+  it('wraps Dashboard Goal & Emoji trays with bounded vertical goal scroll and full-width long goal chips (QA-19)', async () => {
+    const longTitle = 'A very long multi-word shared goal title built to verify 320px tray wrapping without horizontal clipping';
+    const g1 = await useTasksStore.getState().createGoal({
+      title: longTitle,
+      emoji: '✈️',
+      color_token: 'sky',
+      shared_with_partner: true,
+    });
+
+    view = await mount(createElement(GoalsTasksDashboard, { localToday: TODAY }));
+
+    await click(document.querySelector('[data-testid="dashboard-quick-goal-pill"]'));
+    const goalTray = document.querySelector<HTMLElement>('[data-testid="dashboard-quick-goal-tray"]')!;
+    expect(goalTray.className).toContain('flex-wrap');
+    expect(goalTray.className).toContain('max-h-40');
+    expect(goalTray.className).toContain('overflow-y-auto');
+    expect(goalTray.className).not.toContain('overflow-x-auto');
+    expect(goalTray.className).not.toContain('[scrollbar-width:none]');
+
+    const goalBtn = [...goalTray.querySelectorAll('button')].find((btn) =>
+      btn.textContent?.includes(longTitle),
+    );
+    expect(goalBtn).toBeDefined();
+    expect(goalBtn!.className).toContain('max-w-full');
+    await click(goalBtn as HTMLElement);
+    expect(document.querySelector('[data-testid="dashboard-quick-goal-pill"]')?.textContent).toContain(
+      longTitle,
+    );
+
+    // Reopen goal tray -> "No goal" clears selection cleanly.
+    await click(document.querySelector('[data-testid="dashboard-quick-goal-pill"]'));
+    const noGoalBtn = [...document.querySelectorAll('[data-testid="dashboard-quick-goal-tray"] button')].find(
+      (btn) => btn.textContent?.trim() === 'No goal',
+    );
+    expect(noGoalBtn).toBeDefined();
+    await click(noGoalBtn as HTMLElement);
+    expect(document.querySelector('[data-testid="dashboard-quick-goal-pill"]')?.textContent).toContain(
+      'Goal',
+    );
+    expect(g1).not.toBeNull();
+
+    // Emoji tray wraps cleanly and selects emoji.
+    await click(document.querySelector('[data-testid="dashboard-quick-emoji-pill"]'));
+    const emojiTray = document.querySelector<HTMLElement>('[data-testid="dashboard-quick-emoji-tray"]')!;
+    expect(emojiTray.className).toContain('flex-wrap');
+    expect(emojiTray.className).not.toContain('overflow-x-auto');
+    expect(emojiTray.className).not.toContain('[scrollbar-width:none]');
+    await click(byLabel('Emoji 🌱'));
+    expect(document.querySelector('[data-testid="dashboard-quick-emoji-tray"]')).toBeNull();
+    expect(document.querySelector('[data-testid="dashboard-quick-emoji-pill"]')?.textContent).toContain(
+      '🌱',
+    );
   });
 });

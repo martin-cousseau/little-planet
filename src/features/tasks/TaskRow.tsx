@@ -12,6 +12,7 @@ import {
   DEFAULT_GOAL_EMOJI,
   resolveColorToken,
 } from './palette';
+import { TaskActionsMenu, type TaskActionMenuItem } from './TaskActionsMenu';
 
 export interface TaskRowProps {
   task: DailyTask;
@@ -101,8 +102,31 @@ export function TaskRow({
   const showGoalPill = variant === 'today' && parentGoal !== null && goalColorSpec !== null;
   const showStandaloneSharedPill =
     variant === 'today' && task.shared_with_partner && !completed && !parentGoal;
-  const hasMetaRow =
+  const showMobilePinnedPill = variant === 'goal' && !completed && isPinnedToday;
+  const hasAlwaysVisibleMeta =
     showGoalPill || showStandaloneSharedPill || carriedOver || attribution !== null;
+  const hasMetaRow = hasAlwaysVisibleMeta || showMobilePinnedPill;
+
+  const goalMenuItems: TaskActionMenuItem[] = [];
+  if (variant === 'goal' && !completed && onTogglePinToday) {
+    goalMenuItems.push({
+      id: 'pin-today',
+      testId: `task-menu-pin-today-${task.id}`,
+      label: isPinnedToday ? 'Unpin from Today' : 'Pin to Today',
+      icon: <span>{isPinnedToday ? '☀️' : '☀'}</span>,
+      accent: isPinnedToday,
+      onSelect: () => onTogglePinToday(task),
+    });
+  }
+  if (variant === 'goal' && onDetach) {
+    goalMenuItems.push({
+      id: 'detach',
+      testId: `task-menu-detach-${task.id}`,
+      label: 'Detach from goal',
+      icon: <UnlinkIcon />,
+      onSelect: () => onDetach(task),
+    });
+  }
 
   return (
     <li
@@ -151,14 +175,14 @@ export function TaskRow({
 
       {/* Main title & concise contextual chips */}
       <div className="min-w-0 flex-1 py-2">
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-start gap-1.5">
           {task.emoji && (
-            <span aria-hidden="true" className="shrink-0 text-[15px] leading-none">
+            <span aria-hidden="true" className="mt-[1.5px] shrink-0 text-[15px] leading-none">
               {task.emoji}
             </span>
           )}
           <span
-            className={`min-w-0 flex-1 break-words text-[13.5px] leading-snug ${
+            className={`min-w-0 flex-1 break-words [overflow-wrap:anywhere] text-[13.5px] leading-snug ${
               completed
                 ? 'text-[var(--lp-glass-muted)] line-through opacity-75'
                 : 'font-medium text-[var(--lp-glass-ink)]'
@@ -169,34 +193,55 @@ export function TaskRow({
         </div>
 
         {hasMetaRow && (
-          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] leading-none">
+          <div
+            data-testid={`task-meta-row-${task.id}`}
+            className={`mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-4 text-[11px] leading-none sm:mt-1 sm:gap-1.5 ${
+              !hasAlwaysVisibleMeta && showMobilePinnedPill ? 'sm:hidden' : ''
+            }`}
+          >
+            {/* Interactive goal pill: 28px (min-h-7) + 2×8px (after:-inset-y-2) = 44px mobile tap area;
+                outer button avoids overflow:hidden so ::after is never clipped while inner span truncates. */}
             {showGoalPill && parentGoal && goalColorSpec && (
               onGoalClick ? (
                 <button
                   type="button"
                   onClick={() => onGoalClick(parentGoal.id)}
                   aria-label={`View goal ${parentGoal.title}`}
-                  className="relative inline-flex max-w-[180px] items-center gap-1 truncate rounded-full px-2 py-0.5 font-medium transition-opacity after:absolute after:-inset-x-1 after:-inset-y-2.5 hover:opacity-90"
+                  className="relative inline-flex min-h-7 max-w-[min(180px,100%)] items-center gap-1 rounded-full px-2.5 py-1 font-medium leading-tight transition-opacity after:absolute after:-inset-x-0.5 after:-inset-y-2 hover:opacity-90 sm:min-h-0 sm:px-2 sm:py-0.5 sm:after:-inset-y-1.5"
                   style={{
                     backgroundColor: goalColorSpec.softBg,
                     color: goalColorSpec.darkText,
                   }}
                 >
-                  <span aria-hidden="true">{parentGoal.emoji ?? DEFAULT_GOAL_EMOJI}</span>
-                  <span className="truncate">{parentGoal.title}</span>
+                  <span aria-hidden="true" className="shrink-0">
+                    {parentGoal.emoji ?? DEFAULT_GOAL_EMOJI}
+                  </span>
+                  <span className="min-w-0 truncate">{parentGoal.title}</span>
                 </button>
               ) : (
                 <span
-                  className="inline-flex max-w-[180px] items-center gap-1 truncate rounded-full px-2 py-0.5 font-medium"
+                  className="inline-flex max-w-[min(180px,100%)] items-center gap-1 rounded-full px-2 py-0.5 font-medium leading-tight"
                   style={{
                     backgroundColor: goalColorSpec.softBg,
                     color: goalColorSpec.darkText,
                   }}
                 >
-                  <span aria-hidden="true">{parentGoal.emoji ?? DEFAULT_GOAL_EMOJI}</span>
-                  <span className="truncate">{parentGoal.title}</span>
+                  <span aria-hidden="true" className="shrink-0">
+                    {parentGoal.emoji ?? DEFAULT_GOAL_EMOJI}
+                  </span>
+                  <span className="min-w-0 truncate">{parentGoal.title}</span>
                 </span>
               )
+            )}
+
+            {showMobilePinnedPill && (
+              <span
+                data-testid={`task-pinned-badge-${task.id}`}
+                className="inline-flex items-center gap-1 rounded-full border border-[#D98A2B]/45 bg-[#D98A2B]/18 px-2 py-0.5 font-medium leading-tight text-[#F6C784] sm:hidden"
+              >
+                <span aria-hidden="true">☀️</span>
+                <span>Today</span>
+              </span>
             )}
 
             {showStandaloneSharedPill && (
@@ -209,7 +254,9 @@ export function TaskRow({
             {carriedOver && (
               <span
                 data-testid={`task-carryover-${task.id}`}
-                className="inline-flex items-center gap-1 rounded-full bg-[var(--lp-glass-wash)] px-2 py-0.5 text-[var(--lp-glass-muted)]"
+                className={`inline-flex max-w-full flex-wrap items-center gap-1 rounded-full bg-[var(--lp-glass-wash)] text-[var(--lp-glass-muted)] ${
+                  onDismissCarryover ? 'py-0.5 pl-2 pr-1 sm:px-2' : 'px-2 py-0.5'
+                }`}
               >
                 <span aria-hidden="true">↩</span>
                 <span>Carried over</span>
@@ -223,7 +270,7 @@ export function TaskRow({
                         ? `Return ${task.title} to goal backlog`
                         : `Move ${task.title} to tomorrow`
                     }
-                    className="relative ml-0.5 rounded-full bg-[var(--lp-glass-ink)]/12 px-2 py-0.5 text-[10.5px] font-semibold text-[var(--lp-glass-ink)] transition-colors after:absolute after:-inset-x-1 after:-inset-y-2.5 hover:bg-[var(--lp-glass-ink)]/22"
+                    className="relative ml-0.5 inline-flex min-h-7 items-center rounded-full bg-[var(--lp-glass-ink)]/12 px-2.5 py-1 text-[11px] font-semibold leading-tight text-[var(--lp-glass-ink)] transition-colors after:absolute after:-inset-x-0.5 after:-inset-y-2 hover:bg-[var(--lp-glass-ink)]/22 sm:min-h-0 sm:px-2 sm:py-0.5 sm:text-[10.5px] sm:after:-inset-y-1.5"
                   >
                     {task.goal_id ? 'Unpin' : 'Tomorrow'}
                   </button>
@@ -261,6 +308,14 @@ export function TaskRow({
 
       {/* Trailing quick actions */}
       <div className="flex shrink-0 items-center gap-0.5">
+        {variant === 'goal' && goalMenuItems.length > 0 && (
+          <TaskActionsMenu
+            taskId={task.id}
+            taskTitle={task.title}
+            items={goalMenuItems}
+          />
+        )}
+
         {variant === 'goal' && !completed && onTogglePinToday && (
           <button
             type="button"
@@ -271,7 +326,7 @@ export function TaskRow({
             }
             title={isPinnedToday ? 'Pinned to Today (tap to unpin)' : 'Pin to Today'}
             onClick={() => onTogglePinToday(task)}
-            className={`flex h-11 w-11 items-center justify-center rounded-full border text-[13px] transition-colors sm:h-8 sm:w-8 ${
+            className={`hidden items-center justify-center rounded-full border text-[13px] transition-colors sm:flex sm:h-8 sm:w-8 ${
               isPinnedToday
                 ? 'border-[#D98A2B]/55 bg-[#D98A2B]/20 text-[#F6C784]'
                 : 'border-transparent text-[var(--lp-glass-muted)] hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)]'
@@ -288,7 +343,7 @@ export function TaskRow({
             aria-label={`Detach ${task.title} from goal`}
             title="Detach from goal (keeps in Today)"
             onClick={() => onDetach(task)}
-            className="flex h-11 w-11 items-center justify-center rounded-full text-[var(--lp-glass-muted)] transition-colors hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)] sm:h-8 sm:w-8"
+            className="hidden items-center justify-center rounded-full text-[var(--lp-glass-muted)] transition-colors hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)] sm:flex sm:h-8 sm:w-8"
           >
             <UnlinkIcon />
           </button>

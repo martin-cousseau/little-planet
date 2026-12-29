@@ -29,12 +29,14 @@ import {
 } from './helpers';
 import {
   COLOR_PALETTE,
-  COLOR_TOKENS,
   DEFAULT_GOAL_COLOR_TOKEN,
   DEFAULT_GOAL_EMOJI,
   resolveColorToken,
-  TASK_EMOJI_PALETTE,
 } from './palette';
+import {
+  QuickAddDisclosureTray,
+  type DisclosureTray,
+} from './QuickAddDisclosureTray';
 import {
   buildQuickAddTaskDraft,
   formatTaskToggleAnnouncement,
@@ -43,8 +45,6 @@ import {
   shouldAutoFocusTaskInput,
 } from './quickAddHelpers';
 import { useTasksSnapshot } from './useTasksSnapshot';
-
-type DisclosureTray = 'goal' | 'emoji' | 'color' | null;
 
 const COIN_FLOAT_MS = 900;
 
@@ -426,14 +426,15 @@ export function QuickTasksSheet({
 
         {/* Task body */}
         <div className="min-w-0 flex-1 py-2">
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-start gap-1.5">
             {task.emoji && (
-              <span aria-hidden="true" className="shrink-0 text-[15px] leading-none">
+              <span aria-hidden="true" className="mt-[1.5px] shrink-0 text-[15px] leading-none">
                 {task.emoji}
               </span>
             )}
             <span
-              className={`min-w-0 flex-1 truncate text-[13.5px] leading-snug ${
+              data-testid={`quick-task-title-${task.id}`}
+              className={`min-w-0 flex-1 break-words [overflow-wrap:anywhere] text-[13.5px] leading-snug ${
                 completed
                   ? 'text-[var(--lp-glass-muted)] line-through opacity-75'
                   : 'font-medium text-[var(--lp-glass-ink)]'
@@ -447,14 +448,16 @@ export function QuickTasksSheet({
             <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] leading-none">
               {parentGoal && goalColorSpec && (
                 <span
-                  className="inline-flex max-w-[170px] items-center gap-1 truncate rounded-full px-2 py-0.5 font-medium"
+                  className="inline-flex max-w-[min(170px,100%)] items-center gap-1 rounded-full px-2 py-0.5 font-medium leading-tight"
                   style={{
                     backgroundColor: goalColorSpec.softBg,
                     color: goalColorSpec.darkText,
                   }}
                 >
-                  <span aria-hidden="true">{parentGoal.emoji ?? DEFAULT_GOAL_EMOJI}</span>
-                  <span className="truncate">{parentGoal.title}</span>
+                  <span aria-hidden="true" className="shrink-0">
+                    {parentGoal.emoji ?? DEFAULT_GOAL_EMOJI}
+                  </span>
+                  <span className="min-w-0 truncate">{parentGoal.title}</span>
                 </span>
               )}
 
@@ -562,15 +565,19 @@ export function QuickTasksSheet({
               data-testid="quick-add-goal-pill"
               aria-expanded={openTray === 'goal'}
               onClick={() => setOpenTray((curr) => (curr === 'goal' ? null : 'goal'))}
-              className={`inline-flex min-h-11 max-w-[152px] items-center gap-1 rounded-full border px-2.5 text-[12px] font-medium transition-colors sm:h-[30px] sm:min-h-0 ${
+              className={`inline-flex min-h-11 max-w-[min(152px,100%)] items-center gap-1 rounded-full border px-2.5 text-[12px] font-medium transition-colors sm:h-[30px] sm:min-h-0 ${
                 selectedGoal || openTray === 'goal'
                   ? 'border-[var(--lp-glass-border-focus)] bg-[var(--lp-glass-bg-hover)] text-[var(--lp-glass-ink)]'
                   : 'border-[var(--lp-glass-border)] bg-[var(--lp-glass-wash)] text-[var(--lp-glass-muted)] hover:text-[var(--lp-glass-ink)]'
               }`}
             >
-              <span aria-hidden="true">{selectedGoal?.emoji ?? DEFAULT_GOAL_EMOJI}</span>
-              <span className="truncate">{selectedGoal ? selectedGoal.title : 'Goal'}</span>
-              <span aria-hidden="true" className="opacity-65">
+              <span aria-hidden="true" className="shrink-0">
+                {selectedGoal?.emoji ?? DEFAULT_GOAL_EMOJI}
+              </span>
+              <span className="min-w-0 truncate">
+                {selectedGoal ? selectedGoal.title : 'Goal'}
+              </span>
+              <span aria-hidden="true" className="shrink-0 opacity-65">
                 ▾
               </span>
             </button>
@@ -644,121 +651,17 @@ export function QuickTasksSheet({
           </div>
 
           {/* Single inline disclosure tray */}
-          {openTray === 'goal' && (
-            <div
-              data-testid="quick-add-goal-tray"
-              className="mt-2 flex items-center gap-1.5 overflow-x-auto py-0.5 [scrollbar-width:none]"
-            >
-              {selectedGoalId !== null && (
-                <button
-                  type="button"
-                  onClick={() => handleSelectGoal(null)}
-                  className="inline-flex h-11 shrink-0 items-center rounded-full border border-[var(--lp-glass-border)] px-3 text-[12px] text-[var(--lp-glass-muted)] hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)] sm:h-8 sm:px-2.5"
-                >
-                  No goal
-                </button>
-              )}
-              {activeGoals.length === 0 ? (
-                <span className="px-1 text-[12px] text-[var(--lp-glass-muted)]">
-                  No active goals yet.
-                </span>
-              ) : (
-                activeGoals.map((goal) => {
-                  const isSelected = goal.id === selectedGoalId;
-                  const spec =
-                    COLOR_PALETTE[resolveColorToken(goal.color_token, DEFAULT_GOAL_COLOR_TOKEN)];
-                  return (
-                    <button
-                      key={goal.id}
-                      type="button"
-                      aria-pressed={isSelected}
-                      onClick={() => handleSelectGoal(goal.id)}
-                      className={`inline-flex h-11 max-w-[190px] shrink-0 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors sm:h-8 sm:px-2.5 ${
-                        isSelected
-                          ? 'border-[var(--lp-cream)] bg-[var(--lp-cream)]/16 text-[var(--lp-glass-ink)]'
-                          : 'border-[var(--lp-glass-border)] bg-[var(--lp-glass-wash)] text-[var(--lp-glass-ink)] hover:bg-[var(--lp-glass-bg-hover)]'
-                      }`}
-                    >
-                      <span
-                        aria-hidden="true"
-                        className="h-2 w-2 shrink-0 rounded-full"
-                        style={{ backgroundColor: spec.accent }}
-                      />
-                      <span aria-hidden="true">{goal.emoji ?? DEFAULT_GOAL_EMOJI}</span>
-                      <span className="truncate">{goal.title}</span>
-                      {goal.shared_with_partner && (
-                        <span aria-hidden="true" className="text-[11px] opacity-80">
-                          👥
-                        </span>
-                      )}
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          )}
-
-          {openTray === 'emoji' && (
-            <div
-              data-testid="quick-add-emoji-tray"
-              role="group"
-              aria-label="Quick emoji choices"
-              className="mt-2 flex items-center gap-1 overflow-x-auto py-0.5 [scrollbar-width:none]"
-            >
-              {TASK_EMOJI_PALETTE.map((emoji) => {
-                const active = selectedEmoji === emoji;
-                return (
-                  <button
-                    key={emoji}
-                    type="button"
-                    aria-pressed={active}
-                    aria-label={`Emoji ${emoji}`}
-                    onClick={() => handleSelectEmoji(emoji)}
-                    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full border text-[17px] leading-none transition-colors sm:h-9 sm:w-9 ${
-                      active
-                        ? 'border-[var(--lp-cream)] bg-[var(--lp-cream)]/16'
-                        : 'border-transparent bg-[var(--lp-glass-wash)] hover:border-[var(--lp-glass-border)]'
-                    }`}
-                  >
-                    <span aria-hidden="true">{emoji}</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {openTray === 'color' && (
-            <div
-              data-testid="quick-add-color-tray"
-              role="group"
-              aria-label="Task color tokens"
-              className="mt-2 flex flex-wrap items-center gap-1.5 py-0.5"
-            >
-              {COLOR_TOKENS.map((token) => {
-                const spec = COLOR_PALETTE[token];
-                const active = effectiveColor === token;
-                return (
-                  <button
-                    key={token}
-                    type="button"
-                    aria-pressed={active}
-                    aria-label={spec.name}
-                    title={spec.name}
-                    onClick={() => handleSelectColor(token)}
-                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-transform active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100 sm:h-8 sm:w-8"
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={`h-5 w-5 rounded-full transition-shadow ${
-                        active ? 'ring-2 ring-[var(--lp-cream)] ring-offset-2 ring-offset-[#221915]' : ''
-                      }`}
-                      style={{ backgroundColor: spec.accent }}
-                    />
-                  </button>
-                );
-              })}
-            </div>
-          )}
+          <QuickAddDisclosureTray
+            openTray={openTray}
+            activeGoals={activeGoals}
+            selectedGoalId={selectedGoalId}
+            selectedEmoji={selectedEmoji}
+            effectiveColor={effectiveColor}
+            onSelectGoal={handleSelectGoal}
+            onSelectEmoji={handleSelectEmoji}
+            onSelectColor={handleSelectColor}
+            testIdPrefix="quick-add"
+          />
         </div>
 
         {/* Store error notice (if any) */}

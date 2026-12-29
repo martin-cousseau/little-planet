@@ -9,8 +9,14 @@ import {
   CharacterInspectorCard,
 } from '@/features/inspector';
 import { usePlanetRewardsStore } from '@/features/rewards/checkinRewards';
-import { mount } from '@/features/shared/__tests__/dom';
+import { byLabel, click, mount } from '@/features/shared/__tests__/dom';
+import { GoalCard } from '@/features/tasks/GoalCard';
+import { GoalsTasksDashboard } from '@/features/tasks/GoalsTasksDashboard';
+import { QuickTasksSheet } from '@/features/tasks/QuickTasksSheet';
+import { TaskRow } from '@/features/tasks/TaskRow';
+import type { DailyTask, ProjectGoal } from '@/lib/supabase/client';
 import { DEFAULT_OUTFIT, useWorldStore, type CoupleSession } from '@/store/worldStore';
+import { useTasksStore } from '@/stores/useTasksStore';
 import { EspressoHud } from '../EspressoHud';
 
 const ROOT = process.cwd();
@@ -238,14 +244,6 @@ const KNOWN_VIOLATIONS: Record<string, readonly AllowlistEntry[]> = {
       note: '40px emote button and 36px chat bar buttons',
     },
   ],
-  'QA-15': [
-    {
-      rule: 'truncate-with-after-inset',
-      file: 'src/features/tasks/TaskRow.tsx',
-      count: 1,
-      note: 'goal pill button puts truncate on same element as after:-inset-y-2.5',
-    },
-  ],
   'QA-26': [
     {
       rule: 'small-button-without-hit-area',
@@ -322,7 +320,7 @@ function walkTsxFiles(dir: string): string[] {
 }
 
 const RELEVANT_CLASS_TOKEN =
-  /^(?:truncate|after:-inset.*|(?:sm:|md:)?(?:min-)?h-.*|flex-wrap|flex-1|shrink-0|min-w-.*)$/;
+  /^(?:truncate|overflow-(?:hidden|clip|x-auto|x-scroll)|\[scrollbar-width:none\]|scrollbar-none|after:-inset.*|(?:sm:|md:)?(?:min-)?h-.*|flex-wrap|flex-1|shrink-0|min-w-.*)$/;
 
 function relevantSignature(cls: string): string {
   return cls
@@ -831,12 +829,173 @@ function extractMediaBlock(css: string, mediaQueryPattern: RegExp): string {
   return withoutComments.slice(openBrace + 1, i - 1);
 }
 
+type TasksGuardrailRuleId =
+  | 'clipped-after-inset'
+  | 'hidden-scrollbar-horizontal-scroller';
+
+interface TasksStaticViolation {
+  rule: TasksGuardrailRuleId;
+  file: string;
+  line: number;
+  detail: string;
+}
+
+function scanTasksSourceFile(
+  sf: ts.SourceFile,
+  relFile: string,
+  consts: ReadonlyMap<string, string[]>,
+): TasksStaticViolation[] {
+  const violations: TasksStaticViolation[] = [];
+  const lineOf = (node: ts.Node) =>
+    sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+
+  const visit = (node: ts.Node) => {
+    if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const opening = getOpeningElement(node);
+      const tag = opening.tagName.getText(sf);
+      const variants = getClassVariantsFromAttributes(opening.attributes, consts);
+      const line = lineOf(opening);
+
+      // QA-15 class: overflow-clipping classes on the same element as an enlarged after:-inset-* hit area.
+      const clippedHit = variants.find((variant) => {
+        const toks = variant.split(/\s+/).filter(Boolean);
+        const clips = toks.some((t) =>
+          t === 'truncate' || t === 'overflow-hidden' || t === 'overflow-clip',
+        );
+        return clips && toks.some((t) => /^after:-inset/.test(t));
+      });
+      if (clippedHit) {
+        violations.push({
+          rule: 'clipped-after-inset',
+          file: relFile,
+          line,
+          detail: `<${tag}> combines overflow-clipping utility with after:-inset-*`,
+        });
+      }
+
+      // QA-19 class: horizontal scroller with hidden scrollbar and no visible cue.
+      const hiddenScrollerHit = variants.find((variant) => {
+        const toks = variant.split(/\s+/).filter(Boolean);
+        const horizontalScroll = toks.some((t) => t === 'overflow-x-auto' || t === 'overflow-x-scroll');
+        const hidesScrollbar = toks.some(
+          (t) => t === '[scrollbar-width:none]' || t === 'scrollbar-none',
+        );
+        return horizontalScroll && hidesScrollbar;
+      });
+      if (hiddenScrollerHit) {
+        violations.push({
+          rule: 'hidden-scrollbar-horizontal-scroller',
+          file: relFile,
+          line,
+          detail: `<${tag}> hides the scrollbar on a horizontal overflow container`,
+        });
+      }
+    }
+
+    ts.forEachChild(node, visit);
+  };
+
+  visit(sf);
+  return violations;
+}
+
+function scanTasksSnippet(source: string): TasksStaticViolation[] {
+  const sf = ts.createSourceFile(
+    'tasks-fixture.tsx',
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX,
+  );
+  return scanTasksSourceFile(sf, 'tasks-fixture.tsx', collectFileConsts(sf));
+}
+
+function scanAllTsxInTasks(): TasksStaticViolation[] {
+  const absFiles = walkTsxFiles(path.join(ROOT, 'src/features/tasks'));
+  const parsed = absFiles.map((absFile) => {
+    const relFile = path.relative(ROOT, absFile).replaceAll('\\', '/');
+    const source = readFileSync(absFile, 'utf8');
+    const sf = ts.createSourceFile(relFile, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    return { relFile, sf };
+  });
+
+  const allFileConsts = new Map<string, ReadonlyMap<string, string[]>>();
+  for (const { relFile, sf } of parsed) {
+    allFileConsts.set(relFile, collectFileConsts(sf));
+  }
+
+  const violations: TasksStaticViolation[] = [];
+  for (const { relFile, sf } of parsed) {
+    const consts = resolveImportedConsts(sf, relFile, allFileConsts);
+    violations.push(...scanTasksSourceFile(sf, relFile, consts));
+  }
+  return violations;
+}
+
+function parseTailwindSpacingPx(valueToken: string): number | null {
+  const pxMatch = valueToken.match(/^\[([0-9.]+)px\]$/);
+  if (pxMatch) return Number(pxMatch[1]);
+  const remMatch = valueToken.match(/^\[([0-9.]+)rem\]$/);
+  if (remMatch) return Number(remMatch[1]) * 16;
+  if (/^\d+(?:\.\d+)?$/.test(valueToken)) {
+    return Number(valueToken) * 4;
+  }
+  return null;
+}
+
+/**
+ * Computes mobile (<sm) vertical tap-target height from unprefixed Tailwind
+ * height (`h-*` / `min-h-*`) plus `after:-inset-y-*` / `after:-inset-*`.
+ */
+function parseMobileTapHeightPx(className: string): {
+  baseHeightPx: number;
+  afterInsetYPx: number;
+  totalHeightPx: number;
+} {
+  let baseHeightPx = 0;
+  let afterInsetYPx = 0;
+
+  for (const token of className.split(/\s+/).filter(Boolean)) {
+    const heightMatch = token.match(/^(?:min-)?h-(.+)$/);
+    if (heightMatch?.[1]) {
+      const px = parseTailwindSpacingPx(heightMatch[1]);
+      if (px !== null) baseHeightPx = Math.max(baseHeightPx, px);
+      continue;
+    }
+    const insetMatch = token.match(/^after:-inset(?:-y)?-(.+)$/);
+    if (insetMatch?.[1]) {
+      const px = parseTailwindSpacingPx(insetMatch[1]);
+      if (px !== null) afterInsetYPx = Math.max(afterInsetYPx, px);
+    }
+  }
+
+  return {
+    baseHeightPx,
+    afterInsetYPx,
+    totalHeightPx: baseHeightPx + afterInsetYPx * 2,
+  };
+}
+
+function parseMobileGapYPx(className: string): number {
+  let gapYPx = 0;
+  for (const token of className.split(/\s+/).filter(Boolean)) {
+    const match = token.match(/^gap(?:-y)?-(.+)$/);
+    if (match?.[1]) {
+      const px = parseTailwindSpacingPx(match[1]);
+      if (px !== null) gapYPx = px;
+    }
+  }
+  return gapYPx;
+}
+
 beforeEach(() => {
   useWorldStore.getState().resetStore();
   usePlanetRewardsStore.getState().reset();
+  useTasksStore.getState().reset();
 });
 
 afterEach(() => {
+  useTasksStore.getState().reset();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -1194,5 +1353,325 @@ describe('analytics responsive guardrails (LIT-131)', () => {
     // Section tabs must NOT be sticky or fixed inside the compact-height media block.
     const tabsRule = compactBlock.match(/\.lp-analytics-nav-tabs\s*\{([^}]*)\}/i)?.[1] ?? '';
     expect(tabsRule).not.toMatch(/position\s*:\s*(?:sticky|fixed)/i);
+  });
+});
+
+describe('responsive Goals & Daily Tasks guardrails (LIT-134)', () => {
+  const TODAY = '2026-06-15';
+  const YESTERDAY = '2026-06-14';
+  const OWNER = 'owner-guardrail';
+
+  function makeGoal(overrides: Partial<ProjectGoal> = {}): ProjectGoal {
+    return {
+      id: 'goal-guardrail',
+      space_id: 'space-guardrail',
+      user_id: OWNER,
+      title: 'Very long goal title that must fit cleanly inside narrow mobile trays without overflow',
+      category: 'life',
+      status: 'active',
+      progress_pct: 25,
+      target_date: null,
+      shared_with_partner: true,
+      emoji: '🎯',
+      color_token: 'sage',
+      completed_at: null,
+      completed_by: null,
+      created_at: '2026-06-10T08:00:00.000Z',
+      updated_at: '2026-06-15T08:00:00.000Z',
+      ...overrides,
+    };
+  }
+
+  function makeTask(overrides: Partial<DailyTask> = {}): DailyTask {
+    return {
+      id: 'task-guardrail',
+      space_id: 'space-guardrail',
+      user_id: OWNER,
+      goal_id: 'goal-guardrail',
+      title: 'A'.repeat(160),
+      emoji: '🌱',
+      color_token: 'sage',
+      scheduled_date: YESTERDAY,
+      is_completed: false,
+      completed_at: null,
+      completed_by: null,
+      shared_with_partner: true,
+      sort_order: 0,
+      created_at: '2026-06-14T08:00:00.000Z',
+      updated_at: '2026-06-14T08:00:00.000Z',
+      ...overrides,
+    };
+  }
+
+  it('catches clipped enlarged hit areas and hidden-scrollbar horizontal scrollers in tasks TSX', () => {
+    const badTasksFixture = `
+      export function BadTasks() {
+        return (
+          <div className="flex overflow-x-auto [scrollbar-width:none]">
+            <button type="button" className="relative overflow-hidden after:absolute after:-inset-y-2">
+              Clipped by overflow-hidden
+            </button>
+          </div>
+        );
+      }
+    `;
+    const badRules = scanTasksSnippet(badTasksFixture).map((v) => v.rule);
+    expect(badRules).toContain('clipped-after-inset');
+    expect(badRules).toContain('hidden-scrollbar-horizontal-scroller');
+
+    const goodTasksFixture = `
+      export function GoodTasks() {
+        return (
+          <div className="flex max-h-40 flex-wrap overflow-y-auto">
+            <button type="button" className="relative min-h-7 after:absolute after:-inset-y-2">
+              <span className="min-w-0 truncate">Safe label</span>
+            </button>
+          </div>
+        );
+      }
+    `;
+    expect(scanTasksSnippet(goodTasksFixture)).toEqual([]);
+
+    const actual = scanAllTsxInTasks();
+    expect(
+      actual,
+      actual.map((v) => `${v.rule} in ${v.file}:L${v.line} — ${v.detail}`).join('\n'),
+    ).toEqual([]);
+  });
+
+  it('enforces >=44px unclipped tap targets and non-overlapping wrapped hit areas in TaskRow (QA-15, QA-18)', async () => {
+    const goal = makeGoal();
+    const task = makeTask();
+
+    const view = await mount(
+      createElement(
+        'ul',
+        null,
+        createElement(TaskRow, {
+          task,
+          localToday: TODAY,
+          ownerId: OWNER,
+          partnerNickname: 'Partner',
+          parentGoal: goal,
+          variant: 'today',
+          onToggle: vi.fn(),
+          onGoalClick: vi.fn(),
+          onDismissCarryover: vi.fn(),
+          onDelete: vi.fn(),
+        }),
+      ),
+    );
+
+    try {
+      const goalBtn = byLabel(`View goal ${goal.title}`);
+      expect(goalBtn).not.toBeNull();
+      const goalClasses = goalBtn!.className.split(/\s+/);
+      expect(goalClasses).not.toContain('truncate');
+      expect(goalClasses).not.toContain('overflow-hidden');
+
+      const goalTitleSpan = [...goalBtn!.querySelectorAll('span')].find(
+        (el) => el.textContent === goal.title,
+      );
+      expect(goalTitleSpan).toBeDefined();
+      expect(goalTitleSpan!.className.split(/\s+/)).toContain('min-w-0');
+      expect(goalTitleSpan!.className.split(/\s+/)).toContain('truncate');
+
+      const goalMetrics = parseMobileTapHeightPx(goalBtn!.className);
+      expect(goalMetrics.totalHeightPx).toBeGreaterThanOrEqual(44);
+
+      const carryoverBtn = document.querySelector<HTMLButtonElement>(
+        `[data-testid="dismiss-carryover-${task.id}"]`,
+      );
+      expect(carryoverBtn).not.toBeNull();
+      expect(carryoverBtn!.className.split(/\s+/)).not.toContain('truncate');
+      expect(carryoverBtn!.className.split(/\s+/)).not.toContain('overflow-hidden');
+
+      const carryoverMetrics = parseMobileTapHeightPx(carryoverBtn!.className);
+      expect(carryoverMetrics.totalHeightPx).toBeGreaterThanOrEqual(44);
+
+      // Meta row row-gap must clear both wrapped hit areas without overlap.
+      const metaRow = document.querySelector<HTMLElement>(`[data-testid="task-meta-row-${task.id}"]`);
+      expect(metaRow).not.toBeNull();
+      expect(metaRow!.className.split(/\s+/)).toContain('flex-wrap');
+      const mobileGapYPx = parseMobileGapYPx(metaRow!.className);
+      expect(mobileGapYPx).toBeGreaterThanOrEqual(
+        goalMetrics.afterInsetYPx + carryoverMetrics.afterInsetYPx,
+      );
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it('keeps full 160-character task titles readable and breakable in QuickTasksSheet and TaskRow (QA-16)', async () => {
+    const unbrokenTitle = 'X'.repeat(160);
+    const task = makeTask({ id: 'task-long', title: unbrokenTitle, scheduled_date: TODAY });
+
+    useTasksStore.setState({
+      ownerId: OWNER,
+      tasksById: { [task.id]: task },
+      goalsById: { 'goal-guardrail': makeGoal() },
+    });
+
+    const sheetView = await mount(createElement(QuickTasksSheet, { localToday: TODAY }));
+    try {
+      const titleEl = document.querySelector<HTMLElement>('[data-testid="quick-task-title-task-long"]');
+      expect(titleEl).not.toBeNull();
+      expect(titleEl!.textContent).toBe(unbrokenTitle);
+      const tokens = titleEl!.className.split(/\s+/);
+      expect(tokens).not.toContain('truncate');
+      expect(tokens.some((t) => /^line-clamp-/.test(t))).toBe(false);
+      expect(tokens).toContain('break-words');
+      expect(tokens.some((t) => t === '[overflow-wrap:anywhere]' || t === 'wrap-anywhere')).toBe(true);
+    } finally {
+      await sheetView.unmount();
+    }
+  });
+
+  it('keeps GoalCard inline add-task placeholder concise, links shortcut hint via aria-describedby, and avoids mobile button cramping (QA-17, QA-18)', async () => {
+    const goal = makeGoal();
+    const pinnedTask = makeTask({ id: 'task-goal-pinned', scheduled_date: TODAY });
+
+    const view = await mount(
+      createElement(
+        'ul',
+        null,
+        createElement(GoalCard, {
+          goal,
+          linkedTasks: [pinnedTask],
+          attachableTasks: [],
+          ownerId: OWNER,
+          partnerNickname: 'Partner',
+          localToday: TODAY,
+          activeCoinFloat: null,
+          onEdit: vi.fn(),
+          onDelete: vi.fn(),
+          onToggleTask: vi.fn(),
+          onAddTask: vi.fn(async () => true),
+          onAttachTask: vi.fn(async () => {}),
+          onDetachTask: vi.fn(async () => {}),
+          onTogglePinToday: vi.fn(async () => {}),
+          onManualProgress: vi.fn(async () => {}),
+        }),
+      ),
+    );
+
+    try {
+      // QA-18: Goal task row collapses mobile trailing actions to a single 44px overflow trigger while keeping pinned status visible.
+      const mobileMenuBtn = document.querySelector<HTMLButtonElement>(
+        `[data-testid="task-actions-menu-btn-${pinnedTask.id}"]`,
+      );
+      const desktopPinBtn = document.querySelector<HTMLButtonElement>(
+        `[data-testid="pin-today-${pinnedTask.id}"]`,
+      );
+      const desktopDetachBtn = document.querySelector<HTMLButtonElement>(
+        `[data-testid="detach-task-${pinnedTask.id}"]`,
+      );
+      const mobilePinnedBadge = document.querySelector<HTMLElement>(
+        `[data-testid="task-pinned-badge-${pinnedTask.id}"]`,
+      );
+
+      expect(mobileMenuBtn).not.toBeNull();
+      expect(mobileMenuBtn!.className.split(/\s+/)).toContain('sm:hidden');
+      expect(parseMobileTapHeightPx(mobileMenuBtn!.className).totalHeightPx).toBeGreaterThanOrEqual(44);
+      expect(desktopPinBtn!.className.split(/\s+/)).toContain('hidden');
+      expect(desktopPinBtn!.className.split(/\s+/)).toContain('sm:flex');
+      expect(desktopDetachBtn!.className.split(/\s+/)).toContain('hidden');
+      expect(desktopDetachBtn!.className.split(/\s+/)).toContain('sm:flex');
+      expect(mobilePinnedBadge).not.toBeNull();
+      expect(mobilePinnedBadge!.className.split(/\s+/)).toContain('sm:hidden');
+
+      // QA-17: Inline add-task form uses short placeholder + accessible desktop-only shortcut hint + >=44px controls.
+      await click(document.querySelector(`[data-testid="goal-add-task-btn-${goal.id}"]`));
+      const input = byLabel(`Add task to ${goal.title}`) as HTMLInputElement | null;
+      expect(input).not.toBeNull();
+      expect(input!.placeholder).toBe('Add a step…');
+      expect(input!.placeholder.length).toBeLessThanOrEqual(24);
+      expect(input!.placeholder).not.toContain('Shift+Enter');
+
+      const describedBy = input!.getAttribute('aria-describedby');
+      expect(describedBy).toBeTruthy();
+      const hint = document.getElementById(describedBy!);
+      expect(hint).not.toBeNull();
+      expect(hint!.textContent).toContain('Shift+Enter');
+      const hintTokens = hint!.className.split(/\s+/);
+      expect(hintTokens).toContain('hidden');
+      expect(hintTokens).toContain('sm:block');
+      expect(
+        hintTokens.some((t) => t === 'pointer-coarse:hidden' || t.includes('pointer:coarse')),
+      ).toBe(true);
+
+      const form = document.querySelector(`[data-testid="goal-add-task-form-${goal.id}"]`)!;
+      for (const btn of form.querySelectorAll('button')) {
+        expect(parseMobileTapHeightPx(btn.className).totalHeightPx).toBeGreaterThanOrEqual(44);
+      }
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it('uses flex-wrap bounded trays without hidden scrollbars in QuickTasksSheet and GoalsTasksDashboard (QA-19)', async () => {
+    const longGoal = makeGoal({
+      id: 'goal-long',
+      title: 'Long goal title '.repeat(7).trim(),
+    });
+    useTasksStore.setState({
+      ownerId: OWNER,
+      goalsById: { [longGoal.id]: longGoal },
+      tasksById: {},
+    });
+
+    const surfaces = [
+      {
+        name: 'QuickTasksSheet',
+        element: createElement(QuickTasksSheet, { localToday: TODAY }),
+        goalPill: 'quick-add-goal-pill',
+        emojiPill: 'quick-add-emoji-pill',
+        goalTray: 'quick-add-goal-tray',
+        emojiTray: 'quick-add-emoji-tray',
+      },
+      {
+        name: 'GoalsTasksDashboard',
+        element: createElement(GoalsTasksDashboard, { localToday: TODAY }),
+        goalPill: 'dashboard-quick-goal-pill',
+        emojiPill: 'dashboard-quick-emoji-pill',
+        goalTray: 'dashboard-quick-goal-tray',
+        emojiTray: 'dashboard-quick-emoji-tray',
+      },
+    ];
+
+    for (const surface of surfaces) {
+      const view = await mount(surface.element);
+      try {
+        await click(document.querySelector(`[data-testid="${surface.goalPill}"]`));
+        const goalTray = document.querySelector<HTMLElement>(`[data-testid="${surface.goalTray}"]`);
+        expect(goalTray, `${surface.name}: goal tray`).not.toBeNull();
+        const goalTrayTokens = goalTray!.className.split(/\s+/);
+        expect(goalTrayTokens).toContain('flex-wrap');
+        expect(goalTrayTokens).toContain('overflow-y-auto');
+        expect(goalTrayTokens.some((t) => /^max-h-/.test(t))).toBe(true);
+        expect(goalTrayTokens).not.toContain('overflow-x-auto');
+        expect(goalTrayTokens).not.toContain('[scrollbar-width:none]');
+
+        const goalChip = goalTray!.querySelector<HTMLButtonElement>('button');
+        expect(goalChip).not.toBeNull();
+        expect(goalChip!.className.split(/\s+/)).toContain('max-w-full');
+        const chipTitleSpan = [...goalChip!.querySelectorAll('span')].find(
+          (el) => el.textContent === longGoal.title,
+        );
+        expect(chipTitleSpan).toBeDefined();
+        expect(chipTitleSpan!.className.split(/\s+/)).toContain('min-w-0');
+        expect(chipTitleSpan!.className.split(/\s+/)).toContain('truncate');
+
+        await click(document.querySelector(`[data-testid="${surface.emojiPill}"]`));
+        const emojiTray = document.querySelector<HTMLElement>(`[data-testid="${surface.emojiTray}"]`);
+        expect(emojiTray, `${surface.name}: emoji tray`).not.toBeNull();
+        const emojiTrayTokens = emojiTray!.className.split(/\s+/);
+        expect(emojiTrayTokens).toContain('flex-wrap');
+        expect(emojiTrayTokens).not.toContain('overflow-x-auto');
+        expect(emojiTrayTokens).not.toContain('[scrollbar-width:none]');
+      } finally {
+        await view.unmount();
+      }
+    }
   });
 });

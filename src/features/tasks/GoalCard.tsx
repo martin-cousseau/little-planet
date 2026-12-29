@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { TrashIcon } from '@/features/shared/icons';
 import { DeleteButton, ICON_BUTTON, QUIET } from '@/features/shared/ui';
 import { CloseIcon, PencilIcon } from '@/hud/icons';
@@ -71,6 +71,7 @@ export function GoalCard({
   const [pinNewToToday, setPinNewToToday] = useState(false);
   const [attachOpen, setAttachOpen] = useState(false);
   const [showCompleted, setShowCompleted] = useState(false);
+  const shortcutHintId = useId();
   const addInputRef = useRef<HTMLInputElement | null>(null);
   const addBtnRef = useRef<HTMLButtonElement | null>(null);
   const attachBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -437,65 +438,80 @@ export function GoalCard({
                 setTaskDraft('');
               }
             }}
-            className="flex flex-wrap items-center gap-1.5"
+            className="space-y-1.5"
           >
-            <input
-              ref={addInputRef}
-              type="text"
-              value={taskDraft}
-              maxLength={TASK_TITLE_MAX_LENGTH}
-              autoComplete="off"
-              enterKeyHint="done"
-              aria-label={`Add task to ${goal.title}`}
-              placeholder="Add a step… (Shift+Enter pins to Today)"
-              onChange={(event) => setTaskDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && event.shiftKey) {
-                  event.preventDefault();
-                  void submitNewTask(true);
-                }
-              }}
-              className="h-11 min-w-[140px] flex-1 rounded-xl border border-[var(--lp-glass-border-focus)] bg-[var(--lp-glass-wash)] px-3 text-base text-[var(--lp-glass-ink)] outline-none placeholder:text-[var(--lp-glass-muted)]/70 focus:border-[var(--lp-accent-honey)] sm:h-9 sm:text-[13.5px]"
-            />
+            <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center">
+              <input
+                ref={addInputRef}
+                type="text"
+                value={taskDraft}
+                maxLength={TASK_TITLE_MAX_LENGTH}
+                autoComplete="off"
+                enterKeyHint="done"
+                aria-label={`Add task to ${goal.title}`}
+                aria-describedby={shortcutHintId}
+                placeholder="Add a step…"
+                onChange={(event) => setTaskDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && event.shiftKey) {
+                    event.preventDefault();
+                    void submitNewTask(true);
+                  }
+                }}
+                className="h-11 w-full rounded-xl border border-[var(--lp-glass-border-focus)] bg-[var(--lp-glass-wash)] px-3 text-base text-[var(--lp-glass-ink)] outline-none placeholder:text-[var(--lp-glass-muted)]/70 focus:border-[var(--lp-accent-honey)] sm:h-9 sm:min-w-[140px] sm:flex-1 sm:text-[13.5px]"
+              />
 
-            <button
-              type="button"
-              data-testid={`goal-add-pin-today-${goal.id}`}
-              aria-pressed={pinNewToToday}
-              aria-label="Pin new task to today"
-              title="Schedule this new task for Today"
-              onClick={() => setPinNewToToday((prev) => !prev)}
-              className={`inline-flex h-11 shrink-0 items-center gap-1 rounded-full border px-2.5 text-[12px] font-medium transition-colors sm:h-9 ${
-                pinNewToToday
-                  ? 'border-[#D98A2B]/55 bg-[#D98A2B]/20 text-[#F6C784]'
-                  : 'border-[var(--lp-glass-border)] bg-[var(--lp-glass-wash)] text-[var(--lp-glass-muted)] hover:text-[var(--lp-glass-ink)]'
-              }`}
-            >
-              <span aria-hidden="true">☀️</span>
-              <span>Today</span>
-            </button>
+              <div className="flex items-center justify-between gap-1.5 sm:shrink-0 sm:justify-end">
+                <button
+                  type="button"
+                  data-testid={`goal-add-pin-today-${goal.id}`}
+                  aria-pressed={pinNewToToday}
+                  aria-label="Pin new task to today"
+                  title="Schedule this new task for Today"
+                  onClick={() => setPinNewToToday((prev) => !prev)}
+                  className={`inline-flex h-11 shrink-0 items-center gap-1 rounded-full border px-2.5 text-[12px] font-medium transition-colors sm:h-9 ${
+                    pinNewToToday
+                      ? 'border-[#D98A2B]/55 bg-[#D98A2B]/20 text-[#F6C784]'
+                      : 'border-[var(--lp-glass-border)] bg-[var(--lp-glass-wash)] text-[var(--lp-glass-muted)] hover:text-[var(--lp-glass-ink)]'
+                  }`}
+                >
+                  <span aria-hidden="true">☀️</span>
+                  <span>Today</span>
+                </button>
 
-            <button
-              type="submit"
-              disabled={taskDraft.trim().length === 0}
-              aria-label={`Save task for ${goal.title}`}
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--lp-cream)] text-sm font-semibold text-[var(--lp-espresso)] transition-opacity hover:opacity-90 disabled:opacity-40 sm:h-9 sm:w-9"
-            >
-              ↵
-            </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="submit"
+                    disabled={taskDraft.trim().length === 0}
+                    aria-label={`Save task for ${goal.title}`}
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--lp-cream)] text-sm font-semibold text-[var(--lp-espresso)] transition-opacity hover:opacity-90 disabled:opacity-40 sm:h-9 sm:w-9"
+                  >
+                    ↵
+                  </button>
 
-            <button
-              type="button"
-              aria-label={`Cancel adding task to ${goal.title}`}
-              onClick={() => {
-                restoreAddFocusRef.current = true;
-                setAddingTask(false);
-                setTaskDraft('');
-              }}
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--lp-glass-muted)] hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)] sm:h-9 sm:w-9"
+                  <button
+                    type="button"
+                    aria-label={`Cancel adding task to ${goal.title}`}
+                    onClick={() => {
+                      restoreAddFocusRef.current = true;
+                      setAddingTask(false);
+                      setTaskDraft('');
+                    }}
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--lp-glass-muted)] hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)] sm:h-9 sm:w-9"
+                  >
+                    <CloseIcon size={14} />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <p
+              id={shortcutHintId}
+              data-testid={`goal-add-shortcut-hint-${goal.id}`}
+              className="hidden pl-1 text-[11px] leading-snug text-[var(--lp-glass-muted)] sm:block pointer-coarse:hidden"
             >
-              <CloseIcon size={14} />
-            </button>
+              Tip: press Shift+Enter to add and pin to Today
+            </p>
           </form>
         ) : (
           <div className="flex flex-wrap items-center gap-1.5">
@@ -574,10 +590,12 @@ export function GoalCard({
                   onClick={() => void onAttachTask(candidate, goal)}
                   className="inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-full border border-[var(--lp-glass-border)] bg-[var(--lp-glass-wash)] px-3 text-[12px] font-medium text-[var(--lp-glass-ink)] transition-colors hover:border-[var(--lp-glass-border-focus)] hover:bg-[var(--lp-glass-bg-hover)] sm:min-h-8"
                 >
-                  <span aria-hidden="true">{candidate.emoji ?? '+'}</span>
-                  <span className="truncate">{candidate.title}</span>
+                  <span aria-hidden="true" className="shrink-0">
+                    {candidate.emoji ?? '+'}
+                  </span>
+                  <span className="min-w-0 truncate">{candidate.title}</span>
                   {candidate.is_completed && (
-                    <span className="text-[11px] text-[#A8D5B5]">✓</span>
+                    <span className="shrink-0 text-[11px] text-[#A8D5B5]">✓</span>
                   )}
                 </button>
               ))}
