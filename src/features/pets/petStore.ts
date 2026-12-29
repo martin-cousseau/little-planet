@@ -122,6 +122,7 @@ export type PetStore = PetState & PetActions;
 
 export interface PetStoreDeps {
   api?: typeof petsApi;
+  newPetId?: () => string;
   now?: () => number;
   broadcastConfirmDelayMs?: number;
 }
@@ -156,6 +157,7 @@ function roundCoord(value: number): number {
 
 export function createPetStore(deps: PetStoreDeps = {}) {
   const api = deps.api ?? petsApi;
+  const newPetId = deps.newPetId ?? newId;
   const localNow = deps.now ?? (() => Date.now());
   const broadcastConfirmDelayMs = deps.broadcastConfirmDelayMs ?? BROADCAST_DEATH_CONFIRM_MS;
 
@@ -781,7 +783,7 @@ export function createPetStore(deps: PetStoreDeps = {}) {
         const mine = session;
         const target = scope;
         const pet: Pet = {
-          id: newId(),
+          id: newPetId(),
           space_id: target.spaceId ?? LOCAL_OWNER,
           species,
           species_id: species,
