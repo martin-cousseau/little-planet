@@ -134,6 +134,22 @@ kCCCCCCCCCkCCCCCCCCCk
 .kkkkkkkkk.kkkkkkkkk
 `,
   },
+  'led-rim-high-tops': {
+    x: 7,
+    y: 60,
+    rows: `
+..kkkk....kkkk
+..kEEk....kEEk
+.k5444k..k5444k
+.k4ww3k..k4ww3k
+.k43w3k..k43w3k
+.k4ww33k.k4ww33k
+k4zz4333kk4zz4333k
+kzzzz4444kzzzz4444k
+kDDDDDDDDkDDDDDDDDDk
+.kkkkkkkkk.kkkkkkkkk
+`,
+  },
 };
 
 /** By `OutfitConfig.hairStyle`. */
@@ -856,6 +872,64 @@ khiik3423333333
 .3544413345322334300
 .044443422235443
 .......34534
+`,
+  },
+  'shawl-lapel-dinner-jacket': {
+    x: 4,
+    y: 28,
+    rows: `
+......0
+.....055k
+....4445541wwww1..54
+...454455515wwww51541
+..4554515515wwww51541
+..4554451112wwww214114
+.34554554515wwww515343
+.345545545515ww5144143
+.345544522212ww212w143
+.345541323315w512www43
+.355440325521515254143
+03455403255211152551430
+03455403222205152241430
+03455403434542155454430
+0345540345554215545343
+0334540345554215544343
+0343440345554214345343
+0345541345554213245340
+.1445313455542155431
+.3222223455542155431
+.3544413433332133300
+.044443422235513
+.......34534
+`,
+  },
+  'waistcoat-cuffed-shirt': {
+    x: 5,
+    y: 28,
+    rows: `
+......v
+.....vwv3
+....wwwvvvwwwewww.ww
+...wwww551wweeew1wwwv
+..wwwww151wwweeewwwwv
+..wwwww5131wweew1wwvvw
+.wwwwww5451wweew11wwww
+.wwwwww54531wee154wvww
+.wwwwww522431e1322wvww
+.wwwwwv32334333523wvww
+.wwwwwv32552414525wvww
+vwwwwwvw255244452wwvwwv
+vwwwwwvw222241452vwvwwv
+vwwwwwvw434544455wwwwwv
+vwwwwwvw455541455wwwww
+vwwwwwvw455544455wwwww
+vwwwwwvw455541443wwwww
+vwwwwwvw455544432wwwwv
+.vwwwwv34222222222wv
+.wvrvvv33333331333rv
+.wwwwwv33333331333vv
+.vwwwww322233313
+.......33333
 `,
   },
 };

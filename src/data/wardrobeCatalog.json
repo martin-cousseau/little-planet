@@ -812,6 +812,47 @@
         "male": "/assets/characters/wardrobe/male_accessory_pushed-up-retro-visor_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_accessory_pushed-up-retro-visor_nb3_4x3.png"
       }
+    },
+    {
+      "id": "led-rim-high-tops",
+      "slot": "shoes",
+      "label": "LED-Rim High-Tops",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "it",
+      "paletteHint": "#52667D",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_shoes_led-rim-high-tops_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_shoes_led-rim-high-tops_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "shawl-lapel-dinner-jacket",
+      "slot": "top",
+      "label": "Shawl-Lapel Dinner Jacket",
+      "presentations": [
+        "male"
+      ],
+      "group": "formal",
+      "paletteHint": "#6B2F3E",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_top_shawl-lapel-dinner-jacket_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "waistcoat-cuffed-shirt",
+      "slot": "top",
+      "label": "Waistcoat & Cuffed Shirt",
+      "presentations": [
+        "male"
+      ],
+      "group": "formal",
+      "paletteHint": "#574139",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_top_waistcoat-cuffed-shirt_nb3_4x3.png"
+      }
     }
   ],
   "sets": [

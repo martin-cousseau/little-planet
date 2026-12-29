@@ -107,6 +107,7 @@ const ITEM_ACCENT_HEX: Readonly<Record<string, string>> = {
   'accessory:twin-lens-vintage-camera': '#B8B5AC',
   'accessory:back-slung-ukulele': '#68432F',
   'shoes:two-tone-saddle-boots': '#EDE3D2',
+  'shoes:led-rim-high-tops': '#82C9AC',
 };
 
 const VALID_SKIN_TONE_IDS = new Set([
