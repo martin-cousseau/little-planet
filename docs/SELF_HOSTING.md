@@ -1,0 +1,141 @@
+# Self-Hosting Little Planet v2 (Supabase Free + Vercel Hobby)
+
+This guide supplements [`README.md`](../README.md) with the migration list, authentication settings, profile management, and troubleshooting.
+
+## 1. Migration Inventory (`001–016`)
+
+Apply all 16 files under [`supabase/migrations/`](../supabase/migrations/) **in strict numerical order** on a fresh Supabase database.
+
+| # | Migration | What it creates | Privacy / Realtime notes |
+| --- | --- | --- | --- |
+| `001` | `001_core_spaces_worlds.sql` | `profiles`, `spaces`, `space_members`, `wardrobe_state`, `worlds`, `world_placements`, `pets`, `room_messages`, `coin_ledger`, RLS helpers, `ensure_player_bootstrap`, `keep_alive` | Run once on a fresh DB. Establishes 3-tier RLS baseline. |
+| `002` | `002_passkeys_auth.sql` | `passkey_credentials`, `webauthn_challenges`, challenge RPCs | Tier 3; credentials inserted/updated by `service_role` only. |
+| `003` | `003_pets_and_life_modules.sql` | Pet species columns + `daily_checkins`, `gym_sessions`, `project_goals`, `trips`, `journal_entries`, `cycle_logs`, `get_partner_cycle_phase_summary` | Tier 1 (`pets`, `trips`, `gym_sessions`), Tier 2 (`daily_checkins`, `project_goals`), Tier 3 (`journal_entries`, `cycle_logs`). |
+| `004` | `004_gym_tracker_rewards.sql` | `gym_programs`, `gym_program_sessions`, `gym_session_exercises`, `gym_workout_logs`, `gym_set_logs`, `space_currency_ledger`, `space_gifts` | Gym tables are Tier 3; shared ledger & gifts are Tier 1 read. |
+| `005` | `005_daily_checkin_shared_rewards.sql` | `space_coin_balances` view, `get_space_coin_balance`, `award_daily_checkin` (`+25` coins) | Hardens `space_currency_ledger` so `source_ref` rewards mint via RPC only. |
+| `006` | `006_shared_pets_realtime.sql` | Pet soft-death columns & RPCs (`begin_pet_death`, `finalize_pet_death`, `sweep_stale_pet_deaths`) | Adds `public.pets` (`REPLICA IDENTITY FULL`) to `supabase_realtime`. |
+| `007` | `007_partner_wardrobe_sync.sql` | `update_member_outfit` RPC | Adds `public.wardrobe_state` (`REPLICA IDENTITY FULL`) to `supabase_realtime`. |
+| `008` | `008_fix_update_member_outfit_conflict.sql` | Replaces `update_member_outfit` fixing `ON CONFLICT` ambiguity | Required so cross-member outfit saves do not error. |
+| `009` | `009_journal_sharing_and_calendar.sql` | `is_shared` (default `false`), `space_id` membership FK, `get_member_journal_overview` RPC | Journal remains private-by-default (owner-only RLS); opt-in per-entry sharing clears automatically if a member leaves a space. |
+| `010` | `010_ephemeral_moods.sql` | `ephemeral_moods`, `ephemeral_mood_events`, kiss/pet mood RPCs | Adds `public.ephemeral_moods` (`REPLICA IDENTITY FULL`) to `supabase_realtime`. |
+| `011` | `011_daily_kiss_accumulation.sql` | Updates ephemeral mood RPCs for whole-local-day kiss accumulation | Resets at each user's local midnight (`profiles.timezone`). |
+| `012` | `012_goal_created_reward.sql` | `award_goal_created` (`+5` coins) | Idempotent per goal. |
+| `013` | `013_member_last_seen.sql` | `space_members.last_seen_at`, `touch_last_seen` RPC | Server-authoritative timestamp; not directly writable by clients. |
+| `014` | `014_goals_and_daily_tasks.sql` | `daily_tasks`, `project_goals` v2 columns/triggers, task & goal coin reward RPCs | Adds `public.daily_tasks` and `public.project_goals` (`REPLICA IDENTITY FULL`) to `supabase_realtime`. |
+| `015` | `015_map_pinned_notes.sql` | `map_pinned_notes` (24h TTL), `award_pin_created` (`+1` coin) | Adds `public.map_pinned_notes` (`REPLICA IDENTITY FULL`) to `supabase_realtime`. |
+| `016` | `016_travel_trips.sql` | `travel_trips`, `travel_sync_versions`, `archive_completed_travel_trips` | Tier 3 owner-private `/travel` backend. Publishes **only** `public.travel_sync_versions` to `supabase_realtime`. |
+
+### Running Migrations with `psql`
+
+```bash
+export SUPABASE_DB_URL="postgresql://postgres:<db-password>@db.<your-project-ref>.supabase.co:5432/postgres?sslmode=require"
+
+(
+  set -eu
+  : "${SUPABASE_DB_URL:?Set SUPABASE_DB_URL to your database connection string}"
+  for f in supabase/migrations/[0-9][0-9][0-9]_*.sql; do
+    echo "Applying $f..."
+    psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 --single-transaction -f "$f"
+  done
+)
+```
+
+The loop stops if any migration fails. Use it only on a fresh database.
+
+Alternatively, paste and run each file `001` through `016` in order in the Supabase Dashboard **SQL Editor**.
+
+## 2. Supabase Auth Configuration
+
+1. **Create confirmed user accounts:**
+   - Open **Authentication -> Users -> Add user -> Create new user**.
+   - Create both player accounts and check **Auto Confirm User**.
+   - Why: `app/api/supabase/route.ts` calls `/auth/v1/otp` with `create_user: false` (blocking uninvited signups), and `src/lib/supabase/passkeyAdmin.ts` requires `email_confirmed_at` to be non-empty before issuing a passkey session.
+2. **Configure Site URL** (**Authentication -> URL Configuration**):
+   - **Site URL:** `https://planet.example.com` (replace with your production origin, or `http://localhost:3000` for local-only use).
+   - The app does not send a custom redirect URL, so the default magic link returns to the **Site URL**. Use email codes to sign in on another origin, such as localhost when testing against the same project.
+
+3. **Magic Link + 6-Digit OTP email template** (**Authentication -> Email Templates -> Magic Link**):
+   - Little Planet supports both Supabase's default magic-link fragment redirect (to `/`) and `/auth/callback?token_hash={{ .TokenHash }}&type=magiclink`, as well as entering the 6-digit OTP code (`{{ .Token }}`).
+   - Including `{{ .Token }}` in the Magic Link template ensures players using the installed **iOS Home Screen PWA** can sign in directly by typing the 6-digit code without Safari intercepting the link. Example body:
+     ```html
+     <p>Click to sign in to Little Planet:</p>
+     <p><a href="{{ .ConfirmationURL }}">Sign in</a></p>
+     <p>Or enter this 6-digit code in the app: <strong>{{ .Token }}</strong></p>
+     ```
+
+## 3. WebAuthn / Face ID Domain Rules
+
+Passkey verification lives in [`app/api/passkey/ceremony.ts`](../app/api/passkey/ceremony.ts) and enforces:
+
+- **Development (`NODE_ENV !== 'production'`):** Any `http://localhost:<port>` origin is automatically accepted with `rpId = 'localhost'`.
+- **Production (`NODE_ENV === 'production'`):**
+  - `SUPABASE_SERVICE_ROLE_KEY` must be set (otherwise passkey endpoints return `503`).
+  - `WEBAUTHN_RP_ID` must be set and must **not** be `localhost`.
+  - `WEBAUTHN_ORIGIN` must be an `https://` origin (defaults to `https://${WEBAUTHN_RP_ID}` if omitted).
+  - The request's `Origin` header must match `WEBAUTHN_ORIGIN` exactly, and its hostname must equal `WEBAUTHN_RP_ID` or be a subdomain (`*.${WEBAUTHN_RP_ID}`).
+- **Custom domains & Vercel preview URLs:**
+  - Use a stable domain (`your-app.vercel.app` or a custom domain like `planet.example.com`).
+  - Changing `WEBAUTHN_RP_ID` after users enroll passkeys invalidates those credentials because WebAuthn binds keys to the RP ID.
+  - Per-branch Vercel preview URLs do not match a fixed production `WEBAUTHN_ORIGIN`; sign in with email OTP on preview deployments.
+
+## 4. Pairing a Couple & Managing Profiles in Supabase
+
+User profiles, avatar presentations, wardrobes, nicknames, and couple memberships are stored in Supabase. There is currently no in-app UI for entering an invite code; pair users directly via SQL after creating them in **Authentication -> Users**.
+
+### Fresh Couple Pairing SQL
+
+Run the [pairing SQL in the README](../README.md#4-create-users--pair-a-couple-in-supabase). It runs as a single block, so an error rolls back all of its changes.
+
+### Updating Profiles
+
+If a player signed in before pairing, the pairing SQL keeps the profile already created for them. To change a profile, replace the example UUID and values below and run the update in the Supabase **SQL Editor**:
+
+```sql
+update public.profiles
+set display_name = 'Player One',
+    timezone = 'UTC'
+where id = '00000000-0000-4000-8000-000000000001';
+```
+
+### If One Player Already Signed In Before Pairing
+
+If a user signed in before running the pairing SQL, `ensure_player_bootstrap` created a solo space for them. The pairing SQL points `wardrobe_state.space_id` to the new shared space, so both players load that space after refreshing the app. It preserves their existing outfits. Furniture, pets, and other content from a previous solo space stay in that space. You can inspect the existing spaces with:
+
+```sql
+-- Inspect existing spaces and their member counts:
+select s.id, s.name, count(m.user_id) as member_count
+from public.spaces s
+left join public.space_members m on m.space_id = s.id
+group by s.id, s.name;
+```
+
+### In-App Customization After Pairing
+
+- **Avatar style (`male`/`female`) & outfits:** Players can change their own or their partner's look anytime in **Wardrobe** (`update_member_outfit` RPC keeps `wardrobe_state.equipped` and `profiles.avatar_config.presentation` in sync). Note that `presentation: 'male'` hides the Cycle Tracker tab in the Life Hub drawer.
+- **Partner nickname:** Each player can rename what they call their partner from the pencil button in **Wardrobe** (`space_members.partner_nickname`, private to the viewer).
+
+## 5. Deploying to Vercel Hobby & Testing the Keep-Alive Cron
+
+1. Deploy using the Vercel Deploy Button in [`README.md`](../README.md) or import your fork in Vercel as a standard Next.js project (no custom build command needed).
+2. Add environment variables in **Project Settings -> Environment Variables** (`SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGIN`, `CRON_SECRET`).
+3. Redeploy after finalizing `WEBAUTHN_RP_ID` and `WEBAUTHN_ORIGIN`.
+4. Verify the keep-alive cron endpoint (defined in [`vercel.json`](../vercel.json) as `0 6 * * *`):
+   ```bash
+   curl -i \
+     -H "Authorization: Bearer <your-cron-secret>" \
+     https://planet.example.com/api/cron/daily
+   ```
+   Expected response: `200 OK` with `{"ok":true,"heartbeatAt":"..."}`.
+
+## 6. Troubleshooting
+
+| Symptom / Status | Likely Cause | Fix |
+| --- | --- | --- |
+| App opens in local preview with no sign-in screen | `SUPABASE_URL` or `SUPABASE_ANON_KEY` missing | Set both in `.env.local` (or Vercel) and restart/redeploy. |
+| Email OTP never arrives and shows no error | Account not created in Supabase Auth (`create_user: false` hides unknown emails), or SMTP rate limit hit | Create the user in **Authentication -> Users** with **Auto Confirm User** checked; check Supabase Auth logs. |
+| Passkey button missing or returns `503` | `SUPABASE_SERVICE_ROLE_KEY` unset, or `WEBAUTHN_RP_ID` unset / set to `localhost` in production | Set `SUPABASE_SERVICE_ROLE_KEY`, `WEBAUTHN_RP_ID`, and `WEBAUTHN_ORIGIN` in Vercel and redeploy. |
+| Passkey login fails with `403` | `WEBAUTHN_ORIGIN` does not match browser origin, or user's `email_confirmed_at` is null | Ensure `WEBAUTHN_ORIGIN` exactly matches the browser origin and confirm the user's email in Supabase Auth. |
+| API requests return `403` locally with `npm start` | Production build enforces HTTPS origins and `Secure` cookies | Use `npm run dev` on `http://localhost:3000`. |
+| Two players each see an empty partner slot | Each player bootstrapped their own solo space | Run the couple pairing SQL in Section 4 so both users share one `space_id` in `space_members` and `wardrobe_state`. |
+| Realtime changes (pets, outfits, tasks, pins, `/travel`) do not arrive | Missing later migrations (`006`, `007`, `010`, `014`, `015`, `016`) or Realtime disabled | Confirm all 16 migrations ran without errors and check **Database -> Publications -> `supabase_realtime`**. |
+| `/api/feedback` returns `503 FEEDBACK_NOT_CONFIGURED` | Optional Linear variables not set | Expected on self-hosted instances without Linear; set `LINEAR_API_KEY` + `LINEAR_TEAM_ID` only if you want Linear triage. |
