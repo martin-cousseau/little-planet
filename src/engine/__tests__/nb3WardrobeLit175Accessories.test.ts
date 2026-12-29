@@ -23,7 +23,7 @@ const ITEMS = [
     slot: 'accessory',
     group: 'it',
     label: 'Amber Pixel Specs',
-    presentations: ['female'],
+    presentations: ['male', 'female'],
     minFrontFramePixels: 90,
     minBackFramePixels: 18,
     maxY: 50,
@@ -45,7 +45,7 @@ async function load(url: string): Promise<Uint8ClampedArray> {
   return new Uint8ClampedArray(data.buffer, data.byteOffset, data.byteLength);
 }
 
-describe('LIT-175 thin accessories and eyewear (female amber specs, pearl studs & pendant)', () => {
+describe('LIT-175 thin accessories and eyewear (male and female amber specs, pearl studs & pendant)', () => {
   for (const item of ITEMS) {
     it('declares no skinMaskSheets for ' + item.id, () => {
       const catalogEntry = getCatalogItem('accessory', item.id);

@@ -394,6 +394,7 @@ def run_pipeline(
     accessory_extraction: str = "diff",
     min_island_pixels: int = 0,
     clean_top: bool = False,
+    strict_eyewear: bool = False,
     counterpart_dir: Optional[Path] = None,
     separate_donor: bool = True,
     repo_root: Path = REPO_ROOT,
@@ -416,6 +417,14 @@ def run_pipeline(
         )
     if clean_top and slot != "top":
         raise ValueError("--clean-top is only valid for --slot top")
+    if strict_eyewear:
+        if slot != "accessory" or accessory_extraction != "eyewear" or accessory_roi != "eyes":
+            raise ValueError("--strict-eyewear requires --slot accessory --extraction eyewear --roi eyes")
+        try:
+            from .eyewear_layer import build_frame_lens_mask, drop_outline_tails, fill_eyewear_gaps, isolate_eyewear_layer, parse_palette
+        except ImportError:  # pragma: no cover - direct CLI invocation
+            from eyewear_layer import build_frame_lens_mask, drop_outline_tails, fill_eyewear_gaps, isolate_eyewear_layer, parse_palette  # type: ignore
+        parse_palette(palette_hint)
     if min_island_pixels < 0:
         raise ValueError(f"min_island_pixels must be >= 0, got {min_island_pixels}")
 
@@ -512,6 +521,31 @@ def run_pipeline(
                 separated.skin & (cleaned_arr[..., 3] > 0),
             )
 
+    eyewear_mask: Optional[np.ndarray] = None
+    if strict_eyewear:
+        eyewear_mask = build_frame_lens_mask(
+            to_rgba_array(reg_res.sheet),
+            to_rgba_array(base_img),
+            presentation,
+            reg_data,
+            str(palette_hint),
+        )
+        registered = to_rgba_array(reg_res.sheet)
+        layer = isolate_eyewear_layer(to_rgba_array(extracted), eyewear_mask)
+        layer, restored = fill_eyewear_gaps(
+            layer, registered, eyewear_mask, presentation, reg_data, str(palette_hint), to_rgba_array(base_img)
+        )
+        extracted = Image.fromarray(layer, mode="RGBA")
+        # Restored lens interiors and frame gaps become part of the allowed mask.
+        eyewear_mask = eyewear_mask | restored
+        layer, outline_tails = drop_outline_tails(
+            layer, to_rgba_array(base_img), presentation, reg_data, str(palette_hint)
+        )
+        extracted = Image.fromarray(layer, mode="RGBA")
+        eyewear_mask = eyewear_mask & ~outline_tails
+        if separated is not None:
+            separated = SeparatedPatch(layer, separated.skin & (layer[..., 3] > 0))
+
     # 4. Build re-composited preview on base sheet
     recomposited = _build_recomposited_preview(
         base_img,
@@ -542,6 +576,15 @@ def run_pipeline(
     if slot == "hair-sheet":
         out_val = full_val
     else:
+        strict_options: Dict[str, Any] = {}
+        if strict_eyewear:
+            strict_options = dict(
+                strict_eyewear=True,
+                eyewear_mask=eyewear_mask,
+                eyewear_palette=palette_hint,
+                eyewear_roi=accessory_roi,
+                eyewear_source=registered,
+            )
         out_val = validate_sheet(
             extracted,
             slot=slot,
@@ -553,8 +596,22 @@ def run_pipeline(
             foot_tolerance=foot_tolerance,
             headwear=headwear,
             eyewear=eyewear,
-            require_all_cells=(slot not in ("accessory", "hair_front")),
+            require_all_cells=strict_eyewear or (slot not in ("accessory", "hair_front")),
+            **strict_options,
         )
+    if strict_eyewear:
+        composite = to_rgba_array(recomposited)
+        outside = ~eyewear_mask if eyewear_mask is not None else np.ones(composite.shape[:2], dtype=bool)
+        changed = np.any(composite != to_rgba_array(base_img), axis=-1) & outside
+        if np.any(changed):
+            out_val.errors.append(
+                f"Strict eyewear composite changes {int(np.count_nonzero(changed))} base pixels outside the frame/lens mask"
+            )
+            out_val.passed = False
+        if separated is not None and separated.skin.any():
+            out_val.errors.append("Strict eyewear layer must not contain a skin mask")
+            out_val.passed = False
+
     if separated is not None and separated.skin.any():
         out_val.errors.extend(validate_skin_mask(extracted, skin_mask_image(separated.skin)))
         out_val.passed = not out_val.errors
@@ -748,6 +805,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--strict-eyewear",
+        action="store_true",
+        help=(
+            "Opt-in for --slot accessory --extraction eyewear --roi eyes: keep only the "
+            "frame/lens mask defined by --palette-hint, and reject any pixel outside that "
+            "mask or any skin- or eye-coloured pixel"
+        ),
+    )
+    parser.add_argument(
         "--clean-top",
         action="store_true",
         help=(
@@ -817,6 +883,7 @@ def main(argv: List[str] | None = None) -> int:
         accessory_extraction=args.extraction,
         min_island_pixels=args.min_island_pixels,
         clean_top=args.clean_top,
+        strict_eyewear=args.strict_eyewear,
         counterpart_dir=args.counterpart_dir,
         separate_donor=not args.no_separate,
     )

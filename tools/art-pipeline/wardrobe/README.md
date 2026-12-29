@@ -258,6 +258,33 @@ Each presentation (`male`, `female`) defines 12 per-cell entries in row-major or
 
 - **Accessory extraction (`--extraction diff|hat|headset|scarf|camera|ukulele|held|headwear|eyewear|jewelry`):** The default `diff` compares the generated sheet with the base. `hat` extracts a crown hat such as the beret by the color given in `--palette-hint`, including areas where the hat is similar in color to the hair, and fills enclosed holes. Validation ignores only the upper-head pixels covered by that hat; the eyes and lower face are still checked. `headset` cleans the difference for a neutral charcoal headset, removing warm hair and skin fragments and small detached pieces. `scarf` extracts neckwear by the color in `--palette-hint`, retaining separate visible parts where hair covers the wrap. Use it with `--roi neck`. Accessories are composited after tops and front hair. `camera` uses `--roi neck` to extract the camera and both straps in front views and the horizontal strap across the hair or neck in back views. `ukulele` uses `--roi shoulder`: front views keep the headstock beside the head and the diagonal strap, while back views keep the complete instrument. Both are composited over the top. Held items should be generated in the base arm pose, because an accessory patch containing a moved arm would also carry the default top's sleeve over every other top. `held` extracts hand-held and hip accessories and drops detached components that only redraw the base character. `headwear` uses the same component cleanup to drop detached redrawn hair. Use it with `--roi head`. Its validation checks the base recomposited with the extracted patch: covering hair is allowed, while the brows, eyes, facial skin and mouth below the brow line must stay within a tight tolerance (at most 8% changed pixels and a mean colour error of 6). `eyewear` uses `--roi eyes` with unexplained-core extraction and thin-temple-preserving donor separation so 1–2 px back-view temple arms stay continuous while attached hair/ear outlines and detached fragments are dropped; validation checks face pixels outside the eye band against the same strict 8% / MAE 6 tolerance. `jewelry` uses `--roi jewelry` with dual-threshold hysteresis seeded from high-delta unexplained cores and core-palette bridging to preserve small high-contrast ear studs, continuous 1–2 px chains over light clothing, and back-view nape links while rejecting redrawn hair, rim, and clothing fragments.
 
+#### Strict eyewear mode (`--strict-eyewear`)
+
+`--strict-eyewear` is opt-in and only valid with `--slot accessory --extraction eyewear --roi eyes` and an explicit `--palette-hint #RRGGBB`. It is meant for glasses whose generated sheet redraws the face: the patch keeps only the glasses, and the base face stays untouched. Without the flag, extraction and validation are unchanged, and the plain eyewear face limit (8% changed pixels, MAE 6) is not loosened.
+
+1. **Frame/lens mask.** `eyewear_layer.build_frame_lens_mask` builds a glasses mask per cell from the registered source, the base and the palette hint. It does not depend on the extracted layer.
+2. **Isolation.** `isolate_eyewear_layer` keeps only extracted pixels inside that mask and drops detached pieces smaller than 3 px.
+3. **Gap fill.** `fill_eyewear_gaps` restores glasses pixels that extraction dropped, copying them from the registered source:
+   - *lens interiors*: transparent pixels fully enclosed by the glasses, typically lens highlights that the skin classifier rejected;
+   - *frame gaps*: transparent pixels in the frame/lens mask that sit between glasses pixels on both sides, horizontally or vertically (a one-pixel break in a rim), unless the source pixel there is skin- or eye-coloured.
+
+   Restored pixels are added to the allowed mask.
+4. **Outline tails.** `drop_outline_tails` runs on front views. Where the outer frame edge lies on the base silhouette and Gemini redrew that outline darker, dark outline pixels hanging below the frame are removed. In each silhouette column the frame ends at its lowest palette-coloured pixel plus at most one dark rim pixel.
+5. **Validation.** The patch fails if any layer pixel lies outside the mask and eye ROI, or if any layer pixel is skin- or eye-coloured. The one exception: a skin-coloured lens highlight is accepted only when it is exactly the registered source pixel and lies strictly inside the glasses, meaning that clearing it leaves a hole enclosed by glasses pixels. The recomposited preview must also equal the base everywhere outside the mask, and the layer must carry no skin mask.
+
+```bash
+python3 tools/art-pipeline/wardrobe/process_garment.py \
+  --input tools/art-pipeline/raw/male_amber_specs_raw.jpeg \
+  --presentation male \
+  --slot accessory \
+  --item-id amber-pixel-specs \
+  --group it \
+  --roi eyes \
+  --extraction eyewear \
+  --palette-hint '#8C5432' \
+  --strict-eyewear
+```
+
 ## Runtime Compositing: Erase Before Paste
 
 Region patches are opaque only where the generated garment has pixels. A narrower or shorter garment (jeans under a flared skirt, a tee under a longer hem) would otherwise leave the painted base garment visible around the patch.

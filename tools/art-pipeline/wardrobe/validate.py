@@ -432,6 +432,11 @@ def validate_sheet(
     hat_occlusion: Optional[np.ndarray] = None,
     headwear: bool = False,
     eyewear: bool = False,
+    strict_eyewear: bool = False,
+    eyewear_mask: Optional[np.ndarray] = None,
+    eyewear_palette: Optional[str] = None,
+    eyewear_roi: Optional[str] = None,
+    eyewear_source: Optional[np.ndarray] = None,
 ) -> ValidationReport:
     """Validate a 288x576 RGBA sheet (full sheet or extracted region patch).
 
@@ -444,6 +449,12 @@ def validate_sheet(
     errors: List[str] = []
     warnings: List[str] = []
     metrics: Dict[str, Any] = {"slot": slot, "isPatch": is_patch}
+
+    if strict_eyewear:
+        if slot != "accessory" or not eyewear or eyewear_roi != "eyes":
+            raise ValueError("Strict eyewear validation requires accessory eyewear extraction with the eyes ROI")
+        if base_sheet is None or presentation is None:
+            raise ValueError("Strict eyewear validation requires a base sheet and a presentation")
 
     # 1. Exact dimensions & RGBA mode
     if isinstance(sheet, Image.Image):
@@ -560,7 +571,23 @@ def validate_sheet(
         eff_ratio = max(face_max_changed_ratio, 0.30) if slot == "accessory" else face_max_changed_ratio
         eff_mae = max(face_max_mae, 35.0) if slot == "accessory" else face_max_mae
 
-        if eyewear and not is_patch:
+        if strict_eyewear and is_patch:
+            try:
+                from .eyewear_layer import check_eyewear_layer
+            except ImportError:  # pragma: no cover - direct CLI invocation
+                from eyewear_layer import check_eyewear_layer  # type: ignore
+            if reg_data is None or eyewear_palette is None:
+                raise ValueError("Strict eyewear validation requires regions and a palette hint")
+            face_errors, face_metrics = check_eyewear_layer(
+                arr,
+                base_arr,
+                presentation or "male",
+                reg_data,
+                eyewear_palette,
+                eyewear_mask,
+                None if eyewear_source is None else to_rgba_array(eyewear_source),
+            )
+        elif eyewear and not is_patch:
             # Same reason as headwear: the registered source still contains
             # Gemini's redraw, so the face is checked on the recomposited patch.
             face_errors, face_metrics = [], {"mode": "eyewear", "checked": "recomposed-patch"}
