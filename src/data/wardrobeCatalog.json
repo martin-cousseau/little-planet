@@ -307,7 +307,10 @@
       ],
       "group": "classic",
       "paletteHint": "#5B6B52",
-      "sheets": {}
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_bottom_olive-joggers_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_bottom_olive-joggers_nb3_4x3.png"
+      }
     },
     {
       "id": "none",
@@ -346,7 +349,10 @@
       ],
       "group": "classic",
       "paletteHint": "#4A4340",
-      "sheets": {}
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_accessory_headset_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_accessory_headset_nb3_4x3.png"
+      }
     },
     {
       "id": "beret",
@@ -358,7 +364,10 @@
       ],
       "group": "classic",
       "paletteHint": "#8E4A49",
-      "sheets": {}
+      "sheets": {
+        "female": "/assets/characters/wardrobe/female_accessory_beret_nb3_4x3.png",
+        "male": "/assets/characters/wardrobe/male_accessory_beret_nb3_4x3.png"
+      }
     },
     {
       "id": "coffee-cup",

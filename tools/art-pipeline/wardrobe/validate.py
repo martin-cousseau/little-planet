@@ -101,6 +101,7 @@ def _check_face_and_hair_preservation(
     pixel_delta_thresh: float,
     max_changed_ratio: float,
     max_mean_mae: float,
+    hat_occlusion: Optional[np.ndarray] = None,
 ) -> tuple[List[str], Dict[str, Any]]:
     """Verify face & head-hair pixels above neckY match the base sheet within tolerance."""
     errors: List[str] = []
@@ -129,6 +130,15 @@ def _check_face_and_hair_preservation(
             if row < 2 and face_box is not None:
                 fx0, fy0, fx1, fy1 = face_box
                 face_region[fy0:fy1, fx0:fx1] = base_cell[fy0:fy1, fx0:fx1, 3] > 128
+
+            if hat_occlusion is not None:
+                # A hat intentionally covers the upper hair. Pixels under the extracted
+                # hat are excluded only above the eyes; the eyes and lower face are
+                # always checked against the base sheet.
+                covered = get_cell(hat_occlusion, row, col)[..., 3] > 0
+                covered &= yy < max(1, neck_y - 16)
+                head_region &= ~covered
+                face_region &= ~covered
 
             eval_mask = head_region | face_region
             total_px = int(np.count_nonzero(eval_mask))
@@ -205,6 +215,7 @@ def validate_sheet(
     face_max_changed_ratio: float = 0.18,
     face_max_mae: float = 28.0,
     require_all_cells: bool = True,
+    hat_occlusion: Optional[np.ndarray] = None,
 ) -> ValidationReport:
     """Validate a 288x576 RGBA sheet (full sheet or extracted region patch).
 
@@ -341,6 +352,7 @@ def validate_sheet(
             pixel_delta_thresh=face_pixel_delta_thresh,
             max_changed_ratio=eff_ratio,
             max_mean_mae=eff_mae,
+            hat_occlusion=hat_occlusion,
         )
         metrics["faceAndHair"] = face_metrics
         errors.extend(face_errors)

@@ -45,6 +45,9 @@ try:
         default_base_sheet_path,
         dilate_4,
         erode_4,
+        binary_open,
+        connected_components,
+        dilate_8,
         flood_fill_mask,
         get_cell,
         hue_in_range,
@@ -73,6 +76,9 @@ except ImportError:  # pragma: no cover - direct CLI invocation
         default_base_sheet_path,
         dilate_4,
         erode_4,
+        binary_open,
+        connected_components,
+        dilate_8,
         flood_fill_mask,
         get_cell,
         hue_in_range,
@@ -640,6 +646,7 @@ def _extract_hair_component_mask(
 
 
 ACCESSORY_ROIS = ("eyes", "head", "torso", "full")
+ACCESSORY_EXTRACTIONS = ("diff", "hat", "headset")
 
 
 def accessory_roi_mask(cell_region: Dict[str, Any], roi: str) -> np.ndarray:
@@ -732,6 +739,92 @@ def extract_accessory_cell(
 
     out = np.zeros_like(reg)
     out[final_mask] = reg[final_mask]
+    return out
+
+
+def _fill_enclosed_holes(mask: np.ndarray) -> np.ndarray:
+    """Return mask plus every region enclosed by it."""
+    padded = np.pad(mask, 1, mode="constant", constant_values=False)
+    seeds = np.zeros_like(padded)
+    seeds[0, 0] = True
+    outside = flood_fill_mask(~padded, seeds, connectivity=4)
+    return (~outside)[1:-1, 1:-1]
+
+
+def extract_hat_cell(
+    reg_cell: np.ndarray,
+    cell_region: Dict[str, Any],
+    palette_hint: str,
+    *,
+    roi_mask: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Extract a solid hat on the crown using its own color.
+
+    A hat covers the top of the head, and its color can be close to the hair beneath it,
+    so a pixel difference leaves holes. Select the connected region matching the hat's
+    palette, keep the component that reaches the crown, and fill its enclosed holes.
+    """
+    reg = to_rgba_array(reg_cell)
+    value = palette_hint.lstrip("#")
+    if len(value) != 6:
+        raise ValueError(f"Invalid hat palette hint: {palette_hint!r}")
+    hint = np.array([[int(value[i : i + 2], 16) for i in (0, 2, 4)]], dtype=np.uint8)
+    hh, hs, hl = (float(a[0]) for a in rgb_to_hsl_numpy(hint))
+    h, s, l = rgb_to_hsl_numpy(reg[..., :3])
+    yy = np.indices((CELL_H, CELL_W))[0]
+    crown = yy < int(cell_region["neckY"]) - 6
+    if roi_mask is not None:
+        crown &= roi_mask
+    alpha = reg[..., 3] > 96
+
+    if hs >= 0.15:
+        hue_distance = np.abs((h - hh + 180.0) % 360.0 - 180.0)
+        color = (hue_distance <= 13.0) & (s >= max(0.15, hs * 0.55)) & (l >= 0.19)
+    else:
+        color = (s <= 0.22) & (np.abs(l - hl) < 0.25)
+    candidates = alpha & crown & color
+
+    # Opening breaks thin connections to similarly colored hair or skin edges.
+    opened = binary_open(candidates, connectivity=8, iterations=1)
+    labels, sizes = connected_components(opened, connectivity=8)
+    out = np.zeros_like(reg)
+    if len(sizes) <= 1:
+        return out
+    top_limit = int(cell_region.get("headTopY", int(cell_region["neckY"]) - 39)) + 8
+    best, best_score = 0, -1.0
+    for k in range(1, len(sizes)):
+        reaches_crown = int(np.where(labels == k)[0].min()) <= top_limit
+        score = float(sizes[k]) * (1.0 if reaches_crown else 0.1)
+        if score > best_score:
+            best, best_score = k, score
+    main = labels == best
+    mask = dilate_8(main) & candidates
+    mask = _fill_enclosed_holes(binary_close(mask, connectivity=8, iterations=2) & alpha)
+    mask &= reg[..., 3] > 32
+    outline = dilate_8(mask) & ~mask & (reg[..., 3] > 64) & crown & (l < 0.30)
+    mask = _fill_enclosed_holes(mask | outline) & (reg[..., 3] > 32) & crown
+    out[mask] = reg[mask]
+    return out
+
+
+def clean_headset_cell(extracted: np.ndarray) -> np.ndarray:
+    """Remove redraw artifacts from a charcoal headset patch.
+
+    Drops warm hair and skin pixels captured by the difference and keeps only the
+    substantial connected parts of the headset (both ear cups and the band).
+    """
+    out = np.zeros_like(extracted)
+    h, s, l = rgb_to_hsl_numpy(extracted[..., :3])
+    warm = hue_in_range(h, 5.0, 45.0) & (s > 0.30) & (l > 0.30)
+    mask = (extracted[..., 3] > 0) & ~warm
+    labels, sizes = connected_components(dilate_8(mask), connectivity=8)
+    components = [mask & (labels == k) for k in range(1, len(sizes))]
+    if not components:
+        return out
+    largest = max(int(c.sum()) for c in components)
+    for comp in components:
+        if int(comp.sum()) >= max(12, largest * 0.12):
+            out[comp] = extracted[comp]
     return out
 
 
@@ -980,6 +1073,8 @@ def extract_region_sheet(
     color_delta_thresh: float = 38.0,
     min_component_pixels: int = 6,
     accessory_roi: str = "full",
+    accessory_extraction: str = "diff",
+    accessory_palette: Optional[str] = None,
 ) -> Image.Image:
     """Extract a slot patch (or full hair sheet) from a registered 288x576 RGBA sheet."""
     if slot not in VALID_EXTRACT_SLOTS:
@@ -1021,6 +1116,19 @@ def extract_region_sheet(
                     min_component_pixels=min_component_pixels,
                     roi_mask=roi_mask,
                 )
+                if accessory_extraction == "hat":
+                    if not accessory_palette:
+                        raise ValueError("hat extraction requires --palette-hint")
+                    acc_cell = extract_hat_cell(
+                        get_cell(reg_arr, row, col),
+                        get_cell_region(roi_regions, presentation, row, col),
+                        accessory_palette,
+                        roi_mask=roi_mask,
+                    )
+                elif accessory_extraction == "headset":
+                    acc_cell = clean_headset_cell(acc_cell)
+                elif accessory_extraction != "diff":
+                    raise ValueError(f"Unsupported accessory extraction: {accessory_extraction!r}")
                 set_cell(out_arr, row, col, acc_cell)
         return Image.fromarray(out_arr, mode="RGBA")
 

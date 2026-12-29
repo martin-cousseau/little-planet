@@ -203,6 +203,8 @@ Each presentation (`male`, `female`) defines 12 per-cell entries in row-major or
   - `full`: the whole cell. This is the default and matches earlier output.
   - The head and torso zones overlap by a few rows around the neck, so an item sitting on the neck line is not cut.
 
+- **Accessory extraction (`--extraction diff|hat|headset`):** The default `diff` compares the generated sheet with the base. `hat` extracts a crown hat such as the beret by the color given in `--palette-hint`, including areas where the hat is similar in color to the hair, and fills enclosed holes. Validation ignores only the upper-head pixels covered by that hat; the eyes and lower face are still checked. `headset` cleans the difference for a neutral charcoal headset, removing warm hair and skin fragments and small detached pieces. Held items should be generated in the base arm pose, because an accessory patch containing a moved arm would also carry the default top's sleeve over every other top.
+
 ## Runtime Compositing: Erase Before Paste
 
 Region patches are opaque only where the generated garment has pixels. A narrower or shorter garment (jeans under a flared skirt, a tee under a longer hem) would otherwise leave the painted base garment visible around the patch.

@@ -808,5 +808,83 @@ class TestEyeRoiAndAdaptiveTopHem(unittest.TestCase):
             self.assertEqual(tuple(int(v) for v in base[y, 47]), BOTTOM_KHAKI)
 
 
+class TestHatExtractionAndValidation(unittest.TestCase):
+    def setUp(self) -> None:
+        self.regions = load_regions()
+        base = make_synthetic_cell(0, 0, hair_color=(139, 78, 76, 255))
+        generated = base.copy()
+        self.hat_color = (142, 74, 73, 255)
+        generated[11:27, 32:64] = self.hat_color
+        generated[11, 32:64] = OUTLINE
+        self.base = np.zeros((SHEET_H, SHEET_W, 4), dtype=np.uint8)
+        self.generated = np.zeros_like(self.base)
+        for row in range(ROWS):
+            for col in range(COLS):
+                set_cell(self.base, row, col, base)
+                set_cell(self.generated, row, col, generated)
+
+    def test_hat_is_solid_even_when_its_color_matches_the_hair(self) -> None:
+        from wardrobe.regions import extract_hat_cell
+
+        region = get_cell_region(self.regions, "male", 0, 0)
+        base = get_cell(self.base, 0, 0).copy()
+        generated = get_cell(self.generated, 0, 0).copy()
+        # Hair nearly identical to the hat must still be covered by the hat.
+        base[13:26, 35:62] = self.hat_color
+        patch = extract_hat_cell(generated, region, "#8E4A49")
+        for y in range(12, 27):
+            for x in range(33, 63):
+                self.assertEqual(tuple(int(v) for v in patch[y, x]), self.hat_color)
+        self.assertEqual(int(patch[28:, :, 3].max()), 0)
+
+    def test_hat_occlusion_does_not_hide_changes_to_the_face(self) -> None:
+        extracted = extract_region_sheet(
+            self.generated,
+            "male",
+            "accessory",
+            regions=self.regions,
+            base_sheet=self.base,
+            accessory_roi="head",
+            accessory_extraction="hat",
+            accessory_palette="#8E4A49",
+        )
+        occlusion = np.asarray(extracted)
+        # Cover more of the head to exceed the normal accessory tolerance.
+        full = self.generated.copy()
+        occ = occlusion.copy()
+        for row in range(ROWS):
+            for col in range(COLS):
+                cell = get_cell(full, row, col).copy()
+                mark = get_cell(occ, row, col).copy()
+                cell[27:33, 32:64] = self.hat_color
+                mark[27:33, 32:64] = self.hat_color
+                set_cell(full, row, col, cell)
+                set_cell(occ, row, col, mark)
+
+        # Contrasting base hair makes the hat's coverage count as a large head change.
+        for row in range(ROWS):
+            for col in range(COLS):
+                base = get_cell(self.base, row, col).copy()
+                base[11:33, 32:64] = (40, 40, 40, 255)
+                set_cell(self.base, row, col, base)
+
+        kwargs = dict(slot="accessory", presentation="male", base_sheet=self.base, regions=self.regions)
+        ordinary = validate_sheet(full, **kwargs)
+        self.assertFalse(ordinary.passed)
+        allowed = validate_sheet(full, hat_occlusion=occ, **kwargs)
+        self.assertEqual(allowed.errors, [])
+
+        altered = full.copy()
+        cell = get_cell(altered, 0, 0).copy()
+        cell[34:48, 36:60] = (20, 180, 60, 255)
+        mark = get_cell(occ, 0, 0).copy()
+        # Even if a faulty mask extends over the face, the face remains validated.
+        mark[34:48, 36:60] = (20, 180, 60, 255)
+        set_cell(altered, 0, 0, cell)
+        set_cell(occ, 0, 0, mark)
+        rejected = validate_sheet(altered, hat_occlusion=occ, **kwargs)
+        self.assertTrue(any("altered beyond tolerance" in e for e in rejected.errors))
+
+
 if __name__ == "__main__":
     unittest.main()

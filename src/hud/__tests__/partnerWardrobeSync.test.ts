@@ -642,8 +642,9 @@ describe('wardrobe preview layers', () => {
     const bottom = idleCell(prefix + '_bottom_' + outfit.bottom + '_nb3_4x3.png');
     const hairFrontUrl = getHairFrontSheetUrl(outfit.hairStyle, presentation);
     const hairFront = hairFrontUrl ? idleCell(hairFrontUrl) : null;
+    const accessory = idleCell(prefix + '_accessory_' + outfit.accessory + '_nb3_4x3.png');
     const dressed = compositeNb3LayerBuffers(
-      { hairBase: source, top, bottom, hairFront },
+      { hairBase: source, top, bottom, hairFront, accessory },
       NB3_CELL_WIDTH,
       NB3_CELL_HEIGHT,
       resolveNb3RecolorPalette(outfit),
@@ -656,7 +657,7 @@ describe('wardrobe preview layers', () => {
     );
     const same = (a: Uint8ClampedArray, b: Uint8ClampedArray, i: number) =>
       [0, 1, 2, 3].every((channel) => a[i + channel] === b[i + channel]);
-    const layers = { skin: 0, hair: 0, top: 0, bottom: 0, shoes: 0 };
+    const layers = { skin: 0, hair: 0, top: 0, bottom: 0, shoes: 0, accessory: 0 };
     let wrong = 0;
     for (let i = 4; i < source.length; i += 4) {
       if (!same(pixels!, dressed, i)) {
@@ -670,7 +671,8 @@ describe('wardrobe preview layers', () => {
       if ((region === 'skin' || region === 'hair') && source[i + 3] !== 0 && same(pixels!, body, i)) {
         layers[region] += 1;
       }
-      if (top[i + 3] === 255 && same(pixels!, top, i)) layers.top += 1;
+      if (accessory[i + 3] === 255 && same(pixels!, accessory, i)) layers.accessory += 1;
+      else if (top[i + 3] === 255 && same(pixels!, top, i)) layers.top += 1;
       else if (bottom[i + 3] === 255 && same(pixels!, bottom, i)) {
         if (y >= 124) layers.shoes += 1;
         else layers.bottom += 1;
@@ -680,7 +682,8 @@ describe('wardrobe preview layers', () => {
     for (const [layer, count] of Object.entries(layers)) {
       expect(count, layer + ' pixels').toBeGreaterThan(80);
     }
-    expect([...pixels!.subarray(0, 4)], 'accessory').toEqual([1, 2, 3, 255]);
+    // The NB3 beret replaces the vector beret, whose marker pixel must not be drawn.
+    expect([...pixels!.subarray(0, 4)], 'vector accessory').toEqual([...dressed.subarray(0, 4)]);
   }
 
   const me: OutfitConfig = {

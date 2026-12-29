@@ -44,7 +44,7 @@ try:
     )
     from .key_and_slice import SliceResult, key_and_slice_sheet
     from .register import RegistrationResult, register_sheet
-    from .regions import ACCESSORY_ROIS, female_skirt_flare_mask, replace_legacy_top_remnants, build_cell_region_mask, extract_region_sheet, get_cell_region, load_regions
+    from .regions import ACCESSORY_EXTRACTIONS, ACCESSORY_ROIS, female_skirt_flare_mask, replace_legacy_top_remnants, build_cell_region_mask, extract_region_sheet, get_cell_region, load_regions
     from .validate import ValidationReport, validate_sheet
 except ImportError:  # pragma: no cover - direct CLI invocation
     from catalog import load_catalog, save_catalog, upsert_item  # type: ignore
@@ -69,7 +69,7 @@ except ImportError:  # pragma: no cover - direct CLI invocation
     )
     from key_and_slice import SliceResult, key_and_slice_sheet  # type: ignore
     from register import RegistrationResult, register_sheet  # type: ignore
-    from regions import ACCESSORY_ROIS, female_skirt_flare_mask, replace_legacy_top_remnants, build_cell_region_mask, extract_region_sheet, get_cell_region, load_regions  # type: ignore
+    from regions import ACCESSORY_EXTRACTIONS, ACCESSORY_ROIS, female_skirt_flare_mask, replace_legacy_top_remnants, build_cell_region_mask, extract_region_sheet, get_cell_region, load_regions  # type: ignore
     from validate import ValidationReport, validate_sheet  # type: ignore
 
 CLI_SLOTS = ("top", "bottom", "accessory", "shoes", "hair", "hair-sheet", "hair_front")
@@ -367,6 +367,7 @@ def run_pipeline(
     extend_below: int = 0,
     hair_front_output: Optional[Path] = None,
     accessory_roi: str = "full",
+    accessory_extraction: str = "diff",
     repo_root: Path = REPO_ROOT,
 ) -> PipelineResult:
     """Execute the complete NB3 wardrobe/hair processing pipeline."""
@@ -376,6 +377,11 @@ def run_pipeline(
         raise ValueError(f"Unsupported slot: {slot!r}; expected one of {CLI_SLOTS}")
     if group not in VALID_GROUPS:
         raise ValueError(f"Unsupported group: {group!r}; expected one of {VALID_GROUPS}")
+
+    if accessory_extraction not in ACCESSORY_EXTRACTIONS:
+        raise ValueError(f"Unsupported accessory extraction: {accessory_extraction!r}")
+    if accessory_extraction != "diff" and slot != "accessory":
+        raise ValueError("--extraction hat|headset is only valid for --slot accessory")
 
     resolved_base = base_sheet_path or default_base_sheet_path(presentation, repo_root)
     resolved_output = output_path or default_output_path(presentation, slot, item_id, repo_root)
@@ -400,6 +406,8 @@ def run_pipeline(
         over_waist=over_waist,
         extend_below=extend_below,
         accessory_roi=accessory_roi,
+        accessory_extraction=accessory_extraction,
+        accessory_palette=palette_hint,
     )
 
     # 4. Build re-composited preview on base sheet
@@ -413,6 +421,7 @@ def run_pipeline(
     )
 
     # 5. Validate full registered sheet and final extracted output
+    hat_occlusion = to_rgba_array(extracted) if accessory_extraction == "hat" else None
     full_val = validate_sheet(
         reg_res.sheet,
         slot=slot,
@@ -420,6 +429,7 @@ def run_pipeline(
         base_sheet=base_img,
         regions=reg_data,
         is_patch=False,
+        hat_occlusion=hat_occlusion,
         foot_tolerance=foot_tolerance,
         require_all_cells=True,
     )
@@ -433,6 +443,7 @@ def run_pipeline(
             base_sheet=base_img,
             regions=reg_data,
             is_patch=True,
+            hat_occlusion=hat_occlusion,
             foot_tolerance=foot_tolerance,
             require_all_cells=(slot not in ("accessory", "hair_front")),
         )
@@ -599,6 +610,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--extraction",
+        choices=ACCESSORY_EXTRACTIONS,
+        default="diff",
+        help=(
+            "Accessory slot only: diff against the base (default), hat extracted by its "
+            "--palette-hint color on the crown, or headset cleaned to its neutral ear cups and band"
+        ),
+    )
+    parser.add_argument(
         "--hair-front-output",
         type=Path,
         default=None,
@@ -633,6 +653,7 @@ def main(argv: List[str] | None = None) -> int:
         extend_below=args.extend_below,
         hair_front_output=args.hair_front_output,
         accessory_roi=args.roi,
+        accessory_extraction=args.extraction,
     )
 
     summary = result.registration.summary()
