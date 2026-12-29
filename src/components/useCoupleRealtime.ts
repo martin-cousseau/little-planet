@@ -386,18 +386,30 @@ export function useCoupleRealtime(
       }
     }
 
-    // Timers sleep with the phone, so the token can be stale after waking up.
+    // Timers sleep with the phone, so both the token and socket can be stale after waking up
+    // or returning from bfcache.
+    function onResume() {
+      next.verifyConnection();
+      void authorize();
+    }
+
     function onVisible() {
-      if (document.visibilityState === 'visible') void authorize();
+      if (document.visibilityState === 'visible') onResume();
+    }
+
+    function onPageShow(event: PageTransitionEvent) {
+      if (event.persisted) onResume();
     }
 
     store().setConnectionStatus('connecting');
     void authorize();
     document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('pageshow', onPageShow);
     return () => {
       active = false;
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('pageshow', onPageShow);
       lastSeen.stop();
       if (lastSeenRef.current === lastSeen) lastSeenRef.current = null;
       usePetStore.getState().attachRealtime(null);

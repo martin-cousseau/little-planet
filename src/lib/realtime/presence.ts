@@ -29,6 +29,23 @@ export const MOVE_MIN_INTERVAL_MS = 1000 / MOVE_BROADCAST_HZ;
 export const CHAT_MAX_LENGTH = 140;
 export const EPHEMERAL_TTL_MS = 6000;
 
+/**
+ * Supabase Realtime allows 5 Presence operations per 30 s before closing the channel
+ * (`ClientPresenceRateLimitReached`). Cap at 4 per 31 s so client-to-server latency
+ * jitter cannot push a 5th call into the server's 30 s window.
+ */
+export const PRESENCE_TRACK_MAX_PER_WINDOW = 4;
+export const PRESENCE_TRACK_WINDOW_MS = 31_000;
+
+/** Timeout waiting for a heartbeat reply on resume before forcing a reconnect. */
+export const HEARTBEAT_PROBE_TIMEOUT_MS = 2_000;
+
+/** Backoff schedule when the server closes our world channel (`phx_close`). */
+const WORLD_REOPEN_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000] as const;
+
+/** Channel must stay subscribed this long before consecutive server-close backoff resets. */
+const WORLD_STABLE_RESET_MS = 10_000;
+
 export interface PresenceStatePayload {
   userId: string;
   displayName: string;
@@ -319,6 +336,13 @@ export class CoupleRealtimeManager {
   private wardrobeChannel: RealtimeChannel | null = null;
   private status: ConnectionStatus = 'offline-demo';
   private isDemoSession = false;
+  private wantedConnected = false;
+  private reopenTimer: ReturnType<typeof setTimeout> | null = null;
+  private reopenAttempts = 0;
+  private stableTimer: ReturnType<typeof setTimeout> | null = null;
+  private trackTimer: ReturnType<typeof setTimeout> | null = null;
+  private trackedAt: number[] = [];
+  private probeTimer: ReturnType<typeof setTimeout> | null = null;
 
   // 12 Hz outgoing movement throttle state
   private moveSeq = 0;
@@ -444,9 +468,20 @@ export class CoupleRealtimeManager {
    * Update the in-memory Realtime auth JWT without touching browser storage.
    */
   setAccessToken(token: string): void {
+    const previous = this.accessToken;
     this.accessToken = token;
     if (this.client) {
       void this.client.realtime.setAuth(token);
+      if (
+        token !== previous &&
+        this.wantedConnected &&
+        !this.isDemoSession &&
+        this.channel === null &&
+        this.reopenTimer === null
+      ) {
+        this.reopenAttempts = 0;
+        this.openWorldChannel(this.client);
+      }
     }
   }
 
@@ -467,12 +502,14 @@ export class CoupleRealtimeManager {
     this.cleanupChannel();
 
     if (this.shouldUseDemoFallback()) {
+      this.wantedConnected = false;
       this.isDemoSession = true;
       this.status = 'offline-demo';
       this.callbacks.onStatusChange?.('offline-demo');
       return;
     }
 
+    this.wantedConnected = true;
     this.isDemoSession = false;
     this.setStatus('connecting');
 
@@ -486,6 +523,11 @@ export class CoupleRealtimeManager {
           params: {
             eventsPerSecond: 20,
           },
+          heartbeatCallback: (status) => {
+            if (status === 'ok' || status === 'timeout' || status === 'error') {
+              this.clearProbe();
+            }
+          },
         },
       });
     }
@@ -494,8 +536,15 @@ export class CoupleRealtimeManager {
       void this.client.realtime.setAuth(this.accessToken);
     }
 
-    const channelName = this.getChannelName();
-    const channel = this.client.channel(channelName, {
+    this.openWorldChannel(this.client);
+    this.subscribeWardrobeChanges();
+  }
+
+  private openWorldChannel(client: SupabaseClient): void {
+    if (!this.wantedConnected || this.isDemoSession || this.client !== client) return;
+    if (this.channel !== null) return;
+
+    const channel = client.channel(this.getChannelName(), {
       config: {
         broadcast: { self: false },
         presence: { key: this.userId },
@@ -503,20 +552,24 @@ export class CoupleRealtimeManager {
     });
 
     channel.on('presence', { event: 'sync' }, () => {
+      if (this.channel !== channel) return;
       this.emitPartnerPresenceFromChannel(channel);
     });
 
     channel.on('presence', { event: 'join' }, ({ key }) => {
+      if (this.channel !== channel) return;
       this.emitPartnerPresenceFromChannel(channel);
       // Nobody broadcasts while standing still, so tell the newcomer where we are.
       if (key !== this.userId) this.resendMove();
     });
 
     channel.on('presence', { event: 'leave' }, () => {
+      if (this.channel !== channel) return;
       this.emitPartnerPresenceFromChannel(channel);
     });
 
     channel.on('broadcast', { event: 'move' }, ({ payload }) => {
+      if (this.channel !== channel) return;
       const move = payload as Partial<MoveBroadcastPayload> | undefined;
       if (!move || move.userId === this.userId) return;
       if (
@@ -547,6 +600,7 @@ export class CoupleRealtimeManager {
     });
 
     channel.on('broadcast', { event: 'chat' }, ({ payload }) => {
+      if (this.channel !== channel) return;
       const chat = payload as Partial<ChatBroadcastPayload> | undefined;
       if (!chat || chat.userId === this.userId) return;
       if (chat.worldId !== undefined && (typeof chat.worldId !== 'string' || chat.worldId !== this.worldId)) {
@@ -577,6 +631,7 @@ export class CoupleRealtimeManager {
     });
 
     channel.on('broadcast', { event: 'outfit' }, ({ payload }) => {
+      if (this.channel !== channel) return;
       const change = payload as Partial<OutfitBroadcastPayload> | undefined;
       if (!change || change.userId === this.userId) return;
       if (
@@ -593,6 +648,7 @@ export class CoupleRealtimeManager {
     });
 
     channel.on('broadcast', { event: 'emote' }, ({ payload }) => {
+      if (this.channel !== channel) return;
       const emote = payload as Partial<EmoteBroadcastPayload> | undefined;
       if (!emote || emote.userId === this.userId) return;
       if (
@@ -615,6 +671,7 @@ export class CoupleRealtimeManager {
     });
 
     channel.on('broadcast', { event: 'interaction' }, ({ payload }) => {
+      if (this.channel !== channel) return;
       const parsed = parseInteractionPayload(payload);
       if (!parsed) return;
       if (parsed.fromUserId === this.userId) return;
@@ -625,22 +682,93 @@ export class CoupleRealtimeManager {
     this.channel = channel;
 
     channel.subscribe((subscribeStatus) => {
+      // Ignore lifecycle events from a channel we already closed or replaced.
+      if (this.channel !== channel) return;
+
       if (subscribeStatus === 'SUBSCRIBED') {
+        this.clearProbe();
         this.setStatus('connected');
-        void channel.track(this.localPresence);
+        this.scheduleStableReset(channel);
+        this.clearTrackTimer();
+        // Announce presence immediately on every (re)join so partners see us as "Here"
+        // without waiting for an outfit-throttle window.
+        this.trackPresence({ immediate: true });
       } else if (
         subscribeStatus === 'CHANNEL_ERROR' ||
         subscribeStatus === 'TIMED_OUT'
       ) {
+        this.clearProbe();
+        this.clearStableTimer();
         this.setStatus('error');
       } else if (subscribeStatus === 'CLOSED') {
-        if (!this.isDemoSession) {
-          this.setStatus('offline-demo');
-        }
+        this.clearProbe();
+        this.clearStableTimer();
+        this.clearTrackTimer();
+        this.channel = null;
+        this.setStatus('error');
+        // The server ended the channel (`phx_close`). Phoenix only auto-rejoins after
+        // errors, not after closes, so reopen with bounded backoff.
+        this.scheduleWorldReopen(client);
       }
     });
+  }
 
-    this.subscribeWardrobeChanges();
+  private scheduleStableReset(channel: RealtimeChannel): void {
+    this.clearStableTimer();
+    if (this.reopenAttempts === 0) return;
+    this.stableTimer = setTimeout(() => {
+      this.stableTimer = null;
+      if (this.channel === channel && this.status === 'connected') {
+        this.reopenAttempts = 0;
+      }
+    }, WORLD_STABLE_RESET_MS);
+  }
+
+  private scheduleWorldReopen(client: SupabaseClient): void {
+    if (!this.wantedConnected || this.isDemoSession || this.client !== client) return;
+    if (this.reopenTimer !== null) return;
+    const delay = WORLD_REOPEN_DELAYS_MS[this.reopenAttempts];
+    if (delay === undefined) {
+      // Stop auto-reopening after consecutive rapid server closes to avoid a rejoin loop.
+      // A later resume (verifyConnection) or fresh token can still recover cleanly.
+      return;
+    }
+    this.reopenAttempts += 1;
+    this.reopenTimer = setTimeout(() => {
+      this.reopenTimer = null;
+      this.openWorldChannel(client);
+    }, delay);
+  }
+
+  /**
+   * Sends local Presence metadata while staying beneath Supabase's 5 calls / 30 s limit.
+   * When the budget is full, coalesces updates and sends only the newest `localPresence`
+   * once room opens up. Live outfit changes still go out immediately via broadcast.
+   */
+  private trackPresence(options?: { immediate?: boolean }): void {
+    if (!this.channel || this.status !== 'connected') return;
+    const immediate = options?.immediate === true;
+    const at = Date.now();
+    this.trackedAt = this.trackedAt
+      .map((time) => (time > at ? at : time))
+      .filter((time) => at - time < PRESENCE_TRACK_WINDOW_MS);
+
+    if (!immediate) {
+      if (this.trackTimer !== null) return;
+      if (this.trackedAt.length >= PRESENCE_TRACK_MAX_PER_WINDOW) {
+        const elapsed = Math.max(0, at - this.trackedAt[0]!);
+        const delay = Math.max(1, PRESENCE_TRACK_WINDOW_MS - elapsed);
+        this.trackTimer = setTimeout(() => {
+          this.trackTimer = null;
+          this.trackPresence();
+        }, delay);
+        return;
+      }
+    }
+
+    this.clearTrackTimer();
+    this.trackedAt.push(at);
+    void this.channel.track(this.localPresence);
   }
 
   private subscribeWardrobeChanges(): void {
@@ -794,7 +922,7 @@ export class CoupleRealtimeManager {
   }
 
   /**
-   * Update local Presence metadata (outfit, activity, displayName) and track immediately.
+   * Update local Presence metadata (outfit, activity, displayName) and track it within the rate limit.
    */
   updatePresence(
     partial: Partial<Omit<PresenceStatePayload, 'userId'>>,
@@ -805,9 +933,7 @@ export class CoupleRealtimeManager {
       outfit: partial.outfit ? { ...partial.outfit } : this.localPresence.outfit,
     };
 
-    if (this.channel && this.status === 'connected') {
-      void this.channel.track(this.localPresence);
-    }
+    this.trackPresence();
   }
 
   /**
@@ -1004,9 +1130,49 @@ export class CoupleRealtimeManager {
   }
 
   /**
+   * Checks connection health when the tab/app returns to the foreground or restores from
+   * bfcache. Reopens the world channel if the server closed it, or probes an open-looking
+   * socket so a half-open dead connection reconnects within a few seconds instead of
+   * waiting for the 25 s heartbeat cycle.
+   */
+  verifyConnection(): void {
+    if (!this.wantedConnected || this.isDemoSession || !this.client) return;
+
+    if (this.channel === null) {
+      if (this.reopenTimer !== null && this.reopenAttempts <= 1) return;
+      this.clearReopenTimer();
+      this.reopenAttempts = 0;
+      this.openWorldChannel(this.client);
+      return;
+    }
+
+    // The library reconnects a socket it knows is closed by itself on visibilitychange and
+    // pageshow. Connecting here as well would only race with that.
+    const realtime = this.client.realtime;
+    if (!realtime.isConnected() || this.probeTimer !== null) return;
+
+    // Phoenix treats a second heartbeat before the first reply as a dead socket. So reuse a
+    // heartbeat that is already in flight, and stop the regular one from firing mid-probe
+    // (the library schedules it again after the reply or the reconnect).
+    if (!realtime.pendingHeartbeatRef) {
+      clearTimeout(realtime.heartbeatTimer);
+      void realtime.sendHeartbeat();
+    }
+    const probedRef = realtime.pendingHeartbeatRef;
+    this.probeTimer = setTimeout(() => {
+      this.probeTimer = null;
+      if (!realtime.isConnected() || realtime.pendingHeartbeatRef !== probedRef) return;
+      // Sending a heartbeat while one is still unanswered triggers Phoenix's
+      // heartbeatTimeout(), tearing down the dead socket and scheduling a reconnect.
+      void realtime.sendHeartbeat();
+    }, HEARTBEAT_PROBE_TIMEOUT_MS);
+  }
+
+  /**
    * Disconnect from Realtime, cancel any pending move flushes, and clear demo partner state.
    */
   disconnect(): void {
+    this.wantedConnected = false;
     this.clearMoveThrottleState();
     this.cleanupChannel();
 
@@ -1032,14 +1198,49 @@ export class CoupleRealtimeManager {
     this.lastSentMoveAt = null;
   }
 
+  private clearReopenTimer(): void {
+    if (this.reopenTimer !== null) {
+      clearTimeout(this.reopenTimer);
+      this.reopenTimer = null;
+    }
+  }
+
+  private clearStableTimer(): void {
+    if (this.stableTimer !== null) {
+      clearTimeout(this.stableTimer);
+      this.stableTimer = null;
+    }
+  }
+
+  private clearTrackTimer(): void {
+    if (this.trackTimer !== null) {
+      clearTimeout(this.trackTimer);
+      this.trackTimer = null;
+    }
+  }
+
+  private clearProbe(): void {
+    if (this.probeTimer !== null) {
+      clearTimeout(this.probeTimer);
+      this.probeTimer = null;
+    }
+  }
+
   private cleanupChannel(): void {
-    if (this.channel && this.client) {
-      void this.client.removeChannel(this.channel);
-    }
+    this.clearProbe();
+    this.clearReopenTimer();
+    this.clearStableTimer();
+    this.clearTrackTimer();
+    this.reopenAttempts = 0;
+    const channel = this.channel;
     this.channel = null;
-    if (this.wardrobeChannel && this.client) {
-      void this.client.removeChannel(this.wardrobeChannel);
+    if (channel && this.client) {
+      void this.client.removeChannel(channel);
     }
+    const wardrobeChannel = this.wardrobeChannel;
     this.wardrobeChannel = null;
+    if (wardrobeChannel && this.client) {
+      void this.client.removeChannel(wardrobeChannel);
+    }
   }
 }
