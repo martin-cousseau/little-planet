@@ -379,7 +379,10 @@
       ],
       "group": "classic",
       "paletteHint": "#EAE0D0",
-      "sheets": {}
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_accessory_coffee-cup_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_accessory_coffee-cup_nb3_4x3.png"
+      }
     },
     {
       "id": "scarf",
@@ -660,6 +663,34 @@
       "sheets": {
         "male": "/assets/characters/wardrobe/male_accessory_draped-gym-towel_nb3_4x3.png",
         "female": "/assets/characters/wardrobe/female_accessory_draped-gym-towel_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "painters-thumb-palette",
+      "slot": "accessory",
+      "label": "Painter's Thumb Palette",
+      "presentations": [
+        "male"
+      ],
+      "group": "creative",
+      "paletteHint": "#D4A977",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_accessory_painters-thumb-palette_nb3_4x3.png"
+      }
+    },
+    {
+      "id": "manuscript-satchel",
+      "slot": "accessory",
+      "label": "Manuscript Satchel",
+      "presentations": [
+        "male",
+        "female"
+      ],
+      "group": "creative",
+      "paletteHint": "#8E5738",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_accessory_manuscript-satchel_nb3_4x3.png",
+        "female": "/assets/characters/wardrobe/female_accessory_manuscript-satchel_nb3_4x3.png"
       }
     }
   ],

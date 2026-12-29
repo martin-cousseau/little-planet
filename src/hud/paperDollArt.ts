@@ -1194,4 +1194,42 @@ k444444k
 ..kkkk........kkkk
 `,
   },
+  'painters-thumb-palette': {
+    x: 18,
+    y: 40,
+    rows: `
+...kkkkk
+.kk55554kk
+k5545e5544k
+k545v5e545k
+k554545v54k
+k4554e5543k
+.k44555443k
+..kk6kkkkk
+...k66k
+...k65k
+...kkk
+`,
+  },
+  'manuscript-satchel': {
+    x: 16,
+    y: 34,
+    rows: `
+.qr
+.qr.
+..qr
+..qr
+...qr
+...qr
+....qr
+kkkkkkqr
+k444444kq
+k4555544k
+k45kk554k
+k4555e54k
+k4444444k
+k4333333k
+.kkkkkkk
+`,
+  },
 };

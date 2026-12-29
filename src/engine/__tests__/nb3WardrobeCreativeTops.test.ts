@@ -76,8 +76,12 @@ describe('creative patchwork cardi and folk braided jacket', () => {
     }
   }
 
-  it('does not register the manuscript satchel', () => {
-    expect(getLayerSheetUrl('accessory', 'manuscript-satchel', 'male')).toBeNull();
-    expect(getLayerSheetUrl('accessory', 'manuscript-satchel', 'female')).toBeNull();
+  it('registers the cleaned manuscript satchel sheets', () => {
+    expect(getLayerSheetUrl('accessory', 'manuscript-satchel', 'male')).toBe(
+      '/assets/characters/wardrobe/male_accessory_manuscript-satchel_nb3_4x3.png',
+    );
+    expect(getLayerSheetUrl('accessory', 'manuscript-satchel', 'female')).toBe(
+      '/assets/characters/wardrobe/female_accessory_manuscript-satchel_nb3_4x3.png',
+    );
   });
 });

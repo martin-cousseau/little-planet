@@ -646,7 +646,7 @@ def _extract_hair_component_mask(
 
 
 ACCESSORY_ROIS = ("eyes", "head", "neck", "shoulder", "torso", "full")
-ACCESSORY_EXTRACTIONS = ("diff", "hat", "headset", "scarf", "camera", "ukulele")
+ACCESSORY_EXTRACTIONS = ("diff", "hat", "headset", "scarf", "camera", "ukulele", "held")
 
 
 def accessory_roi_mask(cell_region: Dict[str, Any], roi: str) -> np.ndarray:
@@ -687,6 +687,90 @@ def accessory_roi_mask(cell_region: Dict[str, Any], roi: str) -> np.ndarray:
             region &= ~((xx >= x0) & (xx <= x1) & (yy >= y0) & (yy < min(y1, neck_y - 2)))
         return region
     return yy >= max(0, neck_y - overlap - 2)
+
+
+HELD_MATCH_RADIUS = 2
+HELD_MATCH_DISTANCE = 30.0
+HELD_MIN_UNEXPLAINED_PIXELS = 20
+HELD_MIN_UNEXPLAINED_SHARE = 0.5
+HELD_SHARE_MIN_UNEXPLAINED_PIXELS = 12
+
+
+def _shift_cell(img: np.ndarray, dy: int, dx: int) -> np.ndarray:
+    """Translate a cell by (dy, dx), filling vacated pixels with transparent black."""
+    out = np.zeros_like(img)
+    h, w = img.shape[:2]
+    ys_dst = slice(max(0, dy), min(h, h + dy))
+    ys_src = slice(max(0, -dy), min(h, h - dy))
+    xs_dst = slice(max(0, dx), min(w, w + dx))
+    xs_src = slice(max(0, -dx), min(w, w - dx))
+    out[ys_dst, xs_dst] = img[ys_src, xs_src]
+    return out
+
+
+def _local_base_distance(patch_cell: np.ndarray, base_cell: np.ndarray, radius: int) -> np.ndarray:
+    """Distance from each patch pixel to the closest opaque base pixel within radius.
+
+    A small neighbourhood absorbs the 1-2 px local redraw that Gemini applies to
+    hair, hands and shoes, so a redrawn body pixel still counts as explained by
+    the base even though it no longer matches the base pixel at the same spot.
+    """
+    patch_rgb = patch_cell[..., :3].astype(np.float32)
+    best = np.full(patch_cell.shape[:2], np.inf, dtype=np.float32)
+    for dy in range(-radius, radius + 1):
+        for dx in range(-radius, radius + 1):
+            shifted = _shift_cell(base_cell, dy, dx)
+            dist = np.linalg.norm(patch_rgb - shifted[..., :3].astype(np.float32), axis=-1)
+            dist = np.where(shifted[..., 3] > 64, dist, np.inf)
+            best = np.minimum(best, dist)
+    return best
+
+
+def clean_held_accessory_cell(
+    patch_cell: np.ndarray,
+    base_cell: np.ndarray,
+    *,
+    radius: int = HELD_MATCH_RADIUS,
+    match_distance: float = HELD_MATCH_DISTANCE,
+    min_unexplained_pixels: int = HELD_MIN_UNEXPLAINED_PIXELS,
+    min_unexplained_share: float = HELD_MIN_UNEXPLAINED_SHARE,
+    share_min_unexplained_pixels: int = HELD_SHARE_MIN_UNEXPLAINED_PIXELS,
+) -> np.ndarray:
+    """Drop body fragments that a pixel diff keeps in a hand-held or hip accessory patch.
+
+    Gemini redraws hair strands, hands and shoes slightly even when the pose is
+    registered exactly, and the pixel diff then keeps those redrawn body pixels as
+    stray fragments. Those fragments form their own connected components whose
+    pixels are almost all explained by nearby base pixels. A real accessory, and
+    the hand holding it, is mostly unexplained.
+
+    A component is kept when its unexplained pixel count reaches
+    min_unexplained_pixels, or when its unexplained share reaches
+    min_unexplained_share and it still has at least share_min_unexplained_pixels
+    unexplained pixels. The count rule keeps a bag or strap piece that shares
+    colours with the clothes behind it, and the share rule keeps a small but
+    clearly new piece. The kept component includes the gripping hand, which is
+    drawn above the sleeve.
+    """
+    patch = to_rgba_array(patch_cell)
+    base = to_rgba_array(base_cell)
+    mask = patch[..., 3] > 0
+    if not np.any(mask):
+        return np.zeros_like(patch)
+    explained = mask & (_local_base_distance(patch, base, radius) < match_distance)
+    labels, sizes = connected_components(mask, connectivity=8)
+    keep = np.zeros_like(mask)
+    for label in range(1, len(sizes)):
+        component = labels == label
+        unexplained = int(np.count_nonzero(component & ~explained))
+        share = unexplained / float(sizes[label])
+        if unexplained >= min_unexplained_pixels or (
+            unexplained >= share_min_unexplained_pixels and share >= min_unexplained_share
+        ):
+            keep |= component
+    out = np.zeros_like(patch)
+    out[keep] = patch[keep]
+    return out
 
 
 def extract_accessory_cell(
@@ -1201,6 +1285,11 @@ def extract_region_sheet(
                     )
                 elif accessory_extraction == "headset":
                     acc_cell = clean_headset_cell(acc_cell)
+                elif accessory_extraction == "held":
+                    acc_cell = clean_held_accessory_cell(
+                        acc_cell,
+                        get_cell(base_arr, row, col),
+                    )
                 elif accessory_extraction != "diff":
                     raise ValueError(f"Unsupported accessory extraction: {accessory_extraction!r}")
                 set_cell(out_arr, row, col, acc_cell)
