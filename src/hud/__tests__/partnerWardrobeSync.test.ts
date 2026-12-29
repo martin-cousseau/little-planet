@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { inflateSync } from 'node:zlib';
-import { createElement } from 'react';
+import { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -520,8 +520,7 @@ describe('WardrobeSheet partner reactivity & Avatar style toggle', () => {
       expect(pendingLoads.has(wavyUrl)).toBe(true);
 
       // Once wavy-long finishes decoding, preview re-renders automatically with wavy-long.
-      pendingLoads.get(wavyUrl)!.resolve();
-      await new Promise((r) => setTimeout(r, 10));
+      await act(async () => pendingLoads.get(wavyUrl)!.resolve());
       expect(preview()?.style.backgroundImage).toContain(expectedWavyData);
 
       // Selecting High Bun triggers loading male_high_bun and updates preview once decoded.
@@ -533,10 +532,10 @@ describe('WardrobeSheet partner reactivity & Avatar style toggle', () => {
 
       const highBunUrl = '/assets/characters/hair/male_high_bun_nb3_4x3.png';
       const expectedHighBunData = `data:image/png;base64,${Buffer.from(highBunUrl).toString('base64')}`;
+      expect(preview()?.style.backgroundImage).toContain(highBunUrl);
       expect(pendingLoads.has(highBunUrl)).toBe(true);
 
-      pendingLoads.get(highBunUrl)!.resolve();
-      await new Promise((r) => setTimeout(r, 10));
+      await act(async () => pendingLoads.get(highBunUrl)!.resolve());
       expect(preview()?.style.backgroundImage).toContain(expectedHighBunData);
       expect(preview()?.getAttribute('data-nb3-character')).toBe('male');
     } finally {
