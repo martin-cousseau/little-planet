@@ -1,5 +1,5 @@
 import {
-  applyOps, changedKeys, furnitureKey, opKey, revisionOf, withBaseRevision, type LayoutOp, type LayoutState,
+  applyOps, changedKeys, opKey, revisionOf, withBaseRevision, type LayoutOp, type LayoutState,
 } from '@/engine/layout/ops';
 import { isNotConfigured, RequestError } from '@/lib/supabase/client';
 import { commitLayoutOps, fetchLayoutSnapshot, layoutRejection } from '@/lib/supabase/worldLayout';
@@ -7,12 +7,12 @@ import { createSyncQueue, newId, syncMessage } from '../shared/sync';
 import { REFUSALS } from './layoutCommit';
 import type { LayoutPlacement, LayoutSnapshot } from './layoutContracts';
 
-export type FurnitureOp = LayoutOp<LayoutPlacement>;
+type ArrangeOp = LayoutOp<LayoutPlacement>;
 type FurnitureLayout = LayoutState<LayoutPlacement>;
 
 interface Mutation {
   id: string;
-  ops: readonly FurnitureOp[];
+  ops: readonly ArrangeOp[];
 }
 
 export interface LayoutSyncEvents {
@@ -57,7 +57,8 @@ function dependents(failed: Mutation, later: readonly Mutation[]): Mutation[] {
   return later.filter(({ ops }) => {
     const depends = ops.some((op) => {
       const host = op.kind === 'furniture.insert' ? op.item.host_key
-        : op.kind === 'furniture.update' ? op.patch.host_key : null;
+        : op.kind === 'furniture.update' ? op.patch.host_key
+          : op.kind === 'object.set' ? op.position.host_key : null;
       return keys.has(opKey(op)) || (host != null && keys.has(host));
     });
     if (depends) for (const op of ops) keys.add(opKey(op));
@@ -66,7 +67,7 @@ function dependents(failed: Mutation, later: readonly Mutation[]): Mutation[] {
 }
 
 /**
- * Keeps the furniture of one world in step with the server, for one player.
+ * Keeps the layout of one world in step with the server, for one player.
  *
  * An edit shows at once and is sent in the background, one after another. What is
  * shown is always worked out anew from the last confirmed layout, so an edit that
@@ -100,7 +101,7 @@ export class LayoutSync {
   }
 
   /** Shows an edit, and saves it in the background. Returns its mutation id. */
-  commit(ops: readonly FurnitureOp[]): string {
+  commit(ops: readonly ArrangeOp[]): string {
     const mutation: Mutation = { id: newId(), ops };
     this.pending = [...this.pending, mutation];
     if (this.worldId === null) this.settleLocally();
@@ -232,11 +233,4 @@ export class LayoutSync {
     // An edit without an answer may have been saved all the same.
     if (!rejection) await this.load(true);
   }
-}
-
-/** The furniture that an operation is about, before or after it. */
-export function subjectOf(op: FurnitureOp, layout: FurnitureLayout): LayoutPlacement | undefined {
-  if (op.kind === 'furniture.insert') return op.item;
-  const key = opKey(op);
-  return layout.furniture.find(({ id }) => furnitureKey(id) === key);
 }

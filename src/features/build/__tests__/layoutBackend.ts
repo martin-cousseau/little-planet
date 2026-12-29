@@ -23,6 +23,13 @@ export const placed = (patch: Partial<LayoutPlacement> & { id: string }): Layout
 
 type RpcBody = Record<string, unknown>;
 
+/** The columns of an operation. */
+function withoutKind<Op extends { op: string }>(op: Op): Omit<Op, 'op'> {
+  const columns: Partial<Op> = { ...op };
+  delete columns.op;
+  return columns as Omit<Op, 'op'>;
+}
+
 /**
  * The part of 020_world_layouts.sql that the route relies on, in memory. What
  * PostgreSQL really does is covered by supabase/tests/world_layouts.sql.
@@ -78,19 +85,35 @@ export class FakeDatabase {
       return this.snapshot(body.p_mutation_id);
     }
     if (body.p_expected_revision !== this.revision) throw new Error('LAYOUT_REVISION_CHANGED');
-    this.change((furniture, layout_revision) => {
-      let rows = furniture;
-      for (const { op, ...fields } of body.p_ops as LayoutSqlOp[]) {
-        if (op === 'furniture.insert') rows = [...rows, placed({ ...fields, layout_revision })];
-        else if (op === 'furniture.delete') rows = rows.filter(({ id }) => id !== fields.id);
-        else rows = rows.map((row) => (row.id === fields.id ? { ...row, ...fields, layout_revision } : row));
-      }
-      return rows;
-    });
+    this.change((furniture, revision) =>
+      (body.p_ops as LayoutSqlOp[]).reduce((rows, op) => this.apply(rows, op, revision), furniture));
     this.receipts.set(body.p_mutation_id as string, {
       revision: this.revision, ops: JSON.stringify(body.p_ops),
     });
     return this.snapshot(body.p_mutation_id);
+  }
+
+  private apply(rows: LayoutPlacement[], op: LayoutSqlOp, revision: number): LayoutPlacement[] {
+    switch (op.op) {
+      case 'furniture.insert': {
+        return [...rows, placed({ ...withoutKind(op), layout_revision: revision })];
+      }
+      case 'furniture.update': {
+        const { id, ...fields } = withoutKind(op);
+        const away = fields.stored ? { host_key: null, host_x: null, host_y: null } : {};
+        return rows.map((row) => (row.id === id ? { ...row, ...fields, ...away, layout_revision: revision } : row));
+      }
+      case 'furniture.delete': return rows.filter(({ id }) => id !== op.id);
+      default: {
+        const { object_id } = op;
+        if (this.deletedObjectIds.includes(object_id)) throw new Error('LAYOUT_OBJECT_DELETED');
+        const others = this.objects.filter((object) => object.object_id !== object_id);
+        if (op.op === 'object.set') {
+          this.objects = [...others, { ...withoutKind(op), revision, state: 'placed' }];
+        } else this.objects = [...others, { object_id, revision, state: op.op === 'object.store' ? 'stored' : 'default' }];
+        return rows;
+      }
+    }
   }
 
   get commits() {

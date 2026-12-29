@@ -98,6 +98,7 @@ declare
   v_table uuid := gen_random_uuid();
   v_lamp uuid := gen_random_uuid();
   v_chair uuid := gen_random_uuid();
+  v_vase uuid := gen_random_uuid();
   v_mutation uuid := gen_random_uuid();
   v_boot uuid := gen_random_uuid();
   v_boot_world uuid;
@@ -424,6 +425,39 @@ begin
     jsonb_build_object('object_id', 'armchair', 'state', 'stored', 'pos_x', null),
     jsonb_build_object('object_id', 'desk_lamp', 'state', 'default', 'revision', v_rev + 1)),
     'overrides are in the snapshot');
+
+  -- A table, with everything that is on it, is one edit.
+  v_rev := pg_temp.revision(v_world);
+  select * into r from pg_temp.act(v_owner, pg_temp.commit_sql(v_world, v_rev, jsonb_build_array(
+    '{"op": "object.set", "object_id": "study_desk", "level_id": "ground", "pos_x": 9, "pos_y": 20, "rotation": 0, "host_key": null}'::jsonb,
+    '{"op": "object.set", "object_id": "mantel_clock", "level_id": "ground", "pos_x": 2, "pos_y": 1, "rotation": 0, "host_key": "a:study_desk"}'::jsonb,
+    jsonb_build_object('op', 'furniture.update', 'id', v_lamp) || pg_temp.geometry(9, 20, 'a:study_desk'))));
+  perform pg_temp.verify(r.error is null and pg_temp.revision(v_world) = v_rev + 1
+    and (select count(*) = 2 from public.world_object_overrides where world_id = v_world and revision = v_rev + 1)
+    and (select layout_revision = v_rev + 1 from public.world_placements where id = v_lamp),
+    'a table and what is on it move together: ' || coalesce(r.error, ''));
+  select * into r from pg_temp.act(v_owner, pg_temp.commit_sql(v_world, v_rev + 1, jsonb_build_array(
+    jsonb_build_object('op', 'furniture.update', 'id', v_lamp, 'stored', true),
+    '{"op": "object.store", "object_id": "mantel_clock"}'::jsonb,
+    '{"op": "object.store", "object_id": "study_desk"}'::jsonb)));
+  perform pg_temp.verify(r.error is null
+    and (select bool_and(state = 'stored' and host_key is null and pos_x is null) and count(*) = 2
+      from public.world_object_overrides where world_id = v_world and object_id in ('study_desk', 'mantel_clock'))
+    and (select stored and host_key is null from public.world_placements where id = v_lamp),
+    'and are put away together: ' || coalesce(r.error, ''));
+  perform pg_temp.verify((pg_temp.act(v_owner, pg_temp.commit_sql(v_world, v_rev + 2, '[{"op": "object.set",
+    "object_id": "mantel_clock", "level_id": "ground", "pos_x": 2, "pos_y": 1, "rotation": 0, "host_key": "a:study_desk"}]'))).error
+    = 'LAYOUT_HOST_UNAVAILABLE', 'nothing is put on a table that is in storage');
+  -- Taking back that something was removed from storage.
+  select * into r from pg_temp.act(v_owner, pg_temp.commit_sql(v_world, v_rev + 2, jsonb_build_array(
+    pg_temp.insert_op(v_vase, 1, 1), jsonb_build_object('op', 'furniture.update', 'id', v_vase, 'stored', true),
+    jsonb_build_object('op', 'furniture.update', 'id', v_lamp, 'stored', false) || pg_temp.geometry(9, 9),
+    '{"op": "object.default", "object_id": "study_desk"}'::jsonb,
+    '{"op": "object.default", "object_id": "mantel_clock"}'::jsonb)));
+  perform pg_temp.verify(r.error is null and (select stored from public.world_placements where id = v_vase)
+    and (select not stored from public.world_placements where id = v_lamp),
+    'furniture can go straight into storage: ' || coalesce(r.error, ''));
+  v_rev := v_rev + 2;
   foreach v_json in array array[
     '[{"op": "object.set", "object_id": "entrance_arch", "level_id": "ground", "pos_x": 1, "pos_y": 1, "rotation": 0, "host_key": null}]'::jsonb,
     '[{"op": "object.store", "object_id": "main_staircase"}]'::jsonb,

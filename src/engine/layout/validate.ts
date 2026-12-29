@@ -2,11 +2,12 @@ import type { ScreenPoint } from '../isoMath';
 import { tileAt, type WalkGrid } from '../pathfinding';
 import { arrangeLevel, resolveWalkGrid } from '../sunlitHubLevel';
 import type { WalkTile } from '../types';
-import { findAssembly } from './definitions';
+import { findAssembly, SUNLIT_LAYOUT } from './definitions';
 import { takenBy, tileBlock, tilesIn, type TileRect } from './occupancy';
-import type { ObjectPosition } from './ops';
+import { objectKey, type LayoutRotation, type ObjectPosition } from './ops';
 import { LEVEL_TOLERANCE, withBlocked, wouldCutOff } from './reachability';
 import { NO_EDITS, type LayoutEdits } from './resolve';
+import { carries, isTaken, pointOn, tabletopsOf, type SmallThing, type TableTop } from './tabletops';
 
 /**
  * The rules for where things may stand. Pure, and without the browser or the server in
@@ -25,8 +26,10 @@ export type SpotProblem =
   | 'landing'
   /** Part of the room could not be reached any more. */
   | 'cutoff'
-  /** Furniture is there. */
+  /** Something else is there. */
   | 'occupied'
+  /** It belongs on a table, and there is none, or too little of it. */
+  | 'surface'
   /** It cannot be moved, or not to a place like this. */
   | 'unknown';
 
@@ -81,70 +84,183 @@ export interface Obstacle extends TileRect {
   solid: boolean;
 }
 
+/** The furniture of the space, which is not part of the map. */
+export interface Surroundings {
+  /** What stands on the floor. */
+  obstacles?: readonly Obstacle[];
+  tops?: readonly TableTop[];
+  things?: readonly SmallThing[];
+}
+
+/** What an object takes up, seen from the back corner of its footprint. */
+export interface Outline {
+  width: number;
+  depth: number;
+  height: number;
+  /** The tiles that count: those of what is solid, or of all of a rug. None for what stands on a table. */
+  tiles: readonly ScreenPoint[];
+  solid: boolean;
+}
+
+interface Home {
+  outline: Outline;
+  corner: ScreenPoint;
+  levelId: string;
+}
+
+const homes = new Map<string, Home | null>();
+
+/** An object as the default map has it. Null for what cannot be moved around the room yet. */
+function homeOf(objectId: string): Home | null {
+  const known = homes.get(objectId);
+  if (known !== undefined) return known;
+  const assembly = findAssembly(objectId);
+  const { segments, props } = arrangeLevel(NO_EDITS);
+  const parts = [...segments, ...props].filter(({ id }) => assembly?.members.includes(id));
+  let home: Home | null = null;
+  const [first] = parts;
+  if (first && assembly?.movable && assembly.placement === 'surface') {
+    const { width, depth, height } = first.footprint;
+    home = {
+      outline: { width, depth, height, tiles: [], solid: false },
+      corner: { x: first.tileX, y: first.tileY }, levelId: first.levelId,
+    };
+  } else if (first && assembly?.movable && assembly.placement === 'floor') {
+    const solid = parts.some((part) => part.solid);
+    const rects = parts.filter((part) => part.solid || !solid).map((part) =>
+      takenBy(part) ?? tileBlock([{ tileX: part.tileX, tileY: part.tileY, ...part.footprint }]));
+    const corner = { x: Math.min(...rects.map(({ x }) => x)), y: Math.min(...rects.map(({ y }) => y)) };
+    home = {
+      outline: {
+        width: Math.max(...rects.map(({ x, width }) => x + width)) - corner.x,
+        depth: Math.max(...rects.map(({ y, depth }) => y + depth)) - corner.y,
+        height: Math.max(...parts.map(({ zOffset, footprint }) => zOffset + footprint.height)),
+        tiles: rects.flatMap(tilesIn).map(({ x, y }) => ({ x: x - corner.x, y: y - corner.y })), solid,
+      },
+      corner, levelId: first.levelId,
+    };
+  }
+  homes.set(objectId, home);
+  return home;
+}
+
+/** Turning mirrors the picture, which swaps the two axes of the floor. */
+export function outlineOf(objectId: string, rotation: LayoutRotation): Outline | null {
+  const outline = homeOf(objectId)?.outline;
+  if (!outline || rotation % 2 === 0) return outline ?? null;
+  const { width, depth, tiles } = outline;
+  return { ...outline, width: depth, depth: width, tiles: tiles.map(({ x, y }) => ({ x: y, y: x })) };
+}
+
+/** Where an object is on the floor of the default map, on whole tiles. Null for what stands on something else. */
+export function homePosition(objectId: string): ObjectPosition | null {
+  const home = findAssembly(objectId)?.host === undefined ? homeOf(objectId) : null;
+  return home && {
+    level_id: home.levelId, pos_x: home.corner.x, pos_y: home.corner.y, rotation: 0, host_key: null,
+  };
+}
+
 /** The room without one object, which stays the same for as long as that is being moved around. */
 const roomsWithout = new WeakMap<LayoutEdits, Map<string, WalkGrid>>();
-
-function withObject(edits: LayoutEdits, override: LayoutEdits['objects'][number]): LayoutEdits {
-  return { ...edits, objects: [...edits.objects.filter(({ object_id }) => object_id !== override.object_id), override] };
-}
 
 function roomWithout(edits: LayoutEdits, objectId: string): WalkGrid {
   const rooms = roomsWithout.get(edits) ?? new Map<string, WalkGrid>();
   roomsWithout.set(edits, rooms);
   let grid = rooms.get(objectId);
   if (!grid) {
-    grid = resolveWalkGrid(withObject(edits, { object_id: objectId, revision: 0, state: 'stored' }));
+    const others = edits.objects.filter(({ object_id }) => object_id !== objectId);
+    grid = resolveWalkGrid({ ...edits, objects: [...others, { object_id: objectId, revision: 0, state: 'stored' }] });
     rooms.set(objectId, grid);
   }
   return grid;
 }
 
-/** The tiles of an assembly that count: those of what is solid, or of all of a rug. */
-function footprintsOf(edits: LayoutEdits, members: readonly string[]): { rects: TileRect[]; solid: boolean } {
-  const { segments, props } = arrangeLevel(edits);
-  const parts = [...segments, ...props].filter(({ id }) => members.includes(id));
-  const solid = parts.some((part) => part.solid);
-  return {
-    solid,
-    rects: parts.filter((part) => part.solid || !solid).map((part) =>
-      takenBy(part) ?? tileBlock([{ tileX: part.tileX, tileY: part.tileY, ...part.footprint }])),
-  };
+let bare: WalkGrid | undefined;
+
+/** The floor and the walls, for a rug, which may lie under anything that can be moved. */
+export function bareRoom(): WalkGrid {
+  return bare ??= resolveWalkGrid({
+    objects: SUNLIT_LAYOUT.assemblies.filter(({ movable, deletable }) => movable && deletable)
+      .map(({ id }) => ({ object_id: id, revision: 0, state: 'stored' })),
+    deletedObjectIds: [],
+  });
 }
 
 /**
- * Whether an object of the default map can be put somewhere on the floor. It is put there
- * first, so what is checked are the very tiles that it will block. Edges, structure, and
- * what hangs or stands on something else have rules of their own, which come with the
- * phases that let players move them.
+ * Whether an object of the default map can stand somewhere: on open floor, or on a table if it
+ * is small. Edges, structure, and what hangs on a wall have rules of their own, which come
+ * with the phase that lets players move them.
  */
 export function checkObjectSpot(
-  edits: LayoutEdits, objectId: string, position: ObjectPosition, furniture: readonly Obstacle[] = [],
-): SpotProblem | null {
-  const assembly = findAssembly(objectId);
-  if (
-    !assembly?.movable || assembly.placement !== 'floor' || position.host_key !== null ||
-    !assembly.rotations.includes(position.rotation) || edits.deletedObjectIds.includes(objectId)
-  ) return 'unknown';
+  edits: LayoutEdits, objectId: string, position: ObjectPosition, around: Surroundings = {},
+): FloorCheck | null {
+  const refuse = (problem: SpotProblem, tiles: ScreenPoint[] = []): FloorCheck => ({ problem, tiles });
+  const outline = outlineOf(objectId, position.rotation);
+  if (!outline || !findAssembly(objectId)!.rotations.includes(position.rotation) ||
+      edits.deletedObjectIds.includes(objectId)) return refuse('unknown');
+  if (findAssembly(objectId)!.placement === 'surface') return checkTableSpot(edits, objectId, position, around);
+  if (position.host_key !== null) return refuse('unknown');
 
-  const room = roomWithout(edits, objectId);
   const level = arrangeLevel(NO_EDITS).levels.find(({ id }) => id === position.level_id)?.elevationSteps;
-  if (level === undefined || !room.tiles[position.pos_y]?.[position.pos_x]) return 'outside';
-
-  const { rects, solid } = footprintsOf(
-    withObject(edits, { object_id: objectId, revision: 0, state: 'placed', ...position }), assembly.members);
-  const tiles = rects.flatMap(tilesIn);
-  const spot = checkFloor(room, tiles, { solid, level });
-  if (spot && !(spot.problem === 'landing' && isHome(assembly.members, position))) return spot.problem;
-  if (!solid) return null;
-  const taken = furniture.some(({ x, y, width, depth, floor }) => Math.abs(floor - level) <= LEVEL_TOLERANCE &&
-    tiles.some((tile) => tile.x >= x && tile.x < x + width && tile.y >= y && tile.y < y + depth));
-  if (taken) return 'occupied';
-  const before = withBlocked(room, furniture.filter((item) => item.solid).flatMap(tilesIn));
-  return wouldCutOff(before, tiles, level) ? 'cutoff' : null;
+  const tiles = outline.tiles.map(({ x, y }) => ({ x: position.pos_x + x, y: position.pos_y + y }));
+  if (level === undefined) return refuse('outside', tiles);
+  const { solid } = outline;
+  const room = solid ? roomWithout(edits, objectId) : bareRoom();
+  // The default map was drawn by hand, with a pot on a landing and flower beds outside. What
+  // stood in nobody's way at first can always go back, unless something has come there since.
+  const spot = checkFloor(room, isHome(objectId, position) ? tilesFreeAtHome(objectId, tiles, level, solid) : tiles, { solid, level });
+  if (spot || !solid) return spot;
+  const { obstacles = [] } = around;
+  const taken = tiles.filter((tile) => obstacles.some(({ x, y, width, depth, floor }) =>
+    Math.abs(floor - level) <= LEVEL_TOLERANCE &&
+    tile.x >= x && tile.x < x + width && tile.y >= y && tile.y < y + depth));
+  if (taken.length > 0) return refuse('occupied', taken);
+  let before = room;
+  for (const item of obstacles) if (item.solid) before = withBlocked(before, tilesIn(item), item.floor);
+  return wouldCutOff(before, tiles, level) ? refuse('cutoff', tiles) : null;
 }
 
-/** The default map was drawn by hand, with a pot on a landing. Something can always go back to where it was. */
-function isHome(members: readonly string[], { pos_x, pos_y, rotation }: ObjectPosition): boolean {
-  const { rects } = footprintsOf(NO_EDITS, members);
-  return rotation === 0 && pos_x === Math.min(...rects.map(({ x }) => x)) && pos_y === Math.min(...rects.map(({ y }) => y));
+function isHome(objectId: string, position: ObjectPosition): boolean {
+  const home = homePosition(objectId);
+  return home !== null && (Object.keys(home) as (keyof ObjectPosition)[]).every((key) => home[key] === position[key]);
+}
+
+function tilesFreeAtHome(objectId: string, tiles: ScreenPoint[], level: number, solid: boolean): ScreenPoint[] {
+  const room = roomWithout(NO_EDITS, objectId);
+  return tiles.filter((tile) => checkFloor(room, [tile], { solid, level }) === null);
+}
+
+function checkTableSpot(
+  edits: LayoutEdits, objectId: string, position: ObjectPosition, around: Surroundings,
+): FloorCheck | null {
+  const own = tabletopsOf(edits);
+  const top = [...own.tops, ...(around.tops ?? [])].find(({ key }) => key === position.host_key);
+  if (!top) return { problem: 'surface', tiles: [] };
+  const { x, y } = pointOn(top, position);
+  // It is turned along with its table.
+  const { width, depth } = outlineOf(objectId, top.turned ? turnedBack(position.rotation) : position.rotation)!;
+  const box = { tileX: x, tileY: y, width, depth };
+  if (!carries(top, box)) return { problem: 'surface', tiles: [] };
+  const taken = isTaken(top, box, [...own.things, ...(around.things ?? [])], objectKey(objectId));
+  return taken ? { problem: 'occupied', tiles: [] } : null;
+}
+
+/** The other of the two facings that look different. */
+export const turnedBack = (rotation: LayoutRotation) => (rotation ^ 1) as LayoutRotation;
+
+/** The same for an object that is there already, wherever that is. Nothing is wrong with one that is not on the map. */
+export function checkObject(edits: LayoutEdits, objectId: string, around: Surroundings = {}): FloorCheck | null {
+  const edit = edits.objects.find(({ object_id }) => object_id === objectId);
+  if (edit?.state === 'stored') return null;
+  if (edit?.state === 'placed') return checkObjectSpot(edits, objectId, edit, around);
+  const home = homePosition(objectId);
+  if (home) return checkObjectSpot(edits, objectId, home, around);
+  const host = findAssembly(objectId)?.host;
+  if (host === undefined) return null;
+  // On the table that it came with, where it may stand between two half tiles.
+  const own = tabletopsOf(edits);
+  const top = own.tops.find(({ key }) => key === objectKey(host));
+  const box = own.things.find(({ key }) => key === objectKey(objectId));
+  return top && box && isTaken(top, box, [...own.things, ...(around.things ?? [])], box.key)
+    ? { problem: 'occupied', tiles: [] } : null;
 }

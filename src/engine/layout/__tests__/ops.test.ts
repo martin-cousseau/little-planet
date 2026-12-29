@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyOps, invertOps, opKey, rebaseOps, revisionOf, withBaseRevision,
-  type FurnitureItem, type LayoutOp, type LayoutState, type ObjectPosition,
+  type FurnitureItem, type FurniturePatch, type LayoutOp, type LayoutState, type ObjectPosition,
 } from '../ops';
 
 const item = (id: string, patch: Partial<FurnitureItem> = {}): FurnitureItem => ({
@@ -66,12 +66,13 @@ describe('invertOps', () => {
       const ops = Array.from({ length: 1 + roll(12) }, (_, i): LayoutOp => {
         const id = ['a', 'b', 'c', 'd'][roll(4)]!;
         const objectId = ['sofa', 'lamp', 'desk'][roll(3)]!;
-        switch (roll(6)) {
+        switch (roll(7)) {
           case 0: return { kind: 'furniture.insert', item: item(id, { tile_x: i }) };
           case 1: return { kind: 'furniture.update', id, baseRevision: 1, patch: { tile_x: roll(60), rotation: 2 } };
           case 2: return { kind: 'furniture.delete', id, baseRevision: 1 };
           case 3: return { kind: 'object.set', objectId, baseRevision: 0, position: { ...position, pos_x: roll(60) } };
           case 4: return { kind: 'object.store', objectId, baseRevision: 0 };
+          case 5: return { kind: 'furniture.update', id, baseRevision: 1, patch: { stored: true } };
           default: return { kind: 'object.default', objectId, baseRevision: 0 };
         }
       });
@@ -80,6 +81,16 @@ describe('invertOps', () => {
       expect(after.deletedObjectIds).toEqual(['desk']);
       expect(after.objects.some(({ object_id }) => object_id === 'desk')).toBe(false);
     }
+  });
+
+  it('puts something back into storage without a place, and back onto the map with all of it', () => {
+    const update = (patch: FurniturePatch): LayoutOp => ({ kind: 'furniture.update', id: 'a', baseRevision: 1, patch });
+    const away = state({ furniture: [item('a', { stored: true })] });
+    expect(invertOps(away, [update({ stored: false, tile_x: 9, tile_y: 9, rotation: 1, level_id: 'lounge' })]))
+      .toEqual([update({ stored: true })]);
+    const { tile_x, tile_y, elevation, rotation, level_id, host_key, host_x, host_y } = item('a');
+    expect(invertOps(state(), [update({ stored: true })]))
+      .toEqual([update({ stored: false, tile_x, tile_y, elevation, rotation, level_id, host_key, host_x, host_y })]);
   });
 
   it('only restores the fields that were changed', () => {

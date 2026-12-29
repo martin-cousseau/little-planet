@@ -3,6 +3,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAtriumWorld } from '@/engine/atriumWorld';
 import { worldToScreen, screenToWorld } from '@/engine/isoMath';
+import { furnitureKey } from '@/engine/layout/ops';
 import type { WalkGrid } from '@/engine/pathfinding';
 import { deriveCamera } from '../../shared/worldView';
 import type { LayoutPlacement } from '../layoutContracts';
@@ -11,12 +12,13 @@ import { useBuildStore } from '../buildStore';
 import { CATALOG, CATALOG_CATEGORIES, findCatalogItem, type Rotation } from '../catalog';
 import { furnitureArt } from '../furnitureArt';
 import {
-  avatarGrid, checkPlacement, depthOrder, originForTile, pickPlacementTile, settlePlacements, withFurniture, type Placed,
+  avatarGrid, checkPlacement, depthOrder, furnitureTops, originForTile, pickTabletop, settlePlacements, withFurniture, type Placed,
 } from '../placement';
 
 vi.mock('server-only', () => ({}));
 
 const { grid } = createAtriumWorld();
+const room = { grid };
 const SOFA = 'lp2_linen_sofa';
 const TABLE = 'lp2_round_coffee_table';
 const LAMP = 'lp2_table_lamp';
@@ -32,7 +34,6 @@ function place(id: string, x = OPEN.x, y = OPEN.y) {
 
 beforeEach(() => {
   store().reset();
-  store().setGrid(grid);
   store().enter();
 });
 
@@ -75,7 +76,7 @@ describe('placing', () => {
   it('puts an item on open floor and selects it', () => {
     const placed = place(SOFA)!;
     expect(placed).toMatchObject({ catalog_item_id: SOFA, tile_x: 20, tile_y: 24, rotation: 0, variant: 'oat' });
-    expect(store()).toMatchObject({ placements: [placed], selectedPlacementId: placed.id, selectedCatalogItemId: null });
+    expect(store()).toMatchObject({ placements: [placed], selectedKey: furnitureKey(placed.id), selectedCatalogItemId: null });
   });
 
   it('refuses walls, the planter and the outside', () => {
@@ -90,12 +91,12 @@ describe('placing', () => {
   it('checks every tile of the footprint, not only the first', () => {
     const sofa = findCatalogItem(SOFA)!;
     // Column 31 is the last open one in row 10, and a wall comes after it.
-    expect(checkPlacement(grid, [], findCatalogItem('lp2_rattan_stool')!, 32, 10, 0).ok).toBe(true);
-    expect(checkPlacement(grid, [], sofa, 32, 10, 0)).toEqual({ ok: false, reason: 'blocked' });
+    expect(checkPlacement(room, [], findCatalogItem('lp2_rattan_stool')!, 32, 10, 0).ok).toBe(true);
+    expect(checkPlacement(room, [], sofa, 32, 10, 0)).toMatchObject({ ok: false, reason: 'blocked' });
   });
 
-  it('refuses the stairs and the step of the lounge', () => {
-    expect(checkPlacement(grid, [], findCatalogItem('lp2_rattan_stool')!, 12, 19, 0)).toEqual({ ok: false, reason: 'uneven' });
+  it('refuses the stairs', () => {
+    expect(checkPlacement(room, [], findCatalogItem('lp2_rattan_stool')!, 12, 19, 0)).toMatchObject({ ok: false, reason: 'stairs' });
   });
 
   it('never stands on a blocked tile, anywhere in the hub', () => {
@@ -103,7 +104,7 @@ describe('placing', () => {
     let fits = 0;
     for (let y = -2; y < grid.height + 2; y++) {
       for (let x = -2; x < grid.width + 2; x++) {
-        if (!checkPlacement(grid, [], sofa, x, y, 1).ok) continue;
+        if (!checkPlacement(room, [], sofa, x, y, 1).ok) continue;
         fits++;
         for (let dy = 0; dy < 4; dy++) for (let dx = 0; dx < 2; dx++) {
           expect(grid.tiles[y + dy]![x + dx]!.walkable).toBe(true);
@@ -158,11 +159,13 @@ describe('arranging', () => {
   });
 
   it('refuses a turn that does not fit', () => {
-    // Two rows of floor: long items only fit lengthwise.
-    const corridor = { ...grid, tiles: grid.tiles.map((row, y) =>
-      row.map((tile) => (y === 24 || y === 25 ? tile : { ...tile, walkable: false }))) };
-    store().setGrid(corridor);
     place(SOFA);
+    // Two rows of floor are left between them: long items only fit lengthwise.
+    for (const x of [18, 22]) {
+      expect(place(SOFA, x, 22)).not.toBeNull();
+      expect(place(SOFA, x, 26)).not.toBeNull();
+    }
+    store().select(furnitureKey(only().id));
     expect(store().rotate()).toBe(false);
     expect(store().notice).toBeTruthy();
     expect(only().rotation).toBe(0);
@@ -178,18 +181,25 @@ describe('arranging', () => {
   it('removes the selected item', () => {
     place(SOFA);
     expect(store().removeSelected()).toBe(true);
-    expect(store()).toMatchObject({ placements: [], selectedPlacementId: null });
+    expect(store()).toMatchObject({ placements: [], selectedKey: null });
     expect(store().removeSelected()).toBe(false);
   });
 
-  it('leaves nothing floating: a table with a lamp on it stays', () => {
+  it('leaves nothing floating: a lamp goes where its table goes, and waits in storage once that is gone', () => {
     const table = place(TABLE)!;
-    place(LAMP);
-    store().selectPlacement(table.id);
-    expect(store().removeSelected()).toBe(false);
-    expect(store().rotate()).toBe(false);
-    expect(store().moveSelectedTo(26, 24)).toBe(false);
+    const lamp = place(LAMP, 21, 24)!;
+    const lampNow = () => store().layout.furniture.find(({ id }) => id === lamp.id)!;
+    store().select(furnitureKey(table.id));
+    expect(store().moveSelectedTo(26, 24)).toBe(true);
+    expect(lampNow()).toMatchObject({ tile_x: 27, tile_y: 24, host_key: furnitureKey(table.id), elevation: 0.95 });
+    expect(store().rotate()).toBe(true);
+    expect(lampNow()).toMatchObject({ tile_x: 26, tile_y: 25, rotation: 1 });
+    expect(store().removeSelected()).toBe(true);
+    expect(store().placements).toEqual([]);
+    expect(lampNow()).toMatchObject({ stored: true, host_key: null });
+    store().undo();
     expect(store().placements).toHaveLength(2);
+    expect(lampNow()).toMatchObject({ tile_x: 26, tile_y: 25, host_key: furnitureKey(table.id), stored: false });
   });
 });
 
@@ -219,7 +229,7 @@ describe('undo and cancel', () => {
     store().done();
     const before = store().placements;
     store().enter();
-    store().selectPlacement(before[0]!.id);
+    store().select(furnitureKey(before[0]!.id));
     store().rotate();
     place(TABLE, 26, 26);
     store().cancel();
@@ -230,7 +240,7 @@ describe('undo and cancel', () => {
     place(SOFA);
     store().startMoving();
     expect([store().stepBack(), store().moving]).toEqual([true, false]);
-    expect([store().stepBack(), store().selectedPlacementId]).toEqual([true, null]);
+    expect([store().stepBack(), store().selectedKey]).toEqual([true, null]);
     expect(store().stepBack()).toBe(false);
   });
 });
@@ -247,27 +257,27 @@ describe('settling on a floor that has changed', () => {
     const rows = [
       row('lamp', LAMP, 1.64), row('table', TABLE, 0.69), row('sofa', SOFA, 0, LOUNGE), row('alone', LAMP, 0.3, { x: 26, y: 26 }),
     ];
-    const settled = settlePlacements(grid, rows);
+    const settled = settlePlacements(room, rows);
     expect(heights(settled)).toEqual({ lamp: 0.95, table: 0, sofa: 0.69, alone: 0 });
-    expect(heights(settlePlacements(grid, [...rows].reverse()))).toEqual(heights(settled));
+    expect(heights(settlePlacements(room, [...rows].reverse()))).toEqual(heights(settled));
     expect(rows[1]!.elevation).toBe(0.69);
   });
 
   it('keeps a lamp on its table when only one of them was saved on the new floor', () => {
     for (const [lamp, table] of [[0.95, 0.69], [1.64, 0]] as const) {
-      expect(heights(settlePlacements(grid, [row('lamp', LAMP, lamp), row('table', TABLE, table)])))
+      expect(heights(settlePlacements(room, [row('lamp', LAMP, lamp), row('table', TABLE, table)])))
         .toEqual({ lamp: 0.95, table: 0 });
     }
   });
 
   it('changes nothing the second time, and nothing that was placed here', () => {
-    const settled = settlePlacements(grid, [row('lamp', LAMP, 3), row('table', TABLE, 2)]);
-    expect(settlePlacements(grid, settled)).toBe(settled);
+    const settled = settlePlacements(room, [row('lamp', LAMP, 3), row('table', TABLE, 2)]);
+    expect(settlePlacements(room, settled)).toBe(settled);
     place(TABLE);
     place(LAMP);
     place(SOFA, LOUNGE.x, LOUNGE.y);
     expect(store().placements).toHaveLength(3);
-    expect(settlePlacements(grid, store().placements)).toBe(store().placements);
+    expect(settlePlacements(room, store().placements)).toBe(store().placements);
   });
 
   /** Saved rows, as the shared layout stores them. */
@@ -288,18 +298,11 @@ describe('settling on a floor that has changed', () => {
     vi.unstubAllGlobals();
   });
 
-  it('happens on load, whichever of the floor and the furniture comes first, and is never saved', async () => {
+  it('happens on load, and is never saved', async () => {
     database.furniture = [saved(1, SOFA, 0, LOUNGE), saved(2, TABLE, 0.69)];
     await store().hydrate(LIVE_SCOPE);
     expect(byName(store().placements)).toEqual({ sofa: 0.69, table: 0 });
     await store().refresh();
-    expect(byName(store().placements)).toEqual({ sofa: 0.69, table: 0 });
-
-    store().reset();
-    useBuildStore.setState({ grid: null });
-    await store().hydrate(LIVE_SCOPE);
-    expect(byName(store().placements)).toEqual({ sofa: 0, table: 0.69 });
-    store().setGrid(grid);
     expect(byName(store().placements)).toEqual({ sofa: 0.69, table: 0 });
     expect(database.calls.every(({ name }) => name === 'get_world_layout')).toBe(true);
     expect(savedHeights(database.furniture)).toEqual({ [testId(1)]: 0, [testId(2)]: 0.69 });
@@ -308,9 +311,9 @@ describe('settling on a floor that has changed', () => {
   it('leaves items in a blocked spot where they are, to be selected and moved', async () => {
     database.furniture = [saved(3, SOFA, 0, WALL)];
     await store().hydrate(LIVE_SCOPE);
-    expect(checkPlacement(grid, [], findCatalogItem(SOFA)!, WALL.x, WALL.y, 0)).toMatchObject({ ok: false });
+    expect(checkPlacement(room, [], findCatalogItem(SOFA)!, WALL.x, WALL.y, 0)).toMatchObject({ ok: false });
     expect(only()).toMatchObject({ tile_x: WALL.x, tile_y: WALL.y });
-    store().selectPlacement(testId(3));
+    store().select(furnitureKey(testId(3)));
     store().startMoving();
     expect(store().moveSelectedTo(OPEN.x, OPEN.y)).toBe(true);
     expect(only()).toMatchObject({ tile_x: OPEN.x, tile_y: OPEN.y, elevation: 0 });
@@ -335,13 +338,15 @@ describe('projection', () => {
     expect(originForTile(findCatalogItem(SOFA)!, 1, { x: 10, y: 10 })).toEqual({ x: 10, y: 9 });
   });
 
-  it('aims at a table top for small things, and at the floor for the rest', () => {
+  it('finds the table top below the pointer', () => {
     const table = place(TABLE)!;
-    const top = worldToScreen({ x: 20.5, y: 24.5, z: table.elevation + 0.95 }, camera);
-    const behind = { x: 19, y: 23 };
-    const pick = (id: string) => pickPlacementTile(top, camera, behind, store().placements, findCatalogItem(id)!);
-    expect(pick(LAMP)).toEqual({ x: 20, y: 24 });
-    expect(pick('lp2_rattan_stool')).toBe(behind);
+    const tops = furnitureTops(store().placements);
+    const on = (x: number, y: number) =>
+      pickTabletop(worldToScreen({ x, y, z: table.elevation + 0.95 }, camera), camera, tops);
+    const found = on(20.5, 24.5)!;
+    expect(found.top.key).toBe(furnitureKey(table.id));
+    expect([found.x, found.y]).toEqual([expect.closeTo(20.5, 6), expect.closeTo(24.5, 6)]);
+    expect(on(19.5, 24.5)).toBeNull();
   });
 
   it('draws a pet in front of or behind a sofa, and always over a rug', () => {

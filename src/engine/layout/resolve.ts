@@ -10,8 +10,26 @@ import type { LayoutState, ObjectOverride, ObjectPosition } from './ops';
  * that comes out, so it has no sprite, no collision, no station and no perch.
  */
 
+/** Furniture from the catalog, as far as something of the default map that stands on it can tell. */
+export interface FurnitureHost {
+  id: string;
+  levelId: string;
+  /** The back corner of the footprint. */
+  x: number;
+  y: number;
+  /** Of the footprint before it was turned. */
+  width: number;
+  depth: number;
+  turned: boolean;
+  /** How high above the floor its top is. */
+  surface: number;
+}
+
 /** The part of a shared layout that changes the map itself. Catalog furniture stands on top of the result. */
-export type LayoutEdits = Pick<LayoutState, 'objects' | 'deletedObjectIds'>;
+export type LayoutEdits = Pick<LayoutState, 'objects' | 'deletedObjectIds'> & {
+  /** The furniture that carries something of the default map. */
+  hosts?: readonly FurnitureHost[];
+};
 
 export const NO_EDITS: LayoutEdits = { objects: [], deletedObjectIds: [] };
 
@@ -19,7 +37,7 @@ export const NO_EDITS: LayoutEdits = { objects: [], deletedObjectIds: [] };
  * The same for edits that give the same map. Objects that were put back are left out,
  * and so are revisions, so that saving an edit is not mistaken for another one.
  */
-export function editsKey({ objects, deletedObjectIds }: LayoutEdits): string {
+export function editsKey({ objects, deletedObjectIds, hosts = [] }: LayoutEdits): string {
   return JSON.stringify([
     objects.flatMap((object) => {
       if (object.state !== 'placed') return object.state === 'stored' ? [[object.object_id]] : [];
@@ -27,6 +45,8 @@ export function editsKey({ objects, deletedObjectIds }: LayoutEdits): string {
       return [[object_id, level_id, pos_x, pos_y, rotation, host_key]];
     }).sort(([a], [b]) => (String(a) < String(b) ? -1 : 1)),
     [...deletedObjectIds].sort(),
+    hosts.map(({ id, levelId, x, y, width, depth, turned, surface }) => [id, levelId, x, y, width, depth, turned, surface])
+      .sort(([a], [b]) => (String(a) < String(b) ? -1 : 1)),
   ]);
 }
 
@@ -52,8 +72,8 @@ interface Placing {
   rise: number;
   /** Whatever has the same group has kept its place relative to each other. */
   group: string;
-  /** What it was put on, if that is not what it stands on by default. */
-  newHost?: Assembly;
+  /** The sprite of what it was put on. */
+  hostId?: string;
 }
 
 export interface ResolvedLevel {
@@ -62,6 +82,9 @@ export interface ResolvedLevel {
   /** The assemblies that were given a place of their own, by id. */
   moved: readonly string[];
 }
+
+/** What furniture from the catalog is called among everything that is drawn. */
+export const furnitureSpriteId = (id: string) => `furniture/${id}`;
 
 /** Stairs, platforms and walls hold the floors together. Nothing may take them away, whatever a request says. */
 export const isFixed = ({ movable, deletable }: Pick<Assembly, 'movable' | 'deletable'>) => !movable || !deletable;
@@ -142,22 +165,17 @@ class DefaultMap {
     const solid = parts.filter((part) => part.solid);
     return tileBlock((solid.length > 0 ? solid : parts).map(box));
   }
-
-  /** How high the top of a table is. What stands there by default knows best. */
-  surfaceOf(host: Assembly): number {
-    const child = [...this.assemblies.values()].find(({ host: id, placement }) => id === host.id && placement === 'surface');
-    const [part] = this.partsOf(child ?? host);
-    return part ? (child ? part.zOffset : part.footprint.height) : 0;
-  }
 }
 
 /** Follows every assembly to where it is now. */
 class Placer {
   private readonly edits: ReadonlyMap<string, ObjectOverride>;
   private readonly deleted: ReadonlySet<string>;
+  private readonly furniture: ReadonlyMap<string, FurnitureHost>;
   private readonly known = new Map<Assembly, Placing | null>();
 
-  constructor(private readonly map: DefaultMap, { objects, deletedObjectIds }: LayoutEdits) {
+  constructor(private readonly map: DefaultMap, { objects, deletedObjectIds, hosts = [] }: LayoutEdits) {
+    this.furniture = new Map(hosts.map((host) => [host.id, host]));
     this.edits = new Map(objects.map((object) => [object.object_id, object]));
     this.deleted = new Set(deletedObjectIds);
   }
@@ -198,18 +216,33 @@ class Placer {
         moves: [{ from: this.map.blockOf(assembly), to, turned }], levelId: position.level_id, rise, group: assembly.id,
       };
     }
-    // Things of the default map on catalog furniture come with moving them between hosts (LIT-160).
-    const host = position.host_key.startsWith('a:') ? this.map.assemblies.get(position.host_key.slice(2)) : undefined;
-    const below = host && host !== assembly && host.host === undefined ? this.placingOf(host) : null;
-    if (!host || !below) return null;
-    const corner = this.map.blockOf(host);
-    if (position.pos_x >= corner.width * 2 || position.pos_y >= corner.depth * 2) return 'nowhere';
+    const host = this.hostOf(assembly, position.host_key);
+    if (!host) return null;
+    if (position.pos_x >= host.width * 2 || position.pos_y >= host.depth * 2) return 'nowhere';
     const from = { x: Math.min(...parts.map((part) => part.tileX)), y: Math.min(...parts.map((part) => part.tileY)) };
-    const to = { x: corner.x + position.pos_x / 2, y: corner.y + position.pos_y / 2 };
-    const height = host.id === assembly.host ? 0 : this.map.surfaceOf(host) - (parts[0]?.zOffset ?? 0);
+    const to = { x: host.x + position.pos_x / 2, y: host.y + position.pos_y / 2 };
     return {
-      moves: [{ from, to, turned }, ...below.moves], levelId: below.levelId, rise: below.rise + height,
-      group: `${assembly.id}@${host.id}`, newHost: host,
+      moves: [{ from, to, turned }, ...host.moves], levelId: host.levelId,
+      rise: host.surface - (parts[0]?.zOffset ?? 0), group: `${assembly.id}@${position.host_key}`, hostId: host.spriteId,
+    };
+  }
+
+  /** What something was put on: where that stands by default, and what has happened to it since. */
+  private hostOf(assembly: Assembly, key: string) {
+    const id = key.slice(2);
+    if (key.startsWith('u:')) {
+      const host = this.furniture.get(id);
+      if (!host) return null;
+      const corner = { x: host.x, y: host.y };
+      return { ...host, moves: [{ from: corner, to: corner, turned: host.turned }], spriteId: furnitureSpriteId(id) };
+    }
+    const host = this.map.assemblies.get(id);
+    const placing = host && host !== assembly && host.host === undefined ? this.placingOf(host) : null;
+    if (!host || !placing) return null;
+    const [part] = this.map.partsOf(host);
+    return {
+      ...this.map.blockOf(host), moves: placing.moves, levelId: placing.levelId,
+      surface: placing.rise + (host.surface ?? part?.footprint.height ?? 0), spriteId: part?.id,
     };
   }
 }
@@ -237,13 +270,13 @@ export function resolveLevel(
   const lift = (owner: Assembly, { levelId, rise }: Placing) =>
     map.elevation(levelId) + rise - map.elevation(map.levelOf(owner));
 
-  const parentOf = (object: LevelObject, { group, newHost }: Placing): string | null => {
+  const parentOf = (object: LevelObject, { group, hostId }: Placing): string | null => {
     const { parentId, id } = object;
     const parent = parentId === null ? undefined : placingOf(parentId);
     const sameAssembly = parentId !== null && map.ownerOf(parentId) === map.ownerOf(id);
     // What has moved apart is sorted by where it is. A child of the room itself is in the group ''.
     if (parentId !== null && parent !== null && (sameAssembly || (parent?.group ?? '') === group)) return parentId;
-    return newHost ? map.partsOf(newHost)[0]?.id ?? null : null;
+    return hostId ?? null;
   };
 
   const place = (object: LevelObject): LevelObject[] => {

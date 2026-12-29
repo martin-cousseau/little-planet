@@ -38,14 +38,10 @@ const NO_STATIONS: readonly HubStation[] = [];
 const REWARDS_FOREGROUND_REFRESH_MS = 60_000;
 
 /** Loads everything for whoever is signed in, and forgets it when they leave. */
-function useFeatureData(grid: WalkGrid | null) {
+function useFeatureData() {
   const spaceId = useWorldStore((state) => state.spaceId);
   const userId = useWorldStore((state) => state.userId);
   const worldId = useWorldStore((state) => state.worldId);
-
-  useEffect(() => {
-    if (grid) useBuildStore.getState().setGrid(grid);
-  }, [grid]);
 
   useEffect(() => {
     const scope = { spaceId, userId, worldId };
@@ -180,7 +176,7 @@ export function Phase23Layer({
   const hudSheetOpen = useWorldStore(
     (state) => state.activeSheet !== 'none' && state.activeSheet !== 'chat',
   );
-  useFeatureData(grid);
+  useFeatureData();
 
   // Refresh the shared or guest-preview coin balance whenever the Gym modal closes.
   useEffect(() => {
@@ -250,7 +246,7 @@ export function Phase23Layer({
   return (
     <>
       <div className="pointer-events-none absolute inset-0 isolate z-[1] overflow-hidden">
-        {grid && <BuildModeOverlay view={rendererRef} grid={grid} />}
+        {grid && <BuildModeOverlay view={rendererRef} />}
         {grid && <MapPinsOverlay view={rendererRef} grid={grid} />}
       </div>
 

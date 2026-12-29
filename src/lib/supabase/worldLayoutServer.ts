@@ -2,7 +2,7 @@ import 'server-only';
 
 import { z } from 'zod';
 import { SUNLIT_LAYOUT } from '@/engine/layout/definitions';
-import { rebaseOps } from '@/engine/layout/ops';
+import { objectKey, rebaseOps } from '@/engine/layout/ops';
 import { planLayoutOps, type LayoutSqlOp } from '@/features/build/layoutCommit';
 import {
   layoutSnapshotSchema,
@@ -11,7 +11,6 @@ import {
   type LayoutRejection,
   type LayoutSnapshot,
 } from '@/features/build/layoutContracts';
-import { layoutGrid } from '@/features/build/layoutWorld';
 import { ApiError, supabase } from './server';
 
 /** How often a commit looks again after somebody else was faster. */
@@ -74,7 +73,7 @@ const isRetryable = (error: unknown): error is ApiError =>
 
 /**
  * Applies an edit once. It is carried over to the latest revision, checked against
- * the furniture that stands there now, and committed only if nothing has changed
+ * the room as it stands now, and committed only if nothing has changed
  * in between. Otherwise all of that happens again.
  */
 export async function commitWorldLayout(
@@ -95,9 +94,12 @@ export async function commitWorldLayout(
     if (rebased.conflicts.length > 0) {
       throw new LayoutRejectionError(409, 'LAYOUT_CONFLICT', { snapshot, keys: rebased.conflicts });
     }
+    if (rebased.deletedObjectIds.length > 0) {
+      throw new LayoutRejectionError(410, 'LAYOUT_OBJECT_DELETED', { snapshot, keys: rebased.deletedObjectIds.map(objectKey) });
+    }
     // Somebody else has removed it already, which is all that was asked for.
     if (rebased.ops.length === 0) return snapshot;
-    const plan = planLayoutOps(layoutGrid(snapshot), snapshot.furniture, rebased.ops);
+    const plan = planLayoutOps(snapshot, rebased.ops);
     if (!plan.ok) {
       throw new LayoutRejectionError(422, 'LAYOUT_REFUSED', { snapshot, keys: [plan.key], reason: plan.reason });
     }

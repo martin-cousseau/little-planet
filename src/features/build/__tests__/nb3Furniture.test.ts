@@ -8,7 +8,6 @@ import { CATALOG, findCatalogItem, type Rotation } from '../catalog';
 import { FurnitureSprite } from '../FurnitureSprite';
 import {
   FURNITURE_SPRITE_SPECS,
-  furnitureHitPath,
   furnitureSpriteLayout,
   variantFilter,
 } from '../nb3Furniture';
@@ -133,88 +132,35 @@ describe('NB3 furniture sprite assets and specs', () => {
 });
 
 describe('FurnitureSprite rendering', () => {
-  it('renders /assets/furniture/<id>.png in both world mode and icon (drawer) mode for every catalog item', () => {
+  const html = (props: Parameters<typeof FurnitureSprite>[0]) => renderToStaticMarkup(createElement(FurnitureSprite, props));
+
+  it('renders /assets/furniture/<id>.png for every catalog item', () => {
     for (const item of CATALOG) {
-      const expectedSrc = `/assets/furniture/${item.id}.png`;
-
-      const worldHtml = renderToStaticMarkup(createElement(FurnitureSprite, { item }));
-      expect(worldHtml).toContain('<img');
-      expect(worldHtml).toContain(`src="${expectedSrc}"`);
-
-      const iconHtml = renderToStaticMarkup(createElement(FurnitureSprite, { item, icon: true }));
-      expect(iconHtml).toContain('<img');
-      expect(iconHtml).toContain(`src="${expectedSrc}"`);
-      expect(iconHtml).toContain('object-contain');
-    }
-  });
-
-  it('mirrors horizontally with scaleX(-1) on rotations 1 and 3, and not on rotations 0 and 2', () => {
-    const sofa = findCatalogItem('lp2_linen_sofa')!;
-
-    for (const icon of [false, true]) {
-      for (const rotation of [0, 2] as Rotation[]) {
-        const html = renderToStaticMarkup(createElement(FurnitureSprite, { item: sofa, rotation, icon }));
-        expect(html).not.toContain('scaleX(-1)');
-      }
-      for (const rotation of [1, 3] as Rotation[]) {
-        const html = renderToStaticMarkup(createElement(FurnitureSprite, { item: sofa, rotation, icon }));
-        expect(html).toContain('scaleX(-1)');
-      }
+      expect(html({ item })).toContain(`src="/assets/furniture/${item.id}.png"`);
+      expect(html({ item })).toContain('object-contain');
     }
   });
 
   it('renders the default variant with no filter and every secondary variant with a CSS filter', () => {
     for (const item of CATALOG) {
       const defaultVariant = item.variants[0];
-      expect(variantFilter(item, undefined)).toBeUndefined();
-      expect(variantFilter(item, null)).toBeUndefined();
-      expect(variantFilter(item, defaultVariant.id)).toBeUndefined();
-      expect(variantFilter(item, 'unknown-variant')).toBeUndefined();
-
-      const defaultWorldHtml = renderToStaticMarkup(
-        createElement(FurnitureSprite, { item, variant: defaultVariant.id }),
-      );
-      expect(defaultWorldHtml).not.toContain('filter:');
-
-      const omittedVariantHtml = renderToStaticMarkup(
-        createElement(FurnitureSprite, { item }),
-      );
-      expect(omittedVariantHtml).not.toContain('filter:');
-
+      for (const variant of [undefined, null, defaultVariant.id, 'unknown-variant']) {
+        expect(variantFilter(item, variant)).toBeUndefined();
+        expect(html({ item, variant })).not.toContain('filter:');
+      }
       for (const secondary of item.variants.slice(1)) {
         const cssFilter = variantFilter(item, secondary.id);
         expect(cssFilter, `expected filter for ${item.id}/${secondary.id}`).toBeTruthy();
-
-        const secondaryWorldHtml = renderToStaticMarkup(
-          createElement(FurnitureSprite, { item, variant: secondary.id }),
-        );
-        expect(secondaryWorldHtml).toContain(`filter:${cssFilter}`);
-
-        const secondaryIconHtml = renderToStaticMarkup(
-          createElement(FurnitureSprite, { item, variant: secondary.id, icon: true }),
-        );
-        expect(secondaryIconHtml).toContain(`filter:${cssFilter}`);
+        expect(html({ item, variant: secondary.id })).toContain(`filter:${cssFilter}`);
       }
     }
   });
+});
 
-  it('renders a pointer-capturing hit path only when hittable is true in world mode', () => {
+describe('sprites on the map', () => {
+  it('are mirrored on rotations 1 and 3, and not on rotations 0 and 2', () => {
     const sofa = findCatalogItem('lp2_linen_sofa')!;
-    const rug = findCatalogItem('lp2_striped_rug')!;
-
-    const passiveHtml = renderToStaticMarkup(createElement(FurnitureSprite, { item: sofa }));
-    expect(passiveHtml).not.toContain('pointer-events="all"');
-
-    const hittableSofaHtml = renderToStaticMarkup(
-      createElement(FurnitureSprite, { item: sofa, hittable: true }),
-    );
-    expect(hittableSofaHtml).toContain('pointer-events="all"');
-    expect(hittableSofaHtml).toContain(furnitureHitPath(sofa, 0));
-
-    const hittableRugHtml = renderToStaticMarkup(
-      createElement(FurnitureSprite, { item: rug, rotation: 1, hittable: true }),
-    );
-    expect(hittableRugHtml).toContain('pointer-events="all"');
-    expect(hittableRugHtml).toContain(furnitureHitPath(rug, 1));
+    expect(([0, 1, 2, 3] as Rotation[]).map((rotation) => furnitureSpriteLayout(sofa, rotation).flipped))
+      .toEqual([false, true, false, true]);
   });
 });

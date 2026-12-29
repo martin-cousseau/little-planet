@@ -2,12 +2,12 @@ import type { RefObject } from 'react';
 import { TILE_HEIGHT, worldToScreen, type ScreenPoint } from '@/engine/isoMath';
 import { audioEngine } from '@/lib/audio';
 import { deriveCamera, type WorldView } from '../shared/worldView';
-import { panBy } from './buildCamera';
+import { edgePanSpeed, panBy } from './buildCamera';
 import type { GestureHost, GesturePointer } from './buildGesture';
 import { aimAtPoint } from './buildGrid';
-import { handOf, previewOf, useBuildStore, type AimSource } from './buildStore';
-import { findCatalogItem } from './catalog';
+import { handOf, previewOf, settingOf, useBuildStore, type AimSource } from './buildStore';
 import { rotatedSize } from './placement';
+import { selectables } from './selectable';
 
 /** Between the fingertip and the front corner of the footprint that floats above it. */
 const FINGER_CLEARANCE_PX = 46;
@@ -15,6 +15,10 @@ const FINGER_CLEARANCE_PX = 46;
 const FINGER_REST_PX = 6;
 /** How far from the middle of something small a finger still means it. */
 const TOUCH_REACH_PX = 26;
+/** The same for something on a table. The table around it wants to be touched too. */
+const SMALL_REACH_PX = 16;
+/** The longest step of a moving map, for a tab that was away in the middle of a drag. */
+const MAX_FRAME_SECONDS = 0.05;
 
 const store = useBuildStore.getState;
 
@@ -31,29 +35,31 @@ export function handMiddle(view: WorldView): ScreenPoint | null {
 
 /** Holds the item in hand over a point of the map. */
 export function aimAtScreen(view: WorldView, point: ScreenPoint, source: AimSource): void {
-  const { placements, level, aimAt } = store();
+  const { homeLevel, aimAt } = store();
   const hand = handOf(store());
   if (!hand) return;
+  const { room, others } = settingOf(store(), hand.key);
   const aimed = aimAtPoint(
     point, { camera: deriveCamera(view), pickTile: (screen) => view.pickTile(screen) },
-    placements, hand.item, hand.rotation, level, hand.placementId);
+    room, others, hand.item, hand.rotation, homeLevel);
   aimAt(aimed.origin.x, aimed.origin.y, source, aimed.level);
 }
 
-/** The placed item that a finger next to it was meant for. */
-export function placementNear(view: WorldView, point: ScreenPoint): string | null {
+/**
+ * What a finger was meant for, by its key. `hit` is what it has landed on, if anything.
+ * That goes for a table too, as long as there is nothing on it right below the finger.
+ */
+export function keyNear(view: WorldView, point: ScreenPoint, hit: string | null): string | null {
   const camera = deriveCamera(view);
-  let best: { id: string; far: number } | null = null;
-  for (const { id, catalog_item_id, rotation, tile_x, tile_y, elevation } of store().placements) {
-    const item = findCatalogItem(catalog_item_id);
-    if (!item) continue;
-    const { width, depth } = rotatedSize(item, rotation);
-    const middle = worldToScreen(
-      { x: tile_x + width / 2, y: tile_y + depth / 2, z: elevation + item.footprint.height / 2 }, camera);
-    const far = Math.hypot(point.x - middle.x, point.y - middle.y);
-    if (far <= TOUCH_REACH_PX && (!best || far < best.far)) best = { id, far };
+  const { layout, placements, homeLevel } = store();
+  let best: { key: string; far: number } | null = null;
+  for (const { key, middle, small } of selectables(layout, placements, homeLevel)) {
+    if (hit !== null && !small) continue;
+    const { x, y } = worldToScreen(middle, camera);
+    const far = Math.hypot(point.x - x, point.y - y);
+    if (far <= (hit === null ? TOUCH_REACH_PX : SMALL_REACH_PX) && (!best || far < best.far)) best = { key, far };
   }
-  return best?.id ?? null;
+  return best?.key ?? hit;
 }
 
 /** Whether a finger is on the footprint in hand, or right next to something small. */
@@ -62,11 +68,16 @@ export function isNearHand(view: WorldView, point: ScreenPoint): boolean {
   return middle !== null && Math.hypot(point.x - middle.x, point.y - middle.y) <= TOUCH_REACH_PX;
 }
 
-/** Connects the gestures to the store and to the camera. */
-export function createGestureHost(view: RefObject<WorldView | null>): GestureHost & { dispose: () => void } {
+/** Connects the gestures to the store and to the camera. `size` is that of the map on the screen. */
+export function createGestureHost(
+  view: RefObject<WorldView | null>, size: () => { width: number; height: number },
+): GestureHost & { dispose: () => void } {
   let pickedUp = false;
   let drag: {
     from: ScreenPoint;
+    /** Where the pointer is now. */
+    at: ScreenPoint;
+    type: GesturePointer;
     /** From the middle of the footprint to the pointer. */
     grab: ScreenPoint;
     moved: boolean;
@@ -75,6 +86,8 @@ export function createGestureHost(view: RefObject<WorldView | null>): GestureHos
   } | null = null;
   let shift = { x: 0, y: 0 };
   let frame = 0;
+  let edgeFrame = 0;
+  let edgeTime: number | null = null;
 
   function flushPan() {
     frame = 0;
@@ -82,11 +95,48 @@ export function createGestureHost(view: RefObject<WorldView | null>): GestureHos
     shift = { x: 0, y: 0 };
   }
 
+  /** Holds the item over the pointer, wherever the camera is by now. */
+  function follow() {
+    const hand = handOf(store());
+    if (!drag?.moved || !hand || !view.current) return;
+    const { at, grab, type } = drag;
+    if (type === 'mouse') {
+      aimAtScreen(view.current, { x: at.x - grab.x, y: at.y - grab.y }, 'pointer');
+      return;
+    }
+    const { width, depth } = rotatedSize(hand.item, hand.rotation);
+    const half = ((width + depth) * TILE_HEIGHT * deriveCamera(view.current).zoom) / 4;
+    aimAtScreen(view.current, { x: at.x, y: at.y - half - FINGER_CLEARANCE_PX }, 'pointer');
+  }
+
+  /** Near an edge the map moves along, for as long as the item is held there. */
+  function panAtEdge(now: number) {
+    edgeFrame = 0;
+    const seconds = Math.min(MAX_FRAME_SECONDS, (now - (edgeTime ?? now)) / 1000);
+    edgeTime = null;
+    if (!drag?.moved || !view.current) return;
+    // The camera has moved since the last frame, and the floor below the pointer with it.
+    follow();
+    const { width, height } = size();
+    const speed = edgePanSpeed(drag.at, drag.from, width, height);
+    if (speed.x === 0 && speed.y === 0) return;
+    edgeTime = now;
+    panBy(view.current, speed.x * seconds, speed.y * seconds);
+    edgeFrame = requestAnimationFrame(panAtEdge);
+  }
+
+  function endDrag() {
+    cancelAnimationFrame(edgeFrame);
+    edgeFrame = 0;
+    edgeTime = null;
+    drag = null;
+  }
+
   return {
     holding: () => handOf(store()) !== null,
 
-    pickUp(id) {
-      store().selectPlacement(id);
+    pickUp(key) {
+      store().select(key);
       pickedUp = store().startMoving();
       return pickedUp;
     },
@@ -96,6 +146,8 @@ export function createGestureHost(view: RefObject<WorldView | null>): GestureHos
       const middle = view.current && handMiddle(view.current);
       drag = {
         from: point,
+        at: point,
+        type,
         grab: middle ? { x: point.x - middle.x, y: point.y - middle.y } : { x: 0, y: 0 },
         moved: type === 'mouse' || !pickedUp,
         before: { aim, level, aimSource },
@@ -110,22 +162,16 @@ export function createGestureHost(view: RefObject<WorldView | null>): GestureHos
       pickedUp = false;
     },
 
-    dragMove(point: ScreenPoint, type: GesturePointer) {
-      const hand = handOf(store());
-      if (!drag || !hand || !view.current) return;
+    dragMove(point) {
+      if (!drag) return;
+      drag.at = point;
       drag.moved ||= Math.hypot(point.x - drag.from.x, point.y - drag.from.y) > FINGER_REST_PX;
-      if (!drag.moved) return;
-      if (type === 'mouse') {
-        aimAtScreen(view.current, { x: point.x - drag.grab.x, y: point.y - drag.grab.y }, 'pointer');
-        return;
-      }
-      const { width, depth } = rotatedSize(hand.item, hand.rotation);
-      const half = ((width + depth) * TILE_HEIGHT * deriveCamera(view.current).zoom) / 4;
-      aimAtScreen(view.current, { x: point.x, y: point.y - half - FINGER_CLEARANCE_PX }, 'pointer');
+      follow();
+      if (drag.moved) edgeFrame ||= requestAnimationFrame(panAtEdge);
     },
 
     dragEnd(type) {
-      drag = null;
+      endDrag();
       store().setDragging(false);
       if (type === 'mouse') store().confirm();
     },
@@ -135,7 +181,7 @@ export function createGestureHost(view: RefObject<WorldView | null>): GestureHos
       setDragging(false);
       if (drag?.pickedUp) stepBack();
       else if (drag?.before.aim) aimAt(drag.before.aim.x, drag.before.aim.y, drag.before.aimSource, drag.before.level);
-      drag = null;
+      endDrag();
     },
 
     pan(dx, dy) {
@@ -143,14 +189,14 @@ export function createGestureHost(view: RefObject<WorldView | null>): GestureHos
       frame ||= requestAnimationFrame(flushPan);
     },
 
-    tapItem(id) {
+    tapItem(key) {
       audioEngine.play('ui.inspectorTap');
-      store().selectPlacement(id);
+      store().select(key);
     },
 
     tapFloor(point, type) {
       if (!handOf(store())) {
-        store().selectPlacement(null);
+        store().select(null);
         return;
       }
       if (!view.current) return;
@@ -165,6 +211,7 @@ export function createGestureHost(view: RefObject<WorldView | null>): GestureHos
 
     dispose() {
       cancelAnimationFrame(frame);
+      endDrag();
     },
   };
 }

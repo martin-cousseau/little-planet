@@ -1,22 +1,37 @@
+import { findAssembly } from '@/engine/layout/definitions';
 import {
-  applyOps, furnitureKey, type FurnitureGeometry, type LayoutOp, type LayoutState,
+  applyOps, furnitureKey, objectKey, type FurnitureGeometry, type FurniturePatch, type LayoutOp, type LayoutState,
+  type ObjectPosition,
 } from '@/engine/layout/ops';
-import type { WalkGrid } from '@/engine/pathfinding';
+import type { LayoutEdits } from '@/engine/layout/resolve';
+import { checkObject, type Surroundings } from '@/engine/layout/validate';
 import { findCatalogItem, type CatalogItem, type Rotation } from './catalog';
 import type { LayoutPlacement, LayoutRequestOp, RefusalReason } from './layoutContracts';
-import { levelIdAt } from './layoutWorld';
-import { checkPlacement, isCarrying, PLACEMENT_REASONS, type Placed } from './placement';
+import { layoutEdits, layoutRoom, levelIdAt, levelOfRow, type BuildRoom } from './layoutWorld';
+import {
+  checkPlacement, furnitureObstacles, furnitureThings, furnitureTops, standingOn, type Placed,
+} from './placement';
 
 /**
- * The rules for a change to the furniture. The browser uses them for its preview,
+ * The rules for a change to the shared layout. The browser uses them for its preview,
  * and the route applies them again to the layout that it is about to change.
  */
 
 export const REFUSALS: Record<RefusalReason, string> = {
-  ...PLACEMENT_REASONS,
+  outside: 'That’s outside of the room.',
+  stairs: 'Nothing can stand on the stairs.',
+  blocked: 'That spot isn’t open floor.',
+  uneven: 'The floor isn’t level there.',
+  occupied: 'Something is already there.',
+  landing: 'The way to the stairs has to stay clear.',
+  cutoff: 'Nobody could get past it there.',
+  surface: 'This needs room on a table.',
   carrying: 'Something is standing on this. Move that first.',
   unknown: 'This can’t be changed here.',
 };
+
+/** Everything that a layout consists of, with or without its revision. */
+export type LayoutContents = Pick<LayoutState<LayoutPlacement>, 'furniture' | 'objects' | 'deletedObjectIds'>;
 
 export type Standing =
   | { ok: true; geometry: FurnitureGeometry }
@@ -24,24 +39,24 @@ export type Standing =
 
 /** Whether an item fits with its back corner on (x, y), and everything that follows from standing there. */
 export function standAt(
-  grid: WalkGrid,
+  room: BuildRoom,
   placements: readonly Placed[],
   item: CatalogItem,
   x: number,
   y: number,
   rotation: Rotation,
-  ignoreId?: string,
+  levelId?: string,
 ): Standing {
-  const check = checkPlacement(grid, placements, item, x, y, rotation, ignoreId);
-  if (!check.ok) return check;
+  const check = checkPlacement(room, placements, item, x, y, rotation, levelId);
+  if (!check.ok) return { ok: false, reason: check.reason };
   const { elevation, ground, host } = check;
   return {
     ok: true,
     geometry: {
       tile_x: x, tile_y: y, elevation, rotation, level_id: levelIdAt(ground),
-      host_key: host && furnitureKey(host.id),
-      host_x: host && (x - host.tile_x) * 2,
-      host_y: host && (y - host.tile_y) * 2,
+      host_key: host && host.key,
+      host_x: host && (x - host.corner.x) * 2,
+      host_y: host && (y - host.corner.y) * 2,
     },
   };
 }
@@ -49,11 +64,13 @@ export function standAt(
 /** An operation in the words of `apply_world_layout_ops`. */
 export type LayoutSqlOp =
   | ({ op: 'furniture.insert'; id: string; catalog_item_id: string; variant: string | null } & FurnitureGeometry)
-  | ({ op: 'furniture.update'; id: string; variant?: string | null } & Partial<FurnitureGeometry>)
-  | { op: 'furniture.delete'; id: string };
+  | ({ op: 'furniture.update'; id: string; variant?: string | null; stored?: boolean } & Partial<FurnitureGeometry>)
+  | { op: 'furniture.delete'; id: string }
+  | ({ op: 'object.set'; object_id: string } & ObjectPosition)
+  | { op: 'object.store' | 'object.default'; object_id: string };
 
 export type LayoutPlan =
-  /** `geometry` says for each operation where the item ends up, if that changes. */
+  /** `geometry` says for each operation where the furniture ends up, if that changes. */
   | { ok: true; ops: LayoutSqlOp[]; geometry: (FurnitureGeometry | undefined)[] }
   | { ok: false; key: string; reason: RefusalReason };
 
@@ -62,62 +79,173 @@ export function visibleFurniture(furniture: readonly LayoutPlacement[]): LayoutP
   return furniture.filter((row) => !row.stored && findCatalogItem(row.catalog_item_id));
 }
 
-/**
- * Checks operations one after another, each on top of the ones before, and works
- * out what to store. The base revisions have been compared already.
- */
-export function planLayoutOps(
-  grid: WalkGrid,
-  furniture: readonly LayoutPlacement[],
-  ops: readonly LayoutRequestOp[],
-): LayoutPlan {
-  let state: LayoutState<LayoutPlacement> = {
-    revision: 0, furniture: visibleFurniture(furniture), objects: [], deletedObjectIds: [],
-  };
-  const planned: LayoutSqlOp[] = [];
-  const geometries: (FurnitureGeometry | undefined)[] = [];
+/** The furniture, as the objects of the map meet it. */
+export const surroundingsOf = (placements: readonly Placed[]): Surroundings => ({
+  obstacles: furnitureObstacles(placements), tops: furnitureTops(placements), things: furnitureThings(placements),
+});
 
-  for (const op of ops) {
-    const id = op.kind === 'furniture.insert' ? op.item.id : op.id;
-    const refuse = (reason: RefusalReason): LayoutPlan => ({ ok: false, key: furnitureKey(id), reason });
-    const row = state.furniture.find((placed) => placed.id === id);
-    const item = findCatalogItem(op.kind === 'furniture.insert' ? op.item.catalog_item_id : row?.catalog_item_id);
-    if (!item || (op.kind !== 'furniture.insert' && !row)) return refuse('unknown');
+type Op = LayoutOp<LayoutPlacement>;
 
-    let next: LayoutOp<LayoutPlacement>;
-    let geometry: FurnitureGeometry | undefined;
-    if (op.kind === 'furniture.delete') {
-      if (isCarrying(state.furniture, id)) return refuse('carrying');
-      planned.push({ op: op.kind, id });
-      next = op;
-    } else {
-      const wanted = op.kind === 'furniture.insert' ? op.item : op.patch;
-      const { variant } = wanted;
-      if (variant && !item.variants.some((option) => option.id === variant)) return refuse('unknown');
+const movesFurniture = (patch: FurniturePatch) =>
+  patch.tile_x !== undefined || patch.tile_y !== undefined || patch.rotation !== undefined || patch.stored === false;
 
-      const { tile_x = row?.tile_x, tile_y = row?.tile_y, rotation = row?.rotation } = wanted;
-      // A new color leaves everything else alone, so it also works for an item
-      // that could no longer be put where it stands.
-      if (wanted.tile_x !== undefined || wanted.tile_y !== undefined || wanted.rotation !== undefined) {
-        if (row && isCarrying(state.furniture, id)) return refuse('carrying');
-        const standing = standAt(grid, state.furniture, item, tile_x!, tile_y!, rotation!, id);
-        if (!standing.ok) return refuse(standing.reason);
-        geometry = standing.geometry;
-      }
-      if (op.kind === 'furniture.insert') {
-        const { catalog_item_id } = op.item;
-        planned.push({ op: op.kind, id, catalog_item_id, variant: op.item.variant, ...geometry! });
-        next = { kind: op.kind, item: draftPlacement({ id, catalog_item_id, variant: op.item.variant, ...geometry! }) };
-      } else {
-        const patch = { ...(variant !== undefined && { variant }), ...geometry };
-        planned.push({ op: op.kind, id, ...patch });
-        next = { ...op, patch };
-      }
+/** A request as an operation on the whole layout, before anybody has looked at the floor. Null if it makes no sense. */
+function draftOp(layout: LayoutContents, op: LayoutRequestOp): Op | null {
+  switch (op.kind) {
+    case 'furniture.insert': {
+      const { level_id = null, ...item } = op.item;
+      if (!isColor(findCatalogItem(item.catalog_item_id), item.variant)) return null;
+      const nowhere = { elevation: 0, host_key: null, host_x: null, host_y: null };
+      return { kind: op.kind, item: draftPlacement({ ...item, level_id, ...nowhere }) };
     }
-    geometries.push(geometry);
-    state = applyOps(state, [next]);
+    case 'furniture.update': {
+      const row = layout.furniture.find(({ id }) => id === op.id);
+      const item = findCatalogItem(row?.catalog_item_id);
+      const { patch } = op;
+      if (!row || !isColor(item, patch.variant)) return null;
+      if (patch.stored) return movesFurniture(patch) ? null : { ...op, patch: { ...patch, host_key: null, host_x: null, host_y: null } };
+      // What is in storage has to be put somewhere first.
+      if (row.stored && movesFurniture(patch) && patch.stored === undefined) return null;
+      if (!movesFurniture(patch)) return op;
+      const { tile_x = row.tile_x, tile_y = row.tile_y } = patch;
+      // Whoever does not say the floor stays on theirs, as long as there is one.
+      const { grid } = layoutRoom(layoutEdits(layout));
+      const under = grid.under?.[tile_y]?.[tile_x];
+      const stays = !row.stored && row.level_id !== null && under !== undefined && levelIdAt(under.elevation) === row.level_id;
+      return { ...op, patch: { ...patch, level_id: patch.level_id ?? (stays ? row.level_id : null) } };
+    }
+    case 'furniture.delete': {
+      const row = layout.furniture.find(({ id }) => id === op.id);
+      return row && findCatalogItem(row.catalog_item_id) ? op : null;
+    }
+    default: {
+      const assembly = findAssembly(op.objectId);
+      // Edges, structure and what hangs on a wall come with a later phase.
+      const known = assembly?.movable && assembly.deletable && ['floor', 'surface'].includes(assembly.placement);
+      return known && !layout.deletedObjectIds.includes(op.objectId) ? op : null;
+    }
   }
-  return { ok: true, ops: planned, geometry: geometries };
+}
+
+const isColor = (item: CatalogItem | undefined, variant: string | null | undefined) =>
+  item !== undefined && (!variant || item.variants.some(({ id }) => id === variant));
+
+const keyOf = (op: LayoutRequestOp) =>
+  (op.kind === 'furniture.insert' ? furnitureKey(op.item.id) : 'id' in op ? furnitureKey(op.id) : objectKey(op.objectId));
+
+/** Whether something of the map stands where its host would have to be. */
+function lostHost(edits: LayoutEdits, placements: readonly Placed[], objectId: string): boolean {
+  const edit = edits.objects.find(({ object_id }) => object_id === objectId);
+  if (edit?.state !== 'placed' || edit.host_key === null) return false;
+  return ![...(layoutRoom(edits).tops ?? []), ...furnitureTops(placements)].some(({ key }) => key === edit.host_key);
+}
+
+/**
+ * Checks an edit as a whole, and works out what to store. What counts is the room that
+ * comes out of it: a table and the lamp on it move in one edit, and in between the lamp
+ * would stand on nothing. The base revisions have been compared already.
+ */
+export function planLayoutOps(layout: LayoutContents, ops: readonly LayoutRequestOp[]): LayoutPlan {
+  let state: LayoutState<LayoutPlacement> = { revision: 0, ...layout };
+  const drafts: Op[] = [];
+  for (const op of ops) {
+    const draft = draftOp(state, op);
+    if (!draft) return { ok: false, key: keyOf(op), reason: 'unknown' };
+    drafts.push(draft);
+    state = applyOps(state, [draft]);
+  }
+
+  const touched = new Set(ops.map(keyOf));
+  const moved = new Set(drafts.flatMap((op) =>
+    (op.kind === 'furniture.insert' ? [op.item.id]
+      : op.kind === 'furniture.update' && movesFurniture(op.patch) ? [op.id] : [])));
+
+  // Tables first, because what stands on them follows from where they are.
+  let rows = visibleFurniture(state.furniture);
+  const geometry = new Map<string, FurnitureGeometry>();
+  const isSmall = (row: LayoutPlacement) => Boolean(findCatalogItem(row.catalog_item_id)?.stackable);
+  for (const row of [...rows.filter((one) => !isSmall(one)), ...rows.filter(isSmall)]) {
+    if (!moved.has(row.id)) continue;
+    const room = layoutRoom(layoutEdits({ ...state, furniture: rows }));
+    const { tile_x, tile_y, rotation, level_id } = row;
+    // Whatever moves along and has not been looked at yet is not in the way.
+    const others = rows.filter(({ id }) => id !== row.id && (!moved.has(id) || geometry.has(id)));
+    const standing = standAt(room, others, findCatalogItem(row.catalog_item_id)!, tile_x, tile_y, rotation, level_id ?? undefined);
+    if (!standing.ok) return { ok: false, key: furnitureKey(row.id), reason: standing.reason };
+    geometry.set(row.id, standing.geometry);
+    rows = rows.map((one) => (one.id === row.id ? { ...one, ...standing.geometry } : one));
+  }
+
+  const edits = layoutEdits({ ...state, furniture: rows });
+  const around = surroundingsOf(rows);
+  for (const op of drafts) {
+    if (op.kind !== 'object.set' && op.kind !== 'object.default') continue;
+    const wrong = checkObject(edits, op.objectId, around);
+    if (wrong) return { ok: false, key: objectKey(op.objectId), reason: wrong.problem };
+  }
+
+  // A new color moves nothing.
+  const shifted = drafts.flatMap((op, i) =>
+    (op.kind === 'furniture.update' && !movesFurniture(op.patch) && !op.patch.stored ? [] : [keyOf(ops[i]!)]));
+  const left = shifted.find((key) =>
+    // Furniture that was not moved along has to stand on the same table as before.
+    standingOn(visibleFurniture(layout.furniture), key).some((child) => {
+      const now = rows.find(({ id }) => id === child.id);
+      return now && !touched.has(furnitureKey(child.id)) && !standsOn(edits, rows, now, key);
+    }) || edits.objects.some((object) =>
+      object.state === 'placed' && object.host_key === key && lostHost(edits, rows, object.object_id)));
+  if (left) return { ok: false, key: left, reason: 'carrying' };
+
+  // Added and taken away again.
+  const pointless = drafts.find((op) => op.kind === 'furniture.insert' && !op.item.stored && !geometry.has(op.item.id));
+  if (pointless) return { ok: false, key: keyOf(ops[drafts.indexOf(pointless)]!), reason: 'unknown' };
+
+  return {
+    ok: true,
+    geometry: drafts.map((op) => {
+      if (op.kind === 'furniture.insert') return geometry.get(op.item.id);
+      return op.kind === 'furniture.update' && movesFurniture(op.patch) ? geometry.get(op.id) : undefined;
+    }),
+    ops: drafts.flatMap((op) => toSqlOps(op, edits, rows, geometry)),
+  };
+}
+
+function standsOn(edits: LayoutEdits, rows: readonly LayoutPlacement[], row: LayoutPlacement, key: string): boolean {
+  const { tile_x, tile_y, rotation } = row;
+  const others = rows.filter(({ id }) => id !== row.id);
+  const item = findCatalogItem(row.catalog_item_id)!;
+  const standing = standAt(layoutRoom(edits), others, item, tile_x, tile_y, rotation, levelOfRow(row));
+  return standing.ok && standing.geometry.host_key === key;
+}
+
+function toSqlOps(
+  op: Op, edits: LayoutEdits, rows: readonly LayoutPlacement[], geometry: ReadonlyMap<string, FurnitureGeometry>,
+): LayoutSqlOp[] {
+  switch (op.kind) {
+    case 'furniture.insert': {
+      const { id, catalog_item_id, variant, tile_x, tile_y, elevation, rotation, level_id, stored } = op.item;
+      const nowhere = { tile_x, tile_y, elevation, rotation, level_id, host_key: null, host_x: null, host_y: null };
+      const insert: LayoutSqlOp = { op: op.kind, id, catalog_item_id, variant, ...(geometry.get(id) ?? nowhere) };
+      return stored ? [insert, { op: 'furniture.update', id, stored }] : [insert];
+    }
+    case 'furniture.update': {
+      const { variant, stored } = op.patch;
+      return [{
+        op: op.kind, id: op.id, ...(variant !== undefined && { variant }), ...(stored !== undefined && { stored }),
+        ...(movesFurniture(op.patch) && geometry.get(op.id)),
+      }];
+    }
+    case 'furniture.delete': return [{ op: op.kind, id: op.id }];
+    case 'object.set': {
+      const { level_id, pos_x, pos_y, rotation, host_key } = op.position;
+      // The floor of a table is that of whatever stands on it.
+      const host = host_key && [...(layoutRoom(edits).tops ?? []), ...furnitureTops(rows)].find(({ key }) => key === host_key);
+      return [{
+        op: op.kind, object_id: op.objectId, level_id: host ? host.levelId : level_id, pos_x, pos_y, rotation, host_key,
+      }];
+    }
+    default: return [{ op: op.kind, object_id: op.objectId }];
+  }
 }
 
 /** The same operations with the heights and hosts that were planned for them, for a faithful preview. */
@@ -127,8 +255,10 @@ export function withGeometry(
 ): LayoutOp<LayoutPlacement>[] {
   return ops.map((op, index) => {
     if (op.kind === 'furniture.insert') return { ...op, item: { ...op.item, ...geometry[index] } };
-    if (op.kind === 'furniture.update') return { ...op, patch: { ...op.patch, ...geometry[index] } };
-    return op;
+    if (op.kind !== 'furniture.update') return op;
+    // What is put away stands on nothing.
+    const away = op.patch.stored ? { host_key: null, host_x: null, host_y: null } : undefined;
+    return { ...op, patch: { ...op.patch, ...geometry[index], ...away } };
   });
 }
 

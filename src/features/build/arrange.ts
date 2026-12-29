@@ -1,0 +1,196 @@
+import { findAssembly, SUNLIT_LAYOUT, type Assembly } from '@/engine/layout/definitions';
+import {
+  furnitureKey, objectKey, type FurniturePatch, type LayoutOp, type LayoutRotation, type ObjectOverride,
+  type ObjectPosition,
+} from '@/engine/layout/ops';
+import { offsetOn } from '@/engine/layout/tabletops';
+import { homePosition, turnedBack } from '@/engine/layout/validate';
+import { arrangeLevel } from '@/engine/sunlitHubLevel';
+import { visibleFurniture, type LayoutContents } from './layoutCommit';
+import type { LayoutPlacement } from './layoutContracts';
+import { layoutEdits, layoutRoom, levelOfRow } from './layoutWorld';
+import { standingOn } from './placement';
+
+/**
+ * Edits to one thing along with everything on it. A thing is named by its key:
+ * `u:<placement id>` for furniture, `a:<assembly id>` for an object of the map.
+ */
+
+export type ArrangeOp = LayoutOp<LayoutPlacement>;
+
+const idOf = (key: string) => key.slice(2);
+export const isObjectKey = (key: string) => key.startsWith('a:');
+
+export const rowOf = (layout: LayoutContents, key: string): LayoutPlacement | undefined =>
+  (isObjectKey(key) ? undefined : layout.furniture.find(({ id }) => id === idOf(key)));
+
+const overrideOf = (layout: LayoutContents, objectId: string): ObjectOverride | undefined =>
+  layout.objects.find(({ object_id }) => object_id === objectId);
+
+/** Whether players can move an object around the room. What hangs on a wall comes with a later phase. */
+export const isArrangeable = ({ movable, deletable, placement }: Assembly) =>
+  movable && deletable && (placement === 'floor' || placement === 'surface');
+
+/** The objects of the map that can be arranged and are there, wherever they stand. */
+export function objectsOnMap(layout: LayoutContents): Assembly[] {
+  const { segments, props } = arrangeLevel(layoutEdits(layout));
+  const there = new Set([...segments, ...props].map(({ id }) => id));
+  return SUNLIT_LAYOUT.assemblies.filter((assembly) => isArrangeable(assembly) && there.has(assembly.members[0]!));
+}
+
+/** The key of what an object stands on, or null on the floor. */
+export function hostOf(layout: LayoutContents, objectId: string): string | null {
+  const edit = overrideOf(layout, objectId);
+  if (edit?.state === 'placed') return edit.host_key;
+  const host = findAssembly(objectId)?.host;
+  return host === undefined ? null : objectKey(host);
+}
+
+export interface Carried {
+  furniture: LayoutPlacement[];
+  /** Ids of the objects of the map. What hangs on a wall comes along too. */
+  objects: string[];
+}
+
+/** Everything that stands on something, and goes where it goes. */
+export function carriedBy(layout: LayoutContents, key: string): Carried {
+  const { segments, props } = arrangeLevel(layoutEdits(layout));
+  const there = new Set([...segments, ...props].map(({ id }) => id));
+  return {
+    furniture: standingOn(visibleFurniture(layout.furniture), key),
+    objects: SUNLIT_LAYOUT.assemblies.filter(({ id, members }) =>
+      there.has(members[0]!) && hostOf(layout, id) === key).map(({ id }) => id),
+  };
+}
+
+/** Where offsets on something count from. */
+interface Frame {
+  x: number;
+  y: number;
+  turned: boolean;
+}
+
+function frameOf(layout: LayoutContents, key: string): Frame | null {
+  const row = rowOf(layout, key);
+  if (row) return { x: row.tile_x, y: row.tile_y, turned: row.rotation % 2 === 1 };
+  const top = layoutRoom(layoutEdits(layout)).tops?.find((one) => one.key === key);
+  return top ? { ...top.corner, turned: top.turned } : null;
+}
+
+const update = ({ id, layout_revision }: LayoutPlacement, patch: FurniturePatch): ArrangeOp =>
+  ({ kind: 'furniture.update', id, baseRevision: layout_revision, patch });
+
+/**
+ * Furniture keeps its own tiles, so it has to be told that its table has moved. Objects of
+ * the map only know their place on the table, and need nothing.
+ */
+function carryAlong(layout: LayoutContents, key: string, to: Frame, levelId: string): ArrangeOp[] {
+  const from = frameOf(layout, key);
+  if (!from) return [];
+  const turned = from.turned !== to.turned;
+  return carriedBy(layout, key).furniture.map((row) => {
+    const [dx, dy] = [row.tile_x - from.x, row.tile_y - from.y];
+    return update(row, {
+      tile_x: to.x + (turned ? dy : dx), tile_y: to.y + (turned ? dx : dy),
+      rotation: turned ? turnedBack(row.rotation) : row.rotation, level_id: levelId,
+    });
+  });
+}
+
+/** Where a piece of furniture goes, in tiles. */
+export interface FurnitureSpot {
+  tile_x: number;
+  tile_y: number;
+  rotation: LayoutRotation;
+  level_id: string;
+}
+
+/** Moves or turns furniture, or takes it out of storage. */
+export function moveFurniture(layout: LayoutContents, row: LayoutPlacement, spot: FurnitureSpot): ArrangeOp[] {
+  if (row.stored) return [update(row, { ...spot, stored: false })];
+  const { tile_x: x, tile_y: y, rotation } = spot;
+  return [
+    update(row, { ...spot }),
+    ...carryAlong(layout, furnitureKey(row.id), { x, y, turned: rotation % 2 === 1 }, spot.level_id),
+  ];
+}
+
+const revisionIn = (layout: LayoutContents, objectId: string) => overrideOf(layout, objectId)?.revision ?? 0;
+
+/** Moves or turns an object of the map, or takes it out of storage. */
+export function moveObject(layout: LayoutContents, objectId: string, position: ObjectPosition): ArrangeOp[] {
+  const { pos_x: x, pos_y: y, rotation, level_id } = position;
+  return [
+    { kind: 'object.set', objectId, baseRevision: revisionIn(layout, objectId), position },
+    ...carryAlong(layout, objectKey(objectId), { x, y, turned: rotation % 2 === 1 }, level_id),
+  ];
+}
+
+/**
+ * Puts away whatever stands on something. Objects that came with it on the default map are
+ * left alone: they leave with it, and come back with it.
+ */
+function unload(layout: LayoutContents, key: string): ArrangeOp[] {
+  const { furniture, objects } = carriedBy(layout, key);
+  return [
+    ...furniture.map((row) => update(row, { stored: true })),
+    ...objects.filter((id) => overrideOf(layout, id)?.state === 'placed').map((objectId): ArrangeOp =>
+      ({ kind: 'object.store', objectId, baseRevision: revisionIn(layout, objectId) })),
+  ];
+}
+
+/** Puts something away, to be placed again from storage. */
+export function store(layout: LayoutContents, key: string): ArrangeOp[] {
+  const row = rowOf(layout, key);
+  const objectId = idOf(key);
+  return [
+    ...unload(layout, key),
+    row ? update(row, { stored: true }) : { kind: 'object.store', objectId, baseRevision: revisionIn(layout, objectId) },
+  ];
+}
+
+/** Takes furniture off the map. It is in the catalog, so only what stands on it is kept. */
+export function removeFurniture(layout: LayoutContents, row: LayoutPlacement): ArrangeOp[] {
+  return [
+    ...unload(layout, furnitureKey(row.id)),
+    { kind: 'furniture.delete', id: row.id, baseRevision: row.layout_revision },
+  ];
+}
+
+/**
+ * Where something is right now, for turning it in place or picking it up. What came on a
+ * table stands between two half tiles at first, and gets the closest one.
+ */
+export function positionOf(layout: LayoutContents, objectId: string): ObjectPosition | null {
+  const edit = overrideOf(layout, objectId);
+  if (edit?.state === 'stored') return null;
+  if (edit?.state === 'placed') {
+    const { level_id, pos_x, pos_y, rotation, host_key } = edit;
+    return { level_id, pos_x, pos_y, rotation, host_key };
+  }
+  const host = hostOf(layout, objectId);
+  if (host === null) return homePosition(objectId);
+  const { tops = [], things = [] } = layoutRoom(layoutEdits(layout));
+  const top = tops.find(({ key }) => key === host);
+  const box = things.find(({ key }) => key === objectKey(objectId));
+  return top && box
+    ? { level_id: top.levelId, ...offsetOn(top, { x: box.tileX, y: box.tileY }), rotation: 0, host_key: host } : null;
+}
+
+/** The floor that something stands on, directly or on a table. Null if it is not on the map. */
+export function levelOf(layout: LayoutContents, key: string): string | null {
+  const row = rowOf(layout, key);
+  if (row) return row.stored ? null : levelOfRow(row);
+  const { segments, props } = arrangeLevel(layoutEdits(layout));
+  const member = findAssembly(idOf(key))?.members[0];
+  return [...segments, ...props].find(({ id }) => id === member)?.levelId ?? null;
+}
+
+/** What waits in storage, furniture first. */
+export function storedThings(layout: LayoutContents): string[] {
+  return [
+    ...layout.furniture.filter((row) => row.stored).map(({ id }) => furnitureKey(id)),
+    ...layout.objects.filter(({ state, object_id }) =>
+      state === 'stored' && !layout.deletedObjectIds.includes(object_id)).map(({ object_id }) => objectKey(object_id)),
+  ];
+}

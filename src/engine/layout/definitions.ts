@@ -39,6 +39,8 @@ const assemblySchema = z.strictObject({
   deletable: z.boolean(),
   /** The assembly that it stands or hangs on by default. */
   host: assemblyId.optional(),
+  /** How high above the floor its top is, in elevation steps, if small things can stand on it. */
+  surface: z.number().positive().optional(),
   /** The station that moves with it. */
   station: z.string().min(1).optional(),
   /** The perches that move with it. */
@@ -74,7 +76,8 @@ export const assembliesSchema = z.strictObject({
     if (owner) fail(`The ${kind} "${id}" belongs to both "${owner}" and "${assembly}"`);
     owners[kind].set(id, assembly);
   };
-  for (const { id, members, station, perches, spots, rotations, host, replaces, placement, movable, deletable } of assemblies) {
+  for (const assembly of assemblies) {
+    const { id, members, station, perches, spots, rotations, host, surface, replaces, placement, movable, deletable } = assembly;
     if (gone.has(id)) fail(`"${id}" is retired and cannot be used again`);
     for (const member of members) own('member', member, id);
     if (station) own('station', station, id);
@@ -87,7 +90,9 @@ export const assembliesSchema = z.strictObject({
       const found = byId.get(host);
       if (!found) fail(`"${id}" has unknown host "${host}"`);
       else if (found.host !== undefined) fail(`The host of "${id}" may not have a host itself`);
+      else if (placement === 'surface' && found.surface === undefined) fail(`The host of "${id}" has no surface`);
     }
+    if (surface !== undefined && placement !== 'floor') fail(`"${id}" has a surface, but does not stand on the floor`);
     if (placement === 'surface' && host === undefined) fail(`"${id}" stands on nothing`);
     if (replaces !== undefined && !gone.has(replaces)) fail(`"${id}" replaces "${replaces}", which is not retired`);
     if (deletable && !movable) fail(`"${id}" is fixed, so it cannot be deletable`);

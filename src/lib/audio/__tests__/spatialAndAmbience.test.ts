@@ -711,7 +711,6 @@ describe('Phase 2: Build Mode foley', () => {
     const spatialSpy = vi.spyOn(audioEngine, 'playSpatial');
 
     const store = useBuildStore.getState();
-    store.setGrid(grid);
     store.enter();
 
     // Failed placement on blocked planter tile (22, 12) -> refuse knock, NO build.place.

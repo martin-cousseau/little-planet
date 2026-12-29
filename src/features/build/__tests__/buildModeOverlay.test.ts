@@ -3,13 +3,14 @@ import { act, createElement, type RefObject } from 'react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createAtriumWorld } from '@/engine/atriumWorld';
 import { screenToWorld, type CameraState } from '@/engine/isoMath';
+import { furnitureKey } from '@/engine/layout/ops';
 import { byLabel, click, mount } from '@/features/shared/__tests__/dom';
 import type { WorldView } from '@/features/shared/worldView';
 import { BuildModeOverlay } from '../BuildModeOverlay';
 import { useBuildStore } from '../buildStore';
-import { toEngineFurniture } from '../nb3Furniture';
+import { mapScene } from '../mapScene';
 
-const { grid } = createAtriumWorld();
+const room = createAtriumWorld().scene.modularLayout;
 const CAMERA: CameraState = { originX: 400, originY: 120, zoom: 1 };
 
 function makeViewRef(): RefObject<WorldView | null> {
@@ -28,7 +29,6 @@ describe('BuildModeOverlay (LIT-86: canvas-native furniture, zero placed DOM ima
   beforeEach(() => {
     const store = useBuildStore.getState();
     store.reset();
-    store.setGrid(grid);
   });
 
   afterEach(async () => {
@@ -49,7 +49,7 @@ describe('BuildModeOverlay (LIT-86: canvas-native furniture, zero placed DOM ima
     expect(useBuildStore.getState().placements).toHaveLength(2);
     expect(useBuildStore.getState().buildModeActive).toBe(false);
 
-    mounted = await mount(createElement(BuildModeOverlay, { view: makeViewRef(), grid }));
+    mounted = await mount(createElement(BuildModeOverlay, { view: makeViewRef() }));
 
     expect(mounted.container.innerHTML).toBe('');
     expect(mounted.container.querySelectorAll('img')).toHaveLength(0);
@@ -62,9 +62,9 @@ describe('BuildModeOverlay (LIT-86: canvas-native furniture, zero placed DOM ima
     const sofa = store.placeAt(20, 24)!;
     store.selectCatalogItem('lp2_round_rug');
     store.placeAt(20, 24);
-    store.selectPlacement(null);
+    store.select(null);
 
-    mounted = await mount(createElement(BuildModeOverlay, { view: makeViewRef(), grid }));
+    mounted = await mount(createElement(BuildModeOverlay, { view: makeViewRef() }));
 
     // Placed items render natively on <canvas>; BuildModeOverlay has ZERO <img> tags!
     expect(mounted.container.querySelectorAll('img')).toHaveLength(0);
@@ -76,7 +76,7 @@ describe('BuildModeOverlay (LIT-86: canvas-native furniture, zero placed DOM ima
     expect(rugHit).not.toBeNull();
 
     await click(sofaHit);
-    expect(useBuildStore.getState().selectedPlacementId).toBe(sofa.id);
+    expect(useBuildStore.getState().selectedKey).toBe(furnitureKey(sofa.id));
     // Only the ring appears around the selected item, still zero placed-furniture <img> tags.
     expect(mounted.container.querySelectorAll('[data-tone="selected"]')).toHaveLength(1);
     expect(mounted.container.querySelectorAll('img')).toHaveLength(0);
@@ -99,25 +99,19 @@ describe('BuildModeOverlay (LIT-86: canvas-native furniture, zero placed DOM ima
       surface!.dispatchEvent(moveEvent);
     });
 
-    const { placements, hiddenPlacementId } = useBuildStore.getState();
-    expect(hiddenPlacementId).toBe(sofa.id);
-    // Engine furniture list excludes the original while moving (ghost only).
-    const engineFurniture = toEngineFurniture(placements, hiddenPlacementId);
-    expect(engineFurniture.map((f) => f.id)).not.toContain(sofa.id);
-    // Ghost preview renders inside [data-build-ghost] ONLY.
+    // The engine shows the map without it for as long as it is in hand.
+    const shown = () => mapScene(useBuildStore.getState(), room).furniture.map(({ id }) => id);
+    expect(shown()).not.toContain(sofa.id);
+    // The item in hand is on a canvas too. The overlay only has what takes the pointer.
     const ghost = mounted.container.querySelector('[data-build-ghost]');
-    expect(ghost).not.toBeNull();
-    expect(ghost?.querySelectorAll('img')).toHaveLength(1);
-    // Zero non-ghost <img> tags exist anywhere in BuildModeOverlay.
-    const nonGhostImgs = [...mounted.container.querySelectorAll('img')].filter(
-      (img) => !img.closest('[data-build-ghost]'),
-    );
-    expect(nonGhostImgs).toHaveLength(0);
+    expect(ghost?.querySelector('[data-ghost-hit]')).not.toBeNull();
+    expect(mounted.container.querySelector('canvas[data-held-canvas]')).not.toBeNull();
+    expect(mounted.container.querySelectorAll('img')).toHaveLength(0);
 
     // Cancelling restores the original on canvas.
     await act(async () => { useBuildStore.getState().stepBack(); });
-    expect(useBuildStore.getState().hiddenPlacementId).toBeNull();
-    expect(mounted.container.querySelectorAll('img')).toHaveLength(0);
+    expect(shown()).toContain(sofa.id);
+    expect(mounted.container.querySelector('canvas')).toBeNull();
 
     // Exiting Build Mode removes all BuildModeOverlay DOM nodes.
     await act(async () => {

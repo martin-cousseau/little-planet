@@ -1,3 +1,4 @@
+import { COVER_ALPHA } from './covering';
 import { sortRenderables } from './depthSort';
 import { ELEVATION_STEP_PX, projectAABBToScreenBounds, TILE_HEIGHT, TILE_WIDTH, worldToScreen } from './isoMath';
 import { createCanvas, getPixelContext, type PixelContext, type Sheet, type SpriteImage } from './paperDoll';
@@ -108,6 +109,8 @@ function shadowBounds({ aabb }: MapObjectPlacement): ScreenBounds {
   };
 }
 
+const NOTHING: ReadonlySet<string> = new Set();
+
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /** The parts of the screen where two items have changed places in the drawing order. */
@@ -154,7 +157,7 @@ function sortLayout({ objects, slabs }: ModularWorldLayout): Record<'decals' | '
  * the parts of the chunks that it changes.
  */
 export class ModularHubArt {
-  private readonly sprites = new Map<MapObjectPlacement, CutSprite>();
+  private sprites = new WeakMap<MapObjectPlacement, CutSprite>();
   private readonly mips = new Map<string, SpriteImage[]>();
   /** The one that was used last comes last. */
   private readonly floorTiles = new Map<string, FloorTile>();
@@ -170,6 +173,8 @@ export class ModularHubArt {
   private overview?: { canvas: Sheet; scale: number } | null;
   /** Images that an updated layout needs and that have not arrived. */
   private missing: string[] = [];
+  /** Sprites and slabs that are see-through for now. */
+  private faded = NOTHING;
 
   constructor(
     public layout: ModularWorldLayout,
@@ -188,7 +193,7 @@ export class ModularHubArt {
     this.layout = layout;
     ({ decals: this.decals, items: this.items } = sortLayout(layout));
     // Halved and cut images depend on nothing but the image and are still good.
-    this.sprites.clear();
+    this.sprites = new WeakMap();
     this.missing = layout.requiredUrls.filter(url => !this.image(url));
 
     const ground = ({ levels, slabs, backdropColor }: ModularWorldLayout) => [levels, slabs, backdropColor];
@@ -219,6 +224,14 @@ export class ModularHubArt {
       ...changed.map(({ screenBounds }) => screenBounds), ...shadows,
       ...swappedAreas(before.decals, this.decals), ...swappedAreas(before.items, this.items),
     ]);
+  }
+
+  /** Makes some of the room see-through, and everything else solid again. */
+  setFaded(faded: ReadonlySet<string> = NOTHING) {
+    if (faded === this.faded) return;
+    const before = this.faded;
+    this.faded = faded;
+    this.repaint(this.items.filter(({ id }) => before.has(id) !== faded.has(id)).map(({ screenBounds }) => screenBounds));
   }
 
   /** Paints the picture of the whole room. Call it once every image is there. */
@@ -398,12 +411,27 @@ export class ModularHubArt {
    * in a finished chunk and next to an actor. Floors are drawn only inside `areas`.
    */
   draw(ctx: PixelContext, item: MapDrawable, origin: DeviceOrigin, areas?: readonly ScreenBounds[]) {
+    if (!this.faded.has(item.id)) {
+      this.drawSolid(ctx, item, origin, areas);
+      return;
+    }
+    const { globalAlpha } = ctx;
+    ctx.globalAlpha = globalAlpha * COVER_ALPHA;
+    this.drawSolid(ctx, item, origin, areas);
+    ctx.globalAlpha = globalAlpha;
+  }
+
+  private drawSolid(ctx: PixelContext, item: MapDrawable, origin: DeviceOrigin, areas?: readonly ScreenBounds[]) {
     if (item.slab) {
       const { slab } = item;
       this.drawFloor(ctx, slab.id, slab.screenBounds, target => this.paintSlab(target, slab), origin, areas);
       return;
     }
-    const { placement } = item;
+    this.drawObject(ctx, item.placement, origin);
+  }
+
+  /** One sprite of the map, whether or not it is a part of the layout. The canvas is transformed as for `draw`. */
+  drawObject(ctx: PixelContext, placement: MapObjectPlacement, origin: DeviceOrigin) {
     const sprite = this.sprite(placement);
     if (!sprite) return;
     const { flipX, pitch = 0, sprite: box } = placement;
@@ -423,7 +451,7 @@ export class ModularHubArt {
   }
 
   clear() {
-    this.sprites.clear();
+    this.sprites = new WeakMap();
     this.mips.clear();
     this.forgetRoom();
     this.missing = [];

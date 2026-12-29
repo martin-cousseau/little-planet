@@ -13,14 +13,17 @@ import {
   MOOD_BADGE_RADIUS,
   MOOD_BADGE_TUCK_SCALE,
 } from '@/features/mood/moodBadgeMetrics';
+import { COVER_ALPHA } from './covering';
 import { sortRenderables } from './depthSort';
 import { EMOJI_FONT_STACK, EmojiGlyphCache } from './emojiGlyphCache';
+import { drawHeldFootprint, heldOffset, sameHeld } from './heldItem';
 import { RetryingImageSet, type LoadStatus } from './imageRetry';
 import {
   clampZoom, ELEVATION_STEP_PX, fitZoom, footprintToAABB, MIN_ZOOM, pickTileAtScreen,
   projectAABBToScreenBounds, scaleWorldPx, screenToWorld, TILE_HEIGHT, TILE_WIDTH, worldToScreen,
   type CameraState, type ScreenPoint, type WorldPoint,
 } from './isoMath';
+import { furnitureSpriteId } from './layout/resolve';
 import { ModularHubArt, overlaps, type DeviceOrigin, type MapDrawable } from './modularHubArt';
 import {
   Nb3OutfitSheetCache,
@@ -45,7 +48,7 @@ import {
 import { block, logical } from './pixelBlock';
 import { stairUnder } from './sunlitHubLevel';
 import type {
-  FurniturePlacement, ModularWorldLayout, PetAnchor, PetEntity, PlayerEntity, RenderableItem,
+  FurniturePlacement, HeldItem, ModularWorldLayout, PetAnchor, PetEntity, PlayerEntity, RenderableItem,
   RenderLayer, ScreenBounds, SpeechAnchor, WorldSceneState,
 } from './types';
 
@@ -58,6 +61,8 @@ const ROOM_MIDDLE_Y = 0.495;
 /** How fast the camera closes in on its target, per second. */
 const ZOOM_RATE = 14;
 const FOLLOW_RATE = 9;
+/** How fast an item in hand is lifted higher, per second. */
+const LIFT_RATE = 18;
 /** One notch of a mouse wheel is about 100 pixels. */
 const WHEEL_ZOOM_PER_PX = 0.0015;
 /** In sprite pixels, a little wider than the shoes. */
@@ -163,6 +168,8 @@ interface RendererOptions {
 type FurnitureDrawable = RenderableItem & {
   kind: 'furniture';
   entity: FurniturePlacement;
+  /** One can see through it, because it hides what is being arranged. */
+  faded?: boolean;
   layer: RenderLayer;
   catalogItem?: CatalogItem;
   layout?: FurnitureSpriteLayout;
@@ -217,7 +224,8 @@ function furnitureItem(
     }
   }
   return {
-    id: 'furniture/' + entity.id,
+    id: furnitureSpriteId(entity.id),
+    parentId: entity.parentId,
     kind: 'furniture',
     entity,
     layer,
@@ -424,6 +432,8 @@ export class IsoRenderer {
   /** The stride of every actor in the scene, by actorKey. */
   private walkCycles = new Map<string, WalkCycle>();
   private shadow?: CanvasGradient;
+  /** What the canvas for the item in hand shows, and from where. */
+  private heldFrame?: { canvas: HTMLCanvasElement; held: HeldItem; origin: DeviceOrigin; complete: boolean; lift: number; at: number };
   private floor?: { scene: WorldSceneState; canvas: SpriteImage; x: number; y: number };
   private width = 0;
   private height = 0;
@@ -482,9 +492,11 @@ export class IsoRenderer {
     this.scene = scene;
     if (!changedHub) {
       const layout = scene.modularLayout;
-      if (this.modular?.layout === layout) return;
-      if (this.modular && layout) this.updateRoom(this.modular, layout);
-      else this.loadRoom();
+      if (this.modular?.layout !== layout) {
+        if (this.modular && layout) this.updateRoom(this.modular, layout);
+        else this.loadRoom();
+      }
+      this.modular?.setFaded(scene.faded);
       return;
     }
     this.images.clear();
@@ -1463,14 +1475,14 @@ export class IsoRenderer {
     ctx.restore();
   }
 
-  private drawFurnitureSprite(ctx: PixelContext, { layout, sprite, cssFilter, entity, aabb, screenBounds }: FurnitureDrawable) {
+  private drawFurnitureSprite(ctx: PixelContext, { layout, sprite, cssFilter, entity, aabb, screenBounds, faded }: FurnitureDrawable) {
     if (!sprite) {
       // A plain grid has no art to go with. In a real room nothing shows until the sprite is there.
       if (!layout && !this.modular) block(ctx, aabb, entity.color ?? '#cc9268');
       return;
     }
     ctx.save();
-    ctx.globalAlpha = 1;
+    ctx.globalAlpha = faded ? COVER_ALPHA : 1;
     ctx.globalCompositeOperation = 'source-over';
     if (!layout) {
       ctx.drawImage(sprite, screenBounds!.left, screenBounds!.top);
@@ -1510,7 +1522,7 @@ export class IsoRenderer {
     const { ctx } = this;
     if (item.kind === 'furniture') {
       const { entity: prop, layout } = item;
-      if (layout && item.sprite && item.layer === 'world') {
+      if (layout && item.sprite && item.layer === 'world' && !item.faded) {
         this.drawFurnitureShadow(
           worldToScreen({ x: prop.x, y: prop.y, z: prop.z }, logical),
           layout.footprintWidth,
@@ -1749,6 +1761,7 @@ export class IsoRenderer {
     const foreground: FurnitureDrawable[] = [];
     for (const prop of scene.furniture) {
       const item = this.furnitureDrawable(prop);
+      item.faded = scene.faded?.has(item.id);
       if (item.layer === 'floor_decal') floorDecals.push(item);
       else if (item.layer === 'overlay') foreground.push(item);
       else items.push(item);
@@ -1825,6 +1838,61 @@ export class IsoRenderer {
     foreground.forEach(paint);
   }
 
+  /**
+   * Shows the item in hand on a canvas of its own, which lies above the tiles of build mode.
+   * Call it after every frame. The canvas is painted only if something has changed.
+   */
+  drawHeld(canvas: HTMLCanvasElement, held: HeldItem, nowMs: number) {
+    if (this.destroyed || !this.roomReady) return;
+    const old = this.heldFrame?.canvas === canvas ? this.heldFrame : undefined;
+    const origin = this.deviceOrigin();
+    const gap = held.lift - (old?.lift ?? held.lift);
+    const step = prefersReducedMotion() ? 1 : ease(LIFT_RATE, Math.max(0, nowMs - (old?.at ?? nowMs)) / 1000);
+    const lift = Math.abs(gap) < 0.1 ? held.lift : held.lift - gap * (1 - step);
+    const { width, height } = this.canvas;
+    const isSameSize = canvas.width === width && canvas.height === height;
+    if (old?.complete && isSameSize && old.lift === lift && sameHeld(old.held, held) && old.origin.scale === origin.scale &&
+        old.origin.originX === origin.originX && old.origin.originY === origin.originY) {
+      old.at = nowMs;
+      return;
+    }
+    const ctx = getPixelContext(canvas);
+    if (!ctx) return;
+    // Setting the size clears a canvas, even to the same one.
+    if (!isSameSize) [canvas.width, canvas.height] = [width, height];
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    ctx.setTransform(origin.scale, 0, 0, origin.scale, origin.originX, origin.originY);
+    drawHeldFootprint(ctx, { ...held, lift }, this.dpr / origin.scale);
+    this.heldFrame = { canvas, held, origin, lift, at: nowMs, complete: this.drawHeldSprites(ctx, held, origin, lift) };
+  }
+
+  /** Everything that is in hand, back to front. False if an image has not arrived yet. */
+  private drawHeldSprites(ctx: PixelContext, held: HeldItem, { scale, originX, originY }: DeviceOrigin, lift: number): boolean {
+    const { x, y } = heldOffset(held);
+    const origin = {
+      scale, originX: originX + Math.round(x * scale), originY: originY + Math.round((y - lift) * scale),
+    };
+    ctx.setTransform(scale, 0, 0, scale, origin.originX, origin.originY);
+    let complete = true;
+    const objects = held.objects.map((placement): MapDrawable => {
+      const { id, parentId, aabb, screenBounds } = placement;
+      return { kind: 'map_object', id, parentId, aabb, screenBounds, placement };
+    });
+    for (const item of sortRenderables<FurnitureDrawable | MapDrawable>(
+      [...objects, ...held.furniture.map(prop => this.furnitureDrawable(prop))])) {
+      if (item.kind === 'furniture') {
+        complete &&= Boolean(item.sprite);
+        this.drawFurnitureSprite(ctx, item);
+      } else if (item.placement) {
+        complete &&= this.roomImages?.get(item.placement.spriteUrl) !== undefined;
+        ctx.imageSmoothingEnabled = false;
+        this.modular?.drawObject(ctx, item.placement, origin);
+      }
+    }
+    return complete;
+  }
+
   private tick = (now: number) => {
     this.raf = requestAnimationFrame(this.tick);
     this.renderFrame(now);
@@ -1861,6 +1929,7 @@ export class IsoRenderer {
     this.modular = undefined;
     this.modularShown = false;
     this.silhouette = undefined;
+    this.heldFrame = undefined;
     this.probe = undefined;
     this.drawn = [];
     this.walkCycles.clear();

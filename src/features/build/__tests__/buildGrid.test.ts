@@ -1,28 +1,29 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { screenToWorld, worldToScreen, type CameraState, type ScreenPoint } from '@/engine/isoMath';
+import { NO_EDITS } from '@/engine/layout/resolve';
 import {
   aimAtPoint, BUILD_LEVELS, furnitureTiles, levelForTile, levelTiles, nearestFit, nextFacing, previewPlacement,
   tilePath, tilesPath, turnedOrigin,
 } from '../buildGrid';
-import { BUILD_ZOOM, frameWorld, MIN_TILE_PX, panBy, tilesTooSmall } from '../buildCamera';
+import { BUILD_ZOOM, edgePanSpeed, frameWorld, MIN_TILE_PX, panBy, tilesTooSmall } from '../buildCamera';
 import { previewOf, useBuildStore } from '../buildStore';
 import { CATALOG, findCatalogItem, type Rotation } from '../catalog';
 import { standAt } from '../layoutCommit';
-import { layoutGrid } from '../layoutWorld';
+import { layoutRoom } from '../layoutWorld';
 
-const grid = layoutGrid();
+const room = layoutRoom(NO_EDITS);
+const { grid } = room;
 const item = (id: string) => findCatalogItem(id)!;
 const SOFA = item('lp2_linen_sofa');
 const STOOL = item('lp2_rattan_stool');
 const LAMP = item('lp2_table_lamp');
 const store = useBuildStore.getState;
 const preview = (x: number, y: number, level = 'ground', what = STOOL, rotation: Rotation = 0) =>
-  previewPlacement(grid, store().placements, what, { x, y }, rotation, level);
+  previewPlacement(room, store().placements, what, { x, y }, rotation, level);
 const has = (tiles: readonly ScreenPoint[], x: number, y: number) => tiles.some((tile) => tile.x === x && tile.y === y);
 
 beforeEach(() => {
   store().reset();
-  store().setGrid(grid);
   store().enter();
 });
 
@@ -33,8 +34,8 @@ describe('why an item does not fit', () => {
     expect(preview(60, 60)).toMatchObject({ ok: false, reason: 'outside' });
     expect(preview(22, 12)).toMatchObject({ ok: false, reason: 'blocked' });
     expect(preview(12, 19)).toMatchObject({ ok: false, reason: 'stairs' });
-    // Open floor, but below the loft.
-    expect(preview(14, 14)).toMatchObject({ ok: false, reason: 'covered', elevation: 0 });
+    // There are two floors at this tile, and either of them can be meant.
+    expect(preview(14, 14)).toMatchObject({ ok: true, elevation: 0 });
     expect(preview(14, 14, 'mezzanine')).toMatchObject({ ok: true, elevation: 4.9 });
 
     const wall = preview(32, 10, 'ground', SOFA);
@@ -49,21 +50,20 @@ describe('why an item does not fit', () => {
     store().placeAt(20, 24);
     const check = preview(22, 25, 'ground', SOFA);
     expect(check.reason).toBe('occupied');
-    expect(check.cells.filter(({ ok }) => !ok)).toEqual([{ x: 22, y: 25, ok: false }, { x: 23, y: 25, ok: false }]);
+    expect(check.cells.filter(({ ok }) => !ok)).toMatchObject([{ x: 22, y: 25 }, { x: 23, y: 25 }]);
   });
 
-  it('always agrees with the rule that the server applies, except below the loft', () => {
+  it('always agrees with the rule that the server applies', () => {
     store().selectCatalogItem(SOFA.id);
     store().placeAt(20, 24);
     for (const what of [SOFA, STOOL]) {
       for (let y = -2; y < grid.height + 2; y++) {
         for (let x = -2; x < grid.width + 2; x++) {
-          const standing = standAt(grid, store().placements, what, x, y, 0);
           for (const { id } of BUILD_LEVELS) {
+            const standing = standAt(room, store().placements, what, x, y, 0, id);
             const check = preview(x, y, id, what);
-            // Nothing is offered that the server would refuse.
-            if (check.ok) expect(standing.ok && standing.geometry.elevation).toBe(check.elevation);
-            else if (check.reason !== 'covered') expect(standing.ok).toBe(false);
+            if (check.ok) expect(standing).toMatchObject({ ok: true, geometry: { elevation: check.elevation, level_id: id } });
+            else expect(standing).toEqual({ ok: false, reason: check.reason });
           }
         }
       }
@@ -136,24 +136,23 @@ describe('levels', () => {
     }
   });
 
-  it('mark furniture as taken, but not a table for a lamp, or the item in hand itself', () => {
+  it('mark furniture as taken, but not a table for a lamp', () => {
     store().selectCatalogItem('lp2_round_coffee_table');
-    const table = store().placeAt(20, 24)!;
-    expect(furnitureTiles(grid, store().placements, 'ground')).toHaveLength(4);
-    expect(furnitureTiles(grid, store().placements, 'lounge')).toEqual([]);
-    expect(furnitureTiles(grid, store().placements, 'ground', LAMP)).toEqual([]);
-    expect(furnitureTiles(grid, store().placements, 'ground', SOFA, table.id)).toEqual([]);
+    store().placeAt(20, 24);
+    expect(furnitureTiles(store().placements, 'ground')).toHaveLength(4);
+    expect(furnitureTiles(store().placements, 'lounge')).toEqual([]);
+    expect(furnitureTiles(store().placements, 'ground', LAMP)).toEqual([]);
   });
 });
 
 it('finds the closest spot that is free', () => {
   store().selectCatalogItem(SOFA.id);
   store().placeAt(20, 24);
-  const spot = nearestFit(grid, store().placements, SOFA, 0, { x: 21, y: 24 }, 'ground')!;
+  const spot = nearestFit(room, store().placements, SOFA, 0, { x: 21, y: 24 }, 'ground')!;
   expect(preview(spot.x, spot.y, 'ground', SOFA).ok).toBe(true);
   expect(Math.hypot(spot.x - 20, spot.y - 24)).toBeLessThanOrEqual(2);
-  const closed = { ...grid, tiles: grid.tiles.map((row) => row.map((tile) => ({ ...tile, walkable: false }))) };
-  expect(nearestFit(closed, [], SOFA, 0, { x: 21, y: 24 }, 'ground')).toBeNull();
+  const closed = { ...grid, under: undefined, tiles: grid.tiles.map((row) => row.map((tile) => ({ ...tile, walkable: false }))) };
+  expect(nearestFit({ grid: closed }, [], SOFA, 0, { x: 21, y: 24 }, 'ground')).toBeNull();
 });
 
 it.each(CATALOG.map((entry) => [entry.id, entry] as const))('%s turns back to where it was', (_id, entry) => {
@@ -208,7 +207,7 @@ describe('the camera', () => {
       const size = rotation ? { w: 2, d: 4 } : { w: 4, d: 2 };
       const middle = worldToScreen({ x: 20 + size.w / 2, y: 24 + size.d / 2, z: 0 }, camera);
       const view = { camera, pickTile: () => ({ x: 20, y: 24, z: 0 }) };
-      expect(aimAtPoint(middle, view, [], SOFA, rotation, 'lounge'))
+      expect(aimAtPoint(middle, view, room, [], SOFA, rotation, 'lounge'))
         .toEqual({ origin: { x: 20, y: 24 }, level: 'ground' });
     }
   });
@@ -226,6 +225,47 @@ describe('the camera', () => {
     expect(view.camera.originY).toBeCloseTo(38, 1);
     expect(view.camera.zoom).toBeCloseTo(zoom, 4);
     expect(view.camera.zoom).toBeLessThanOrEqual(3);
+  });
+
+  describe('near an edge of the screen', () => {
+    const MIDDLE = { x: 640, y: 400 };
+    const speed = (x: number, y: number, from = MIDDLE) => edgePanSpeed({ x, y }, from, 1280, 800);
+    const onDesktop = () => vi.stubGlobal('window', { matchMedia: () => ({ matches: true }) });
+    afterEach(() => { vi.unstubAllGlobals(); });
+
+    it('moves the map away from it, faster the closer it gets, and not at all elsewhere', () => {
+      onDesktop();
+      expect(speed(700, 300)).toEqual({ x: 0, y: 0 });
+      expect(speed(10, 400).x).toBeGreaterThan(0);
+      expect(speed(640, 10).y).toBeGreaterThan(0);
+      expect(speed(640, 790).y).toBeLessThan(0);
+      const [near, nearer, there] = [50, 20, 0].map((x) => speed(x, 400).x);
+      expect(near).toBeGreaterThan(0);
+      expect(nearer).toBeGreaterThan(near!);
+      expect(there).toBeGreaterThan(nearer!);
+      // Past the edge it does not get any faster.
+      expect(speed(-300, 400).x).toBe(there);
+      const corner = speed(0, 0);
+      expect(corner.x > 0 && corner.y > 0).toBe(true);
+    });
+
+    it('counts the palette next to the map as its edge', () => {
+      onDesktop();
+      expect(speed(1280 - 330, 400).x).toBeLessThan(0);
+      expect(speed(1280 - 420, 400).x).toBe(0);
+      vi.unstubAllGlobals();
+      // On a phone it folds away, and the map goes all the way.
+      expect(edgePanSpeed({ x: 380, y: 400 }, { x: 200, y: 400 }, 390, 844).x).toBeLessThan(0);
+      expect(edgePanSpeed({ x: 300, y: 400 }, { x: 200, y: 400 }, 390, 844).x).toBe(0);
+    });
+
+    it('waits until something that was picked up there is moved towards it', () => {
+      onDesktop();
+      const from = { x: 30, y: 400 };
+      expect(speed(30, 400, from)).toEqual({ x: 0, y: 0 });
+      expect(speed(45, 400, from).x).toBe(0);
+      expect(speed(20, 400, from).x).toBeGreaterThan(0);
+    });
   });
 
   it('brings a place into view with tiles that a finger can hit', () => {

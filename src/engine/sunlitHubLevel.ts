@@ -313,6 +313,13 @@ function backEdgeSlabs(floors: ReturnType<typeof deriveFloors>): ModularFloorSla
   return slabs;
 }
 
+const elevationIn = (level: SunlitHubLevel, levelId: string) =>
+  level.levels.find(({ id }) => id === levelId)?.elevationSteps ?? 0;
+
+/** A sprite narrower than its footprint is that of something round: a pot, a table, the planter. */
+const shadowOf = ({ solid, layer, scaleMultiplier }: Placement): MapObjectPlacement['shadow'] =>
+  (!solid || layer !== 'world' ? 'none' : scaleMultiplier < 1 ? 'round' : 'box');
+
 type AssetCatalog = ReadonlyMap<string, SunlitHubAssets['assets'][number]>;
 
 const parseAssets = (input: unknown): AssetCatalog =>
@@ -323,7 +330,9 @@ export function buildModularHub(levelInput: unknown, assetsInput: unknown): Modu
 }
 
 /** `room` is what the camera and the cached floors go by. It stays the same if something along the edge is gone. */
-function compileHub(level: SunlitHubLevel, assets: AssetCatalog, room?: ScreenBounds): ModularHub {
+function compileHub(
+  level: SunlitHubLevel, assets: AssetCatalog, room?: ScreenBounds, walk = deriveWalkGrid(level),
+): ModularHub {
   const asset = (assetId: string, user: string) => {
     const found = assets.get(assetId);
     if (!found) throw new Error(`"${user}" uses unknown asset "${assetId}"`);
@@ -331,7 +340,7 @@ function compileHub(level: SunlitHubLevel, assets: AssetCatalog, room?: ScreenBo
   };
 
   const stairs = slopesOf(level);
-  const { grid, floorHeightmap, underHeightmap, floors } = deriveWalkGrid(level, stairs);
+  const { grid, floorHeightmap, underHeightmap, floors } = walk;
 
   const levels = level.levels.map((l): ModularLevelDef => ({
     id: l.id, name: l.name, elevationM: l.elevationM, elevationSteps: l.elevationSteps,
@@ -347,9 +356,8 @@ function compileHub(level: SunlitHubLevel, assets: AssetCatalog, room?: ScreenBo
     }),
   }));
 
-  const elevationOf = new Map(levels.map(l => [l.id, l.elevationSteps]));
   const place = (item: Placement, shadow: MapObjectPlacement['shadow']) =>
-    placeObject(item, elevationOf.get(item.levelId)!, asset(item.assetId, item.id), shadow);
+    placeObject(item, elevationIn(level, item.levelId), asset(item.assetId, item.id), shadow);
   const objects = [
     ...level.levels.flatMap(l => l.platformEdges.flatMap((edge) => {
       if (edge.kind !== 'asset') return [];
@@ -357,9 +365,7 @@ function compileHub(level: SunlitHubLevel, assets: AssetCatalog, room?: ScreenBo
       return [place({ ...edge, parentId, levelId: l.id }, 'none')];
     })),
     ...level.segments.map(item => place(item, 'none')),
-    // A sprite narrower than its footprint is that of something round: a pot, a table, the planter.
-    ...level.props.map(item => place(item,
-      !item.solid || item.layer !== 'world' ? 'none' : item.scaleMultiplier < 1 ? 'round' : 'box')),
+    ...level.props.map(item => place(item, shadowOf(item))),
   ];
 
   const slabs = backEdgeSlabs(floors);
@@ -422,35 +428,62 @@ export function loadSunlitHub(): ModularHub {
 function obstructions(level: SunlitHubLevel, edits: LayoutEdits, moved: readonly string[]): ReadonlySet<string> {
   const passable = new Set(moved);
   if (moved.length === 0) return passable;
-  const gridOf = () => deriveWalkGrid(resolveLevel(level, SUNLIT_LAYOUT, edits, passable).level).grid;
-  let open = gridOf();
+  const gridOf = (open: ReadonlySet<string>) =>
+    deriveWalkGrid(resolveLevel(level, SUNLIT_LAYOUT, edits, open).level).grid;
+  let open = gridOf(passable);
+  // Mostly nothing is in the way.
+  if (!cutsOff(open, gridOf(new Set()))) return new Set();
   for (const id of moved) {
     passable.delete(id);
-    const next = gridOf();
+    const next = gridOf(passable);
     if (cutsOff(open, next)) passable.add(id);
     else open = next;
   }
   return passable;
 }
 
-/** The default level with everything where a space has put it, whether or not that makes sense. */
-export function arrangeLevel(edits: LayoutEdits): SunlitHubLevel {
-  return resolveLevel(defaultHub().level, SUNLIT_LAYOUT, edits).level;
+/** What follows from one set of edits. The room, build mode and the rules for a new spot all ask for the same. */
+interface Arrangement {
+  /** With everything where the space has put it, whether or not that makes sense. */
+  level: SunlitHubLevel;
+  /** The same, made safe to walk in. */
+  safe?: SunlitHubLevel;
+  walk?: ReturnType<typeof deriveWalkGrid>;
+  hub?: ModularHub;
+  moved: readonly string[];
 }
 
-/** The same, made safe to walk in. */
+const arrangements = new WeakMap<LayoutEdits, Arrangement>();
+
+function arrangementOf(edits: LayoutEdits): Arrangement {
+  let known = arrangements.get(edits);
+  if (!known) arrangements.set(edits, known = resolveLevel(defaultHub().level, SUNLIT_LAYOUT, edits));
+  return known;
+}
+
+/** The default level with everything where a space has put it, whether or not that makes sense. */
+export function arrangeLevel(edits: LayoutEdits): SunlitHubLevel {
+  return arrangementOf(edits).level;
+}
+
 function safeLevel(edits: LayoutEdits): SunlitHubLevel {
-  const { level } = defaultHub();
-  const resolved = resolveLevel(level, SUNLIT_LAYOUT, edits);
-  const passable = obstructions(level, edits, resolved.moved);
-  return passable.size > 0 ? resolveLevel(level, SUNLIT_LAYOUT, edits, passable).level : resolved.level;
+  const arranged = arrangementOf(edits);
+  if (!arranged.safe) {
+    const { level } = defaultHub();
+    const passable = obstructions(level, edits, arranged.moved);
+    arranged.safe = passable.size > 0 ? resolveLevel(level, SUNLIT_LAYOUT, edits, passable).level : arranged.level;
+  }
+  return arranged.safe;
+}
+
+function walkOf(edits: LayoutEdits) {
+  return arrangementOf(edits).walk ??= deriveWalkGrid(safeLevel(edits));
 }
 
 /** Only where one can walk, for checking a spot many times a second. */
 export function resolveWalkGrid(edits: LayoutEdits = NO_EDITS): WalkGrid {
   const { level, hub } = defaultHub();
-  const arranged = safeLevel(edits);
-  return arranged === level ? hub.grid : deriveWalkGrid(arranged).grid;
+  return safeLevel(edits) === level ? hub.grid : walkOf(edits).grid;
 }
 
 /** The map of one space: the default one with everything where the space has put it. */
@@ -458,7 +491,16 @@ export function resolveSunlitHub(edits: LayoutEdits = NO_EDITS): ModularHub {
   const { level, assets, hub } = defaultHub();
   const arranged = safeLevel(edits);
   // Without edits it is the default map itself, and not only one that looks the same.
-  return arranged === level ? hub : compileHub(arranged, assets, hub.layout.bounds);
+  if (arranged === level) return hub;
+  return arrangementOf(edits).hub ??= compileHub(arranged, assets, hub.layout.bounds, walkOf(edits));
+}
+
+/** Only some of the sprites, for showing something in a place where it has not been put yet. */
+export function drawObjects(edits: LayoutEdits, ids: ReadonlySet<string>): MapObjectPlacement[] {
+  const { assets } = defaultHub();
+  const level = arrangeLevel(edits);
+  return [...level.segments, ...level.props].filter(({ id }) => ids.has(id)).map(item =>
+    placeObject(item, elevationIn(level, item.levelId), assets.get(item.assetId)!, shadowOf(item)));
 }
 
 /**

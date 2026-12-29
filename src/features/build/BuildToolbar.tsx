@@ -7,7 +7,7 @@ import { RedoIcon, UndoIcon } from '../shared/icons';
 import type { WorldView } from '../shared/worldView';
 import { BUILD_ZOOM, frameWorld, freeCenter } from './buildCamera';
 import { BUILD_LEVELS, levelCenter } from './buildGrid';
-import { useBuildStore } from './buildStore';
+import { settingOf, useBuildStore } from './buildStore';
 
 const TOOL =
   'flex h-11 w-10 shrink-0 items-center justify-center rounded-full text-[var(--lp-glass-ink)] transition-colors enabled:hover:bg-[var(--lp-glass-wash)] disabled:cursor-default disabled:opacity-35 md:w-auto md:gap-1.5 md:px-3';
@@ -51,9 +51,10 @@ export function BuildToolbar({ view, openerRef, onClose }: BuildToolbarProps) {
   function show(id: string) {
     audioEngine.play('ui.inspectorTap');
     setLevel(id);
-    const { grid, aim } = useBuildStore.getState();
+    const state = useBuildStore.getState();
     // The item in hand has gone there too, and the overlay keeps it in view.
-    if (!view?.current || !grid || aim) return;
+    if (!view?.current || state.aim) return;
+    const { grid } = settingOf(state).room;
     const width = window.innerWidth;
     const height = window.innerHeight;
     frameWorld(view.current, levelCenter(grid, id), freeCenter(width, height), BUILD_ZOOM);

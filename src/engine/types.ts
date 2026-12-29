@@ -197,6 +197,8 @@ export interface PetAnchor {
 
 export interface FurniturePlacement extends WorldPoint, Footprint {
   id: string;
+  /** The sprite of the table that it stands on. */
+  parentId?: string;
   catalogId: string;
   rotation: 0 | 90 | 180 | 270;
   /** Optional catalog variant id (e.g. 'oat', 'sage', 'walnut') for canvas tinting. */
@@ -343,6 +345,22 @@ export interface ModularWorldLayout {
   underHeightmap: number[][];
 }
 
+/** What build mode holds above the map, with everything that stands on it. */
+export interface HeldItem {
+  /** Where the back corner of its footprint would be. */
+  at: WorldPoint;
+  /** Whether it can be put down there. */
+  ok: boolean;
+  footprint: { width: number; depth: number };
+  /** The tiles that it would take, or its outline on a table. */
+  cells: readonly { x: number; y: number; width: number; depth: number; ok: boolean }[];
+  /** The sprites, as they would be drawn with that corner on tile (0, 0) at height 0. */
+  objects: readonly MapObjectPlacement[];
+  furniture: readonly FurniturePlacement[];
+  /** How far it is held above the floor, in world pixels. */
+  lift: number;
+}
+
 export interface WorldSceneState {
   hubId: string;
   gridWidth: number;
@@ -353,6 +371,8 @@ export interface WorldSceneState {
   /** The room, shown once all of its images are there. A plain grid of tiles is drawn without it. */
   modularLayout?: ModularWorldLayout;
   furniture: FurniturePlacement[];
+  /** Sprites that one can see through, because they hide what is being arranged. Compared by identity. */
+  faded?: ReadonlySet<string>;
   players: PlayerEntity[];
   pets: PetEntity[];
   /** Active shared kiss visual effect (halo + rising hearts/sparkles), when kissing. */

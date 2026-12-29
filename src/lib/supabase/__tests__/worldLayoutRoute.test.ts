@@ -123,6 +123,67 @@ describe('POST /api/world-layout', () => {
     expect(database.commits).toEqual([]);
   });
 
+  describe('for the original objects of the map', () => {
+    const set = (objectId: string, pos_x: number, pos_y: number, more: object = {}, baseRevision = 0) => ({
+      kind: 'object.set', objectId, baseRevision,
+      position: { level_id: 'ground', pos_x, pos_y, rotation: 0, host_key: null, ...more },
+    });
+
+    it('commits a move, a store and a return in the words of the database', async () => {
+      database.furniture = [];
+      const answer = await send(commitBody(
+        set('sofa', 20, 24), { kind: 'object.store', objectId: 'armchair', baseRevision: 0 }));
+      expect(answer).toMatchObject({ status: 200, body: { revision: 1 } });
+      expect(database.commits[0]!.p_ops).toEqual([
+        { op: 'object.set', object_id: 'sofa', level_id: 'ground', pos_x: 20, pos_y: 24, rotation: 0, host_key: null },
+        { op: 'object.store', object_id: 'armchair' },
+      ]);
+      expect((await send(commitBody({ kind: 'object.default', objectId: 'sofa', baseRevision: 1 }))).status).toBe(200);
+      expect(answer.body.objects).toHaveLength(2);
+    });
+
+    it('works out the floor of a small thing from its table', async () => {
+      const table = placed({ id: SOFA, catalog_item_id: 'lp2_round_coffee_table', variant: null, level_id: 'ground' });
+      database.furniture = [table];
+      const answer = await send(commitBody(set('desk_lamp', 0, 0, { level_id: 'mezzanine', host_key: `u:${SOFA}` })));
+      expect(answer.status).toBe(200);
+      expect(database.objects).toMatchObject([{ object_id: 'desk_lamp', level_id: 'ground', host_key: `u:${SOFA}` }]);
+    });
+
+    it('refuses what the rules forbid, with the reason', async () => {
+      for (const [op, reason] of [
+        [set('sofa', 20, 24), 'occupied'], [set('sofa', 11, 18), 'stairs'], [set('desk_lamp', 30, 28), 'surface'],
+        [set('main_staircase', 20, 28), 'unknown'],
+      ] as const) {
+        expect(await send(commitBody(op))).toMatchObject({
+          status: 422, body: { error: { code: 'LAYOUT_REFUSED', details: { reason, keys: [`a:${op.objectId}`] } } },
+        });
+      }
+      expect(database.commits).toEqual([]);
+    });
+
+    it('lets the first of two moves win', async () => {
+      database.moveObject('sofa', 24, 28);
+      expect(await send(commitBody(set('sofa', 30, 28)))).toMatchObject({
+        status: 409, body: { error: { code: 'LAYOUT_CONFLICT', details: { keys: ['a:sofa'] } } },
+      });
+      expect(database.objects).toMatchObject([{ pos_x: 24 }]);
+    });
+
+    it('never touches what was deleted for good, and says so with the room as it is', async () => {
+      database.deletedObjectIds = ['sofa'];
+      for (const op of [set('sofa', 30, 28), { kind: 'object.store', objectId: 'sofa', baseRevision: 0 }]) {
+        expect(await send(commitBody(op, recolor(SOFA, 0)))).toMatchObject({
+          status: 410,
+          body: { error: { code: 'LAYOUT_OBJECT_DELETED', details: { keys: ['a:sofa'], snapshot: { deletedObjectIds: ['sofa'] } } } },
+        });
+      }
+      // Nothing of the edit is kept.
+      expect(database.commits).toEqual([]);
+      expect(database.furniture[0]!.variant).toBe('oat');
+    });
+  });
+
   it('gives up after three tries, in a way that can be repeated', async () => {
     database.before = (name) => {
       if (name === 'apply_world_layout_ops') database.recolor(OTHER, 'clay');

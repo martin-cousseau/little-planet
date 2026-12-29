@@ -1,9 +1,9 @@
-import { ELEVATION_STEP_PX, TILE_HEIGHT, TILE_WIDTH, worldToScreen } from '@/engine/isoMath';
-import type { FurniturePlacement } from '@/engine/types';
+import { ELEVATION_STEP_PX, footprintToAABB, TILE_HEIGHT, TILE_WIDTH, worldToScreen } from '@/engine/isoMath';
+import type { AABB3D, FurniturePlacement, ScreenBounds } from '@/engine/types';
 import type { WorldPlacement } from '@/lib/supabase/client';
 import { findCatalogItem, findVariant, type CatalogItem, type Rotation } from './catalog';
-import { footprintPath, WORLD_PIXELS } from './furnitureArt';
-import { rotatedSize } from './placement';
+import { boxPath, footprintPath, WORLD_PIXELS } from './furnitureArt';
+import { hostSpriteId, rotatedSize } from './placement';
 
 /**
  * Calibration spec for a Gemini Nano Banana 3 furniture sprite under
@@ -251,7 +251,7 @@ export interface FurnitureSpriteLayout {
 
 const round2 = (value: number) => Math.round(value * 100) / 100;
 
-export function isMirroredRotation(rotation: Rotation): boolean {
+function isMirroredRotation(rotation: Rotation): boolean {
   return rotation === 1 || rotation === 3;
 }
 
@@ -331,21 +331,7 @@ export function furnitureHitPath(item: CatalogItem, rotation: Rotation = 0): str
       item.footprint.height * ELEVATION_STEP_PX,
       layout.height - layout.diamondHeight,
     );
-    const topZ = risePx / ELEVATION_STEP_PX;
-    const vertices: [number, number, number][] = [
-      [0, 0, topZ],
-      [w, 0, topZ],
-      [w, 0, 0],
-      [w, d, 0],
-      [0, d, 0],
-      [0, d, topZ],
-    ];
-    return `M${vertices
-      .map(([x, y, z]) => {
-        const p = worldToScreen({ x, y, z }, WORLD_PIXELS);
-        return `${round2(p.x)} ${round2(p.y)}`;
-      })
-      .join('L')}Z`;
+    return boxPath({ xMin: 0, xMax: w, yMin: 0, yMax: d, zMin: 0, zMax: risePx / ELEVATION_STEP_PX });
   }
 
   const insetX = layout.width * 0.06;
@@ -404,20 +390,19 @@ const ROTATION_DEGREES: Record<Rotation, 0 | 90 | 180 | 270> = {
  * `FurniturePlacement` entries rendered directly inside `IsoRenderer`.
  */
 export function toEngineFurniture(
-  placements: readonly Pick<
+  placements: readonly (Pick<
     WorldPlacement,
     'id' | 'catalog_item_id' | 'tile_x' | 'tile_y' | 'elevation' | 'rotation' | 'variant'
-  >[],
-  hiddenId?: string | null,
+  > & { host_key?: string | null })[],
 ): FurniturePlacement[] {
   const result: FurniturePlacement[] = [];
   for (const row of placements) {
-    if (hiddenId && row.id === hiddenId) continue;
     const item = findCatalogItem(row.catalog_item_id);
     if (!item) continue;
     const spec = FURNITURE_SPRITE_SPECS[item.id];
     result.push({
       id: row.id,
+      parentId: hostSpriteId(row.host_key),
       catalogId: item.id,
       x: row.tile_x,
       y: row.tile_y,
@@ -435,6 +420,19 @@ export function toEngineFurniture(
     });
   }
   return result;
+}
+
+export const furnitureBox = (prop: FurniturePlacement): AABB3D =>
+  footprintToAABB(prop.x, prop.y, prop.z, prop, prop.rotation);
+
+/** Where the sprite of a piece of furniture is seen, in world pixels. */
+export function furnitureSpriteBounds({ catalogId, x, y, z, rotation }: FurniturePlacement): ScreenBounds {
+  const { left, top, width, height } =
+    furnitureSpriteLayout(findCatalogItem(catalogId)!, (rotation / 90) as Rotation);
+  const origin = worldToScreen({ x, y, z }, WORLD_PIXELS);
+  return {
+    left: origin.x + left, right: origin.x + left + width, top: origin.y + top, bottom: origin.y + top + height,
+  };
 }
 
 export interface VariantColorAdjust {

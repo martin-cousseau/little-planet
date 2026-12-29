@@ -3,10 +3,12 @@
 import type { ReactNode } from 'react';
 import { CheckIcon, CloseIcon } from '@/hud/icons';
 import { audioEngine } from '@/lib/audio';
-import { MoveIcon, PutAwayIcon, RotateIcon } from '../shared/icons';
+import { MoveIcon, PutAwayIcon, RotateIcon, TrashIcon } from '../shared/icons';
+import { levelOf } from './arrange';
 import { PREVIEW_REASONS } from './buildGrid';
-import { handOf, previewOf, useBuildStore } from './buildStore';
-import { findCatalogItem, findVariant, type CatalogItem } from './catalog';
+import { isMapItem } from './buildItem';
+import { handOf, itemOf, previewOf, useBuildStore } from './buildStore';
+import { findVariant, type CatalogItem } from './catalog';
 
 function Swatches({ item, variant }: { item: CatalogItem; variant: string | null }) {
   const chosen = findVariant(item, variant);
@@ -71,13 +73,18 @@ function Action({
 /** What can be done with the item in hand, or with the selected one. It leaves while something is dragged. */
 export function BuildActionCard() {
   const hand = useBuildStore((state) => handOf(state)?.item);
-  const placement = useBuildStore((state) => state.placements.find((row) => row.id === state.selectedPlacementId));
+  const layout = useBuildStore((state) => state.layout);
+  const selectedKey = useBuildStore((state) => state.selectedKey);
   const freshVariant = useBuildStore((state) => state.selectedVariant);
   const preview = useBuildStore(previewOf);
   const dragging = useBuildStore((state) => state.dragging);
-  const { confirm, stepBack, rotate, startMoving, removeSelected } = useBuildStore.getState();
-  const item = hand ?? findCatalogItem(placement?.catalog_item_id);
+  const { confirm, stepBack, rotate, startMoving, removeSelected, storeSelected } = useBuildStore.getState();
+  const selected = itemOf(layout, selectedKey);
+  const item = hand ?? selected?.item;
   if (!item) return null;
+
+  // The room for buttons is small. In hand, furniture that can be had again from the catalog has only one way out.
+  const canStore = selected !== null && levelOf(layout, selectedKey!) !== null && (!hand || isMapItem(item));
 
   const status = !hand ? 'Placed'
     : !preview ? 'Tap the floor to place it'
@@ -100,14 +107,15 @@ export function BuildActionCard() {
             {status}
           </p>
         </div>
-        <Swatches item={item} variant={placement ? placement.variant : freshVariant} />
+        {!isMapItem(item) && <Swatches item={item} variant={selected ? selected.variant : freshVariant} />}
       </div>
       {/* A click leaves the focus on the map, so that Enter still confirms after it. */}
       <div role="toolbar" aria-label="Arrange" onMouseDown={(event) => event.preventDefault()} className="flex gap-1.5">
         {hand && <Action label="Cancel" keys="Esc" onClick={stepBack}><CloseIcon size={14} /></Action>}
-        {placement && (
-          <Action label="Remove" keys="Delete" onClick={removeSelected}><PutAwayIcon size={16} /></Action>
+        {selected && !isMapItem(item) && (
+          <Action label="Remove" keys="Delete" onClick={removeSelected}><TrashIcon size={16} /></Action>
         )}
+        {canStore && <Action label="Store" onClick={storeSelected}><PutAwayIcon size={16} /></Action>}
         <Action label="Rotate" keys="R" onClick={rotate}><RotateIcon size={16} /></Action>
         {hand
           ? <Action label="Confirm" keys="Enter" primary disabled={!preview?.ok} onClick={confirm}><CheckIcon size={15} /></Action>

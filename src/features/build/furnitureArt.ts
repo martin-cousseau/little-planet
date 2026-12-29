@@ -44,6 +44,14 @@ function polygon(points: [number, number, number][]): string {
     .join('L')}Z`;
 }
 
+/** The outline of a box as it is seen. */
+export function boxPath({ xMin, xMax, yMin, yMax, zMin, zMax }: AABB3D): string {
+  return polygon([
+    [xMin, yMin, zMax], [xMax, yMin, zMax], [xMax, yMin, zMin],
+    [xMax, yMax, zMin], [xMin, yMax, zMin], [xMin, yMax, zMax],
+  ]);
+}
+
 /** Turns a solid clockwise with its footprint, a quarter at a time. */
 export function rotateSolid(solid: Solid, width: number, depth: number, rotation: Rotation): Solid {
   let turned = solid;

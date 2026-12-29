@@ -1,6 +1,7 @@
 import { useEffect, useRef, type RefObject } from 'react';
 import type { CameraState, ScreenPoint, WorldPoint } from '@/engine/isoMath';
 import { TILE_HEIGHT, TILE_WIDTH } from '@/engine/isoMath';
+import type { HeldItem } from '@/engine/types';
 
 /** The parts of IsoRenderer that the overlays use. */
 export interface WorldView {
@@ -9,6 +10,8 @@ export interface WorldView {
   pickPet(screen: ScreenPoint): string | null;
   /** Eases to a zoom level, while the point of the screen at `pivot` stays where it is. */
   setZoom?(value: number, pivot?: ScreenPoint): void;
+  /** Shows the item in hand on a canvas above the map. Call it on every frame. */
+  drawHeld?(canvas: HTMLCanvasElement, held: HeldItem, nowMs: number): void;
 }
 
 const PROBE_PX = 64;

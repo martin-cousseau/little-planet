@@ -43,16 +43,41 @@ export const SIDE_PALETTE_QUERY = '(min-width: 768px), (max-height: 520px) and (
 
 interface Insets { left: number; top: number; right: number; bottom: number }
 
+const isPaletteBeside = () =>
+  typeof window !== 'undefined' && Boolean(window.matchMedia?.(SIDE_PALETTE_QUERY).matches);
+
 /** How much of the map the toolbar, the palette and the action card cover. */
 function coveredInsets(): Insets {
-  const side = typeof window !== 'undefined' && Boolean(window.matchMedia?.(SIDE_PALETTE_QUERY).matches);
-  return side ? { left: 16, top: 76, right: 330, bottom: 130 } : { left: 12, top: 124, right: 12, bottom: 250 };
+  return isPaletteBeside() ? { left: 16, top: 76, right: 330, bottom: 130 } : { left: 12, top: 124, right: 12, bottom: 250 };
 }
 
 /** The middle of the part of the map that nothing covers. */
 export function freeCenter(width: number, height: number): ScreenPoint {
   const { left, top, right, bottom } = coveredInsets();
   return { x: (left + Math.max(left, width - right)) / 2, y: (top + Math.max(top, height - bottom)) / 2 };
+}
+
+/** How far from the edge a dragged item begins to move the map, and how fast at most, in pixels and per second. */
+const EDGE_PX = 64;
+const EDGE_SPEED = 720;
+
+/** What is left of the edges while something is dragged: the toolbar, and the palette where it stays. */
+function dragInsets(): Insets {
+  const { top, right } = coveredInsets();
+  return isPaletteBeside() ? { left: 0, top: 0, right: right - 16, bottom: 0 } : { left: 0, top: top - 60, right: 0, bottom: 0 };
+}
+
+/**
+ * The speed of the map, in pixels per second, while an item is dragged towards an edge. It
+ * grows with every pixel closer to the edge. An item that was picked up right there does not
+ * start anything as long as it is only dragged away from it.
+ */
+export function edgePanSpeed(point: ScreenPoint, from: ScreenPoint, width: number, height: number): ScreenPoint {
+  const { left, top, right, bottom } = dragInsets();
+  const push = (depth: number) => EDGE_SPEED * Math.min(1, Math.max(0, depth / EDGE_PX)) ** 2;
+  const along = (at: number, start: number, near: number, far: number) =>
+    (at < start ? push(near + EDGE_PX - at) : 0) - (at > start ? push(at - (far - EDGE_PX)) : 0);
+  return { x: along(point.x, from.x, left, width - right) + 0, y: along(point.y, from.y, top, height - bottom) + 0 };
 }
 
 const MARGIN = 48;

@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { furnitureKey } from '@/engine/layout/ops';
 import { NO_EDITS } from '@/engine/layout/resolve';
 import { previewOf, useBuildStore } from '../buildStore';
 import { findCatalogItem } from '../catalog';
 import { draftPlacement, standAt, visibleFurniture } from '../layoutCommit';
 import type { LayoutPlacement } from '../layoutContracts';
 import { LayoutSync } from '../layoutSync';
-import { layoutGrid } from '../layoutWorld';
+import { layoutRoom } from '../layoutWorld';
 import { FakeDatabase, LIVE_SCOPE, mockLayoutBackend, placed, testId, WORLD } from './layoutBackend';
 
 vi.mock('server-only', () => ({}));
@@ -22,7 +23,6 @@ const saved = (id: string) => database.furniture.find((placement) => placement.i
 /** As if the page had just been opened. */
 function open() {
   store().reset();
-  store().setGrid(layoutGrid());
   store().enter();
 }
 /** Everything that was sent has been answered. */
@@ -32,7 +32,7 @@ function place(id: string, x: number, y: number) {
   return store().placeAt(x, y);
 }
 function recolor(id: string, variant: string) {
-  store().selectPlacement(id);
+  store().select(furnitureKey(id));
   store().setVariant(variant);
 }
 
@@ -140,11 +140,11 @@ describe('two players', () => {
     store().catchUp(WORLD, database.revision);
     await vi.waitFor(() => expect(row(added.id)).toMatchObject({ tile_x: 21, variant: 'clay' }));
 
-    store().selectPlacement(added.id);
+    store().select(furnitureKey(added.id));
     database.change((rows) => rows.filter(({ id }) => id !== added.id));
     store().catchUp(WORLD, database.revision);
     await vi.waitFor(() => expect(row(added.id)).toBeUndefined());
-    expect(store().selectedPlacementId).toBeNull();
+    expect(store().selectedKey).toBeNull();
   });
 
   it('ask for nothing when they hear of their own edit, an old one, or another world', async () => {
@@ -212,7 +212,7 @@ describe('undo', () => {
   });
 
   it('does not bring back an item that both have removed', async () => {
-    store().selectPlacement(MINE);
+    store().select(furnitureKey(MINE));
     database.change((rows) => rows.filter(({ id }) => id !== MINE));
     store().removeSelected();
     await settled();
@@ -222,7 +222,7 @@ describe('undo', () => {
   });
 
   it('brings a removed item back under its own id, also before it was gone from the server', async () => {
-    store().selectPlacement(MINE);
+    store().select(furnitureKey(MINE));
     store().removeSelected();
     store().undo();
     await settled();
@@ -231,7 +231,7 @@ describe('undo', () => {
   });
 
   it('says why a step does not fit any more', async () => {
-    store().selectPlacement(MINE);
+    store().select(furnitureKey(MINE));
     store().moveSelectedTo(20, 28);
     await settled();
     database.change((rows, layout_revision) =>
@@ -245,7 +245,7 @@ describe('undo', () => {
 
 describe('redo', () => {
   it('repeats what was undone, step by step, and saves every step', async () => {
-    store().selectPlacement(MINE);
+    store().select(furnitureKey(MINE));
     store().moveSelectedTo(20, 28);
     store().setVariant('clay');
     store().removeSelected();
@@ -325,7 +325,7 @@ describe('redo', () => {
   });
 
   it('says why a step does not fit any more', async () => {
-    store().selectPlacement(MINE);
+    store().select(furnitureKey(MINE));
     store().moveSelectedTo(20, 28);
     store().undo();
     await settled();
@@ -348,7 +348,7 @@ describe('redo', () => {
 
 describe('an item in hand', () => {
   it('is saved only when it is put down, in one step', async () => {
-    store().selectPlacement(MINE);
+    store().select(furnitureKey(MINE));
     store().startMoving();
     store().rotate();
     store().nudge(0, 1);
@@ -363,20 +363,20 @@ describe('an item in hand', () => {
   });
 
   it('is let go of when the partner changes it meanwhile', async () => {
-    store().selectPlacement(MINE);
+    store().select(furnitureKey(MINE));
     store().startMoving();
     store().aimAt(20, 28, 'pointer');
     database.change((rows, layout_revision) =>
       rows.map((item) => (item.id === MINE ? { ...item, tile_y: 26, layout_revision } : item)));
     await settled();
-    expect(store()).toMatchObject({ moving: false, aim: null, hiddenPlacementId: null });
+    expect(store()).toMatchObject({ moving: false, aim: null });
     expect(store().notice).toContain('Somebody else');
     expect(store().confirm()).toBe(false);
     expect(saved(MINE)).toMatchObject({ tile_y: 26 });
   });
 
   it('stays in hand when the partner changes something else, and is checked against it', async () => {
-    store().selectPlacement(MINE);
+    store().select(furnitureKey(MINE));
     store().startMoving();
     store().aimAt(20, 28, 'pointer');
     expect(previewOf(store())!.ok).toBe(true);
@@ -389,11 +389,11 @@ describe('an item in hand', () => {
   });
 
   it('is gone when the partner has removed it', async () => {
-    store().selectPlacement(MINE);
+    store().select(furnitureKey(MINE));
     store().startMoving();
     database.change((rows) => rows.filter(({ id }) => id !== MINE));
     await settled();
-    expect(store()).toMatchObject({ moving: false, aim: null, selectedPlacementId: null });
+    expect(store()).toMatchObject({ moving: false, aim: null, selectedKey: null });
   });
 
   it('is not disturbed by the partner while it is new', async () => {
@@ -479,23 +479,18 @@ describe('the room itself', () => {
   });
 
   it('says where furniture fits, in the browser and on the server', async () => {
-    // The planter in the middle of the room has made way for a sofa.
+    // The planter in the middle of the room has made way for a sofa, which nobody has told this browser.
     database.moveObject('sofa', 20, 28);
     database.deletedObjectIds = ['atrium_planter'];
+    expect(place(TABLE, 21, 28)).not.toBeNull();
     await settled();
-    const grid = layoutGrid(store().edits!);
-    store().setGrid(grid);
+    expect(store().notice).toContain('That change wasn’t saved');
+    expect(database.furniture).toHaveLength(2);
+
     expect(place(SOFA, 21, 28)).toBeNull();
     const { id } = place(SOFA, 21, 12)!;
     await settled();
     expect(saved(id)).toMatchObject({ tile_x: 21, tile_y: 12 });
-
-    // Another browser that has not heard of it is turned down.
-    store().setGrid(layoutGrid());
-    expect(place(TABLE, 21, 28)).not.toBeNull();
-    await settled();
-    expect(store().notice).toContain('That change wasn’t saved');
-    expect(database.furniture).toHaveLength(3);
   });
 });
 
@@ -571,7 +566,8 @@ describe('any mix of edits by two players on a bad connection', () => {
       const furniture = visibleFurniture(player.layout.furniture);
       const target: LayoutPlacement | undefined = furniture[roll(furniture.length + 1)];
       const item = target ? findCatalogItem(target.catalog_item_id)! : items[roll(3)]!;
-      const standing = standAt(layoutGrid(), furniture, item, 18 + roll(10), 23 + roll(8), 0, target?.id);
+      const others = furniture.filter((one) => one !== target);
+      const standing = standAt(layoutRoom(NO_EDITS), others, item, 18 + roll(10), 23 + roll(8), 0);
       const base = target && { id: target.id, baseRevision: target.layout_revision };
       if (!base) {
         if (standing.ok) {
@@ -597,8 +593,9 @@ describe('any mix of edits by two players on a bad connection', () => {
     for (const placement of database.furniture) {
       const { tile_x, tile_y, rotation, elevation, host_key } = placement;
       expect(standAt(
-        layoutGrid(), database.furniture.filter(({ host_key: host }) => host !== `u:${placement.id}`),
-        findCatalogItem(placement.catalog_item_id)!, tile_x, tile_y, rotation, placement.id,
+        layoutRoom(NO_EDITS),
+        database.furniture.filter(({ id, host_key: host }) => id !== placement.id && host !== `u:${placement.id}`),
+        findCatalogItem(placement.catalog_item_id)!, tile_x, tile_y, rotation,
       )).toMatchObject({ ok: true, geometry: { elevation, host_key } });
     }
   });

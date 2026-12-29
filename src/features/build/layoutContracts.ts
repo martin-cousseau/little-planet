@@ -12,25 +12,42 @@ const rotation = z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)
 const tile = z.int().min(0).max(63);
 const variant = z.string().regex(/^[a-z0-9_-]{1,40}$/).nullable();
 
+const levelId = z.string().regex(/^[a-z0-9_]{1,40}$/);
+const objectId = z.string().regex(/^[a-z0-9_]{1,80}$/);
+const hostKey = z.templateLiteral(['a:', objectId]).or(z.templateLiteral(['u:', uuid]));
+/** Tiles on the floor, half tiles on a table. Mirrors `020_world_layouts.sql`. */
+const offset = z.int().min(0).max(127);
+
 /**
- * Where something stands is said in tiles. Its height, its floor and what it
- * stands on follow from that, and are never taken from a request.
+ * Where something stands is said in tiles. Its height and what furniture stands on
+ * follow from that, and are never taken from a request. The floor is only said because
+ * there can be two of them on one tile. Without it, the highest one is meant.
  */
 const requestOpSchema = z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('furniture.insert'),
     item: z.strictObject({
-      id: uuid, catalog_item_id: z.string().regex(/^[a-z0-9_]{1,80}$/), variant, tile_x: tile, tile_y: tile, rotation,
+      id: uuid, catalog_item_id: objectId, variant, tile_x: tile, tile_y: tile, rotation, level_id: levelId.optional(),
+      /** Straight into storage, for taking back that something was removed from there. */
+      stored: z.literal(true).optional(),
     }),
   }),
   z.strictObject({
     kind: z.literal('furniture.update'),
     id: uuid,
     baseRevision: revision,
-    patch: z.strictObject({ variant, tile_x: tile, tile_y: tile, rotation }).partial()
+    patch: z.strictObject({ variant, tile_x: tile, tile_y: tile, rotation, level_id: levelId, stored: z.boolean() }).partial()
       .refine((patch) => Object.keys(patch).length > 0, 'Nothing to change'),
   }),
   z.strictObject({ kind: z.literal('furniture.delete'), id: uuid, baseRevision: revision }),
+  z.strictObject({
+    kind: z.literal('object.set'), objectId, baseRevision: revision,
+    position: z.strictObject({
+      level_id: levelId, pos_x: offset, pos_y: offset, rotation, host_key: hostKey.nullable(),
+    }),
+  }),
+  z.strictObject({ kind: z.literal('object.store'), objectId, baseRevision: revision }),
+  z.strictObject({ kind: z.literal('object.default'), objectId, baseRevision: revision }),
 ]);
 export type LayoutRequestOp = z.infer<typeof requestOpSchema>;
 
@@ -94,7 +111,9 @@ export const layoutSnapshotSchema = z.object({
 });
 export type LayoutSnapshot = z.infer<typeof layoutSnapshotSchema>;
 
-export const REFUSAL_REASONS = ['blocked', 'uneven', 'occupied', 'landing', 'cutoff', 'carrying', 'unknown'] as const;
+export const REFUSAL_REASONS = [
+  'outside', 'stairs', 'blocked', 'uneven', 'occupied', 'landing', 'cutoff', 'surface', 'carrying', 'unknown',
+] as const;
 export type RefusalReason = (typeof REFUSAL_REASONS)[number];
 
 /** Comes with a 409, 410 or 422, next to the code. */
@@ -126,14 +145,17 @@ export type LayoutErrorCode =
 
 /** Leaves out what the server works out by itself. */
 export function toRequestOps(ops: readonly LayoutOp[]): LayoutRequestOp[] {
-  return ops.map((op) => {
+  return ops.map((op): LayoutRequestOp => {
     switch (op.kind) {
       case 'furniture.insert': {
-        const { id, catalog_item_id, variant, tile_x, tile_y, rotation } = op.item;
-        return { kind: op.kind, item: { id, catalog_item_id, variant, tile_x, tile_y, rotation } };
+        const { id, catalog_item_id, variant, tile_x, tile_y, rotation, level_id, stored } = op.item;
+        return {
+          kind: op.kind,
+          item: { id, catalog_item_id, variant, tile_x, tile_y, rotation, ...(level_id !== null && { level_id }), ...(stored && { stored }) },
+        };
       }
       case 'furniture.update': {
-        const { variant, tile_x, tile_y, rotation } = op.patch;
+        const { variant, tile_x, tile_y, rotation, level_id, stored } = op.patch;
         return {
           kind: op.kind, id: op.id, baseRevision: op.baseRevision,
           patch: {
@@ -141,14 +163,22 @@ export function toRequestOps(ops: readonly LayoutOp[]): LayoutRequestOp[] {
             ...(tile_x !== undefined && { tile_x }),
             ...(tile_y !== undefined && { tile_y }),
             ...(rotation !== undefined && { rotation }),
+            ...(level_id != null && { level_id }),
+            ...(stored !== undefined && { stored }),
           },
         };
       }
       case 'furniture.delete':
         return { kind: op.kind, id: op.id, baseRevision: op.baseRevision };
+      case 'object.set': {
+        const { level_id, pos_x, pos_y, rotation, host_key } = op.position;
+        return {
+          kind: op.kind, objectId: op.objectId, baseRevision: op.baseRevision,
+          position: { level_id, pos_x, pos_y, rotation, host_key: host_key as `a:${string}` | null },
+        };
+      }
       default:
-        // Objects of the default map become editable once the engine draws them from the layout.
-        throw new Error(`${op.kind} cannot be sent yet`);
+        return { kind: op.kind, objectId: op.objectId, baseRevision: op.baseRevision };
     }
   });
 }

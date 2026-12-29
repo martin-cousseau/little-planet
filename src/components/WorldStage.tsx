@@ -13,9 +13,9 @@ import { resolveNb3Presentation } from '@/engine/paperDoll';
 import { findPath, type WalkGrid } from '@/engine/pathfinding';
 import { PetSimulationController } from '@/engine/petSimController';
 import { IsoRenderer } from '@/engine/renderer';
-import type { Direction8, FurniturePlacement, PlayerEntity, SpeechAnchor } from '@/engine/types';
+import type { Direction8, PlayerEntity, SpeechAnchor } from '@/engine/types';
 import { useBuildStore } from '@/features/build/buildStore';
-import { toEngineFurniture } from '@/features/build/nb3Furniture';
+import { mapScene } from '@/features/build/mapScene';
 import { avatarGrid } from '@/features/build/placement';
 import {
   CharacterInspectorCard,
@@ -54,7 +54,7 @@ import { toEngineOutfit } from '@/lib/outfitAdapter';
 import { toEngineAction, toEngineFacing, toRealtimeDirection } from '@/lib/poseAdapter';
 import type { EmoteId, PlayerAction } from '@/lib/realtime/interpolation';
 import { MOVE_MIN_INTERVAL_MS, type InteractionBroadcastPayload } from '@/lib/realtime/presence';
-import { RequestError, type WorldPlacement } from '@/lib/supabase/client';
+import { RequestError } from '@/lib/supabase/client';
 import { LOCAL_PLAYER_LABEL, useWorldStore } from '@/store/worldStore';
 import { TouchStickOverlay } from './TouchStickOverlay';
 import { useCoupleRealtime } from './useCoupleRealtime';
@@ -558,23 +558,12 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
         action: toEngineAction(action),
       });
 
-    let lastPlacementsRef: readonly WorldPlacement[] | null = null;
-    let lastHiddenPlacementId: string | null = null;
-    let cachedFurniture: FurniturePlacement[] = [];
-
-    function syncFurniture(): FurniturePlacement[] {
-      const { placements, hiddenPlacementId } = useBuildStore.getState();
-      if (placements !== lastPlacementsRef || hiddenPlacementId !== lastHiddenPlacementId) {
-        lastPlacementsRef = placements;
-        lastHiddenPlacementId = hiddenPlacementId;
-        cachedFurniture = toEngineFurniture(placements, hiddenPlacementId);
-      }
-      return cachedFurniture;
-    }
+    /** The room with its furniture, as build mode wants it to be seen. */
+    const furnishedRoom = () => ({ ...room.scene, ...mapScene(useBuildStore.getState(), room.scene.modularLayout) });
 
     const renderer = new IsoRenderer(
       canvas,
-      { ...room.scene, furniture: syncFurniture(), players: [localEntity('idle')], pets: [] },
+      { ...furnishedRoom(), players: [localEntity('idle')], pets: [] },
       {
         gestureTarget: wrapper,
         onSpeechAnchors: placeBubbles,
@@ -738,7 +727,6 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
 
       const petStoreState = usePetStore.getState();
       const placements = useBuildStore.getState().placements;
-      const furniture = syncFurniture();
       const pets = petSim.step({
         dtSeconds: dt,
         nowMs: now,
@@ -757,8 +745,7 @@ export function WorldStage({ quietLoading, outfitRev = 0, onSessionExpired }: Wo
       petSounds.updateAmbient({ pets, listener: local.position, nowMs: now, zoom: renderer.camera.zoom });
 
       renderer.setScene({
-        ...room.scene,
-        furniture,
+        ...furnishedRoom(),
         players,
         pets,
         kissEffect: kissOut.worldEffect,

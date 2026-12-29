@@ -11,7 +11,7 @@ const { grid } = loadSunlitHub();
 const at = (pos_x: number, pos_y: number, rest: Partial<ObjectPosition> = {}): ObjectPosition =>
   ({ pos_x, pos_y, level_id: 'ground', rotation: 0, host_key: null, ...rest });
 const check = (id: string, position: ObjectPosition, furniture?: Obstacle[], edits = NO_EDITS) =>
-  checkObjectSpot(edits, id, position, furniture);
+  checkObjectSpot(edits, id, position, { obstacles: furniture })?.problem ?? null;
 const place = (object_id: string, position: ObjectPosition, edits = NO_EDITS): LayoutEdits =>
   ({ ...edits, objects: [...edits.objects, { object_id, state: 'placed', revision: 1, ...position }] });
 

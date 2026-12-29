@@ -1,10 +1,10 @@
 'use client';
 
 import {
-  useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode, type RefObject,
+  memo, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode, type RefObject,
 } from 'react';
-import { worldToScreen, type ScreenPoint } from '@/engine/isoMath';
-import type { WalkGrid } from '@/engine/pathfinding';
+import { worldToScreen } from '@/engine/isoMath';
+import type { HeldItem, ScreenBounds } from '@/engine/types';
 import { CheckIcon, CloseIcon } from '@/hud/icons';
 import { audioEngine } from '@/lib/audio';
 import { useWorldStore } from '@/store/worldStore';
@@ -12,52 +12,63 @@ import { SearchIcon } from '../shared/icons';
 import { deriveCamera, useCameraTransform, type WorldView } from '../shared/worldView';
 import { BUILD_ZOOM, frameWorld, freeCenter, panBy, shiftIntoView, tilesTooSmall } from './buildCamera';
 import { BuildGesture, type GestureSample, type GestureTarget } from './buildGesture';
-import { levelCenter, nearestFit, PREVIEW_REASONS, tilePath, type PlacementPreview } from './buildGrid';
-import { createGestureHost, handMiddle, isNearHand, placementNear } from './buildPointer';
-import { handOf, previewOf, useBuildStore, type Hand } from './buildStore';
-import { findCatalogItem, type CatalogItem } from './catalog';
-import { footprintPath, WORLD_PIXELS } from './furnitureArt';
-import { FurnitureSprite } from './FurnitureSprite';
-import type { LayoutPlacement } from './layoutContracts';
-import { levelIdAt } from './layoutWorld';
-import { furnitureHitPath, furnitureSpriteLayout } from './nb3Furniture';
-import { depthOrder, rotatedSize } from './placement';
+import { levelCenter, nearestFit, PREVIEW_REASONS, type PlacementPreview } from './buildGrid';
+import { isMapItem } from './buildItem';
+import { createGestureHost, handMiddle, isNearHand, keyNear } from './buildPointer';
+import { handOf, previewOf, settingOf, useBuildStore, type Hand } from './buildStore';
+import { boxPath, WORLD_PIXELS } from './furnitureArt';
+import { boundsOf, heldOf } from './held';
+import { isDeck, levelIdAt } from './layoutWorld';
+import { furnitureHitPath } from './nb3Furniture';
+import { rotatedSize } from './placement';
+import { selectables, type Selectable } from './selectable';
 import { TileGrid } from './TileGridOverlay';
 
-/** Above every hit target and selection ring. */
-const ON_TOP = 1_000_000;
-
-interface PlacedHitAreaProps {
-  item: CatalogItem;
-  placement: LayoutPlacement;
-  zIndex: number;
+interface HitAreaProps {
+  target: Selectable;
   selected: boolean;
   /** False while something is in hand. Then a tap means the floor behind it. */
   selectable: boolean;
 }
 
+function HitPath({ bounds: { left, top, right, bottom }, path, active = true, ghost = false }: {
+  bounds: ScreenBounds;
+  path: string;
+  active?: boolean;
+  /** That of the item in hand. */
+  ghost?: boolean;
+}) {
+  return (
+    <svg
+      aria-hidden="true"
+      width={right - left}
+      height={bottom - top}
+      viewBox={`${left} ${top} ${right - left} ${bottom - top}`}
+      className="pointer-events-none absolute block overflow-visible"
+      style={{ left, top }}
+    >
+      <path data-ghost-hit={ghost || undefined} d={path} fill="transparent" pointerEvents={active ? 'all' : 'none'} />
+    </svg>
+  );
+}
+
 /**
- * Invisible hit target & optional selection ring for a canvas-rendered placement.
- * Placed furniture artwork is rendered natively inside `IsoRenderer` (zero `<img>` DOM nodes).
+ * An invisible target above something that the canvas shows, and a ring around it once it is selected.
  * Taps and drags are up to `BuildGesture`; the click here is that of a keyboard or a screen reader.
  */
-function PlacedHitArea({ item, placement, zIndex, selected, selectable }: PlacedHitAreaProps) {
-  const { id, rotation, tile_x: x, tile_y: y, elevation: z } = placement;
-  const origin = worldToScreen({ x, y, z }, WORLD_PIXELS);
-  const layout = furnitureSpriteLayout(item, rotation);
-  const { width, depth } = rotatedSize(item, rotation);
+const HitArea = memo(function HitArea({ target, selected, selectable }: HitAreaProps) {
+  const { key, label, origin, bounds, hit, ring, zIndex } = target;
   function select() {
     audioEngine.play('ui.inspectorTap');
-    useBuildStore.getState().selectPlacement(id);
+    useBuildStore.getState().select(key);
   }
   return (
     <div
       role={selectable ? 'button' : undefined}
       tabIndex={selectable ? 0 : undefined}
-      aria-label={selectable ? `Select ${item.label}` : undefined}
+      aria-label={selectable ? `Select ${label}` : undefined}
       aria-pressed={selectable ? selected : undefined}
-      data-placed-furniture-hit={item.id}
-      data-placement-id={id}
+      data-build-key={key}
       onClick={(event) => {
         if (selectable && event.detail === 0) select();
       }}
@@ -70,73 +81,61 @@ function PlacedHitArea({ item, placement, zIndex, selected, selectable }: Placed
       className={`absolute ${selectable ? 'cursor-grab' : ''}`}
       style={{ left: origin.x, top: origin.y, zIndex }}
     >
-      {selected && selectable && (
+      {selected && (
         <svg aria-hidden="true" className="absolute left-0 top-0 h-px w-px overflow-visible">
-          <path d={footprintPath(width, depth, 0.04)} className="lp-footprint" data-tone="selected" />
+          {/* As long as it is in hand, this is where it came from. */}
+          <path d={ring} className="lp-footprint" data-tone={selectable ? 'selected' : 'from'} />
         </svg>
       )}
-      <svg
-        aria-hidden="true"
-        width={layout.width}
-        height={layout.height}
-        viewBox={`${layout.left} ${layout.top} ${layout.width} ${layout.height}`}
-        className="pointer-events-none absolute block overflow-visible"
-        style={{ left: layout.left, top: layout.top }}
-      >
-        <path d={furnitureHitPath(item, rotation)} fill="transparent" pointerEvents={selectable ? 'all' : 'none'} />
-      </svg>
+      <HitPath bounds={bounds} path={hit} active={selectable} />
     </div>
   );
+});
+
+/** The canvas above the tiles, on which the engine draws the item in hand. */
+function HeldCanvas({ view }: { view: RefObject<WorldView | null> }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    let raf = 0;
+    function paint(now: number) {
+      raf = requestAnimationFrame(paint);
+      const held = heldOf(useBuildStore.getState());
+      if (held && ref.current) view.current?.drawHeld?.(ref.current, held, now);
+    }
+    // After the frame of the stage, like the camera of the overlay. See `useCameraTransform`.
+    const timer = setTimeout(() => {
+      raf = requestAnimationFrame(paint);
+    });
+    return () => {
+      clearTimeout(timer);
+      cancelAnimationFrame(raf);
+    };
+  }, [view]);
+  return <canvas ref={ref} aria-hidden="true" data-held-canvas="" className="pointer-events-none absolute inset-0 h-full w-full" />;
 }
 
-interface GhostPreviewProps {
-  hand: Hand;
-  aim: ScreenPoint;
-  preview: PlacementPreview;
-  dragging: boolean;
-}
-
-/** The item in hand above the exact tiles that it would take. */
-function GhostPreview({ hand: { item, variant, rotation }, aim, preview, dragging }: GhostPreviewProps) {
-  const { ok, reason, elevation, cells } = preview;
-  const origin = worldToScreen({ ...aim, z: elevation }, WORLD_PIXELS);
-  const layout = furnitureSpriteLayout(item, rotation);
-  const { width, depth } = rotatedSize(item, rotation);
-  const tone = ok ? 'ok' : 'bad';
-  const cellPath = (wanted: boolean) => cells.filter((cell) => cell.ok === wanted)
-    .map(({ x, y }) => tilePath({ x: x - aim.x, y: y - aim.y }, 0, 0.04)).join('');
+/** What the canvas cannot do for the item in hand: take the pointer, and say whether it fits. */
+function HeldHandle({ held, hit, reason }: { held: HeldItem; hit: string; reason: PlacementPreview['reason'] }) {
+  const { at, ok, lift, objects, furniture } = held;
+  const origin = worldToScreen(at, WORLD_PIXELS);
+  const bounds = useMemo(() => boundsOf({ objects, furniture }), [objects, furniture]);
+  const middle = (bounds.left + bounds.right) / 2;
   return (
     <div
       data-build-ghost=""
       data-ok={ok}
-      data-dragging={dragging || undefined}
       className="absolute"
-      style={{ left: origin.x, top: origin.y, zIndex: ON_TOP }}
+      style={{ left: origin.x, top: origin.y }}
     >
-      <svg aria-hidden="true" className="absolute left-0 top-0 h-px w-px overflow-visible">
-        <path d={cellPath(true)} className="lp-footprint-cell" data-tone={tone} />
-        <path d={cellPath(false)} className="lp-footprint-cell" data-tone="wrong" />
-        <path d={footprintPath(width, depth)} className="lp-footprint" data-tone={tone} />
-        <path d={footprintPath(width, depth, 0.2)} className="lp-ghost-shadow" />
-      </svg>
-      <div className="lp-ghost-lift absolute" style={{ left: layout.left, top: layout.top }}>
-        <FurnitureSprite item={item} variant={variant} rotation={rotation} floating />
-        <svg
-          aria-hidden="true"
-          width={layout.width}
-          height={layout.height}
-          viewBox={`${layout.left} ${layout.top} ${layout.width} ${layout.height}`}
-          className="pointer-events-none absolute left-0 top-0 block cursor-grab overflow-visible"
-        >
-          <path d={furnitureHitPath(item, rotation)} data-ghost-hit="" fill="transparent" pointerEvents="all" />
-        </svg>
+      <div className="absolute cursor-grab" style={{ top: -lift }}>
+        <HitPath bounds={bounds} path={hit} ghost />
       </div>
-      <div className="absolute" style={{ left: layout.left + layout.width / 2, top: layout.top - 18 }}>
+      <div className="absolute" style={{ left: middle, top: bounds.top - lift - 8 }}>
         <div className="lp-unzoom">
           <p
             className="lp-ghost-badge"
-            data-tone={tone}
-            style={{ '--wx': `${origin.x + layout.left + layout.width / 2}px` } as CSSProperties}
+            data-tone={ok ? 'ok' : 'bad'}
+            style={{ '--wx': `${origin.x + middle}px` } as CSSProperties}
           >
             <span className="lp-ghost-mark">{ok ? <CheckIcon size={15} /> : <CloseIcon size={15} />}</span>
             {reason && <span className="pr-2.5">{PREVIEW_REASONS[reason]}</span>}
@@ -147,20 +146,11 @@ function GhostPreview({ hand: { item, variant, rotation }, aim, preview, draggin
   );
 }
 
-/** Where an item came from, as long as it is in hand. */
-function OldPlace({ placement, item }: { placement: LayoutPlacement; item: CatalogItem }) {
-  const { tile_x: x, tile_y: y, elevation: z, rotation } = placement;
-  const origin = worldToScreen({ x, y, z }, WORLD_PIXELS);
+/** What of an item in hand can be grabbed. */
+function handlePath({ item, rotation }: Hand): string {
+  if (!isMapItem(item)) return furnitureHitPath(item, rotation);
   const { width, depth } = rotatedSize(item, rotation);
-  return (
-    <svg
-      aria-hidden="true"
-      className="absolute h-px w-px overflow-visible"
-      style={{ left: origin.x, top: origin.y }}
-    >
-      <path d={footprintPath(width, depth, 0.04)} className="lp-footprint" data-tone="from" />
-    </svg>
-  );
+  return boxPath({ xMin: 0, xMax: width, yMin: 0, yMax: depth, zMin: 0, zMax: item.footprint.height });
 }
 
 /** Where a finger has to hit tiles, they have to be large enough for it. */
@@ -181,41 +171,45 @@ function capture(element: HTMLElement, pointerId: number) {
 
 interface BuildModeOverlayProps {
   view: RefObject<WorldView | null>;
-  grid: WalkGrid;
   /** Optional world-pixel children layered inside `.lp-world`. */
   children?: ReactNode;
 }
 
-function ActiveBuildOverlay({ view, grid, children }: BuildModeOverlayProps) {
+function ActiveBuildOverlay({ view, children }: BuildModeOverlayProps) {
   const surfaceRef = useRef<HTMLDivElement>(null);
   const worldRef = useRef<HTMLDivElement>(null);
+  const aboveRef = useRef<HTMLDivElement>(null);
   const gestureRef = useRef<BuildGesture | null>(null);
   const [tooSmall, setTooSmall] = useState(false);
   useCameraTransform(worldRef, view, ({ zoom }) => setTooSmall(tilesTooSmall(zoom) && isPhone()));
+  useCameraTransform(aboveRef, view);
 
+  const layout = useBuildStore((state) => state.layout);
   const placements = useBuildStore((state) => state.placements);
   const catalogId = useBuildStore((state) => state.selectedCatalogItemId);
   const catalogVariant = useBuildStore((state) => state.selectedVariant);
   const rotation = useBuildStore((state) => state.rotation);
-  const selectedId = useBuildStore((state) => state.selectedPlacementId);
+  const selectedKey = useBuildStore((state) => state.selectedKey);
   const moving = useBuildStore((state) => state.moving);
   const aim = useBuildStore((state) => state.aim);
   const aimSource = useBuildStore((state) => state.aimSource);
   const dragging = useBuildStore((state) => state.dragging);
   const level = useBuildStore((state) => state.level);
+  const homeLevel = useBuildStore((state) => state.homeLevel);
   const preview = useBuildStore(previewOf);
+  const held = useBuildStore(heldOf);
 
-  const depth = useMemo(() => depthOrder(placements), [placements]);
   const hand = useMemo(() => handOf({
-    placements, moving, rotation,
-    selectedCatalogItemId: catalogId, selectedVariant: catalogVariant, selectedPlacementId: selectedId,
-  }), [placements, moving, rotation, catalogId, catalogVariant, selectedId]);
+    layout, moving, rotation, selectedCatalogItemId: catalogId, selectedVariant: catalogVariant, selectedKey,
+  }), [layout, moving, rotation, catalogId, catalogVariant, selectedKey]);
   const holding = hand !== null;
-  const oldPlace = moving ? placements.find((row) => row.id === selectedId) : undefined;
-  const oldItem = findCatalogItem(oldPlace?.catalog_item_id);
+  const heldKey = hand?.key;
+  const { room, others } = useBuildStore((state) => settingOf(state, heldKey));
+  const targets = selectables(layout, placements, homeLevel);
+  const hit = useMemo(() => hand && handlePath(hand), [hand]);
 
   useEffect(() => {
-    const host = createGestureHost(view);
+    const host = createGestureHost(view, () => mapSize(surfaceRef.current));
     const gesture = new BuildGesture(host);
     gestureRef.current = gesture;
     // A second finger may also come down on the palette.
@@ -255,12 +249,15 @@ function ActiveBuildOverlay({ view, grid, children }: BuildModeOverlayProps) {
     if (!fresh || state.aim) return;
     const { width, height } = mapSize(surfaceRef.current);
     const seen = view.current?.pickTile(freeCenter(width, height));
-    const floor = seen ? levelIdAt(seen.z) : state.level;
-    const around = seen ?? levelCenter(grid, floor);
+    const seenLevel = seen ? levelIdAt(seen.z) : state.level;
+    // The loft is looked through from below, and nothing is put there by surprise.
+    const floor = isDeck(seenLevel) && !isDeck(state.homeLevel) ? state.homeLevel : seenLevel;
+    const setting = settingOf(state, fresh.key);
+    const around = seen ?? levelCenter(setting.room.grid, floor);
     const tile = { x: Math.floor(around.x), y: Math.floor(around.y) };
-    const spot = nearestFit(grid, state.placements, fresh.item, fresh.rotation, tile, floor) ?? tile;
+    const spot = nearestFit(setting.room, setting.others, fresh.item, fresh.rotation, tile, floor) ?? tile;
     state.aimAt(spot.x, spot.y, 'start', floor);
-  }, [holding, catalogId, grid, view]);
+  }, [holding, catalogId, heldKey, view]);
 
   // The arrow keys and the level chips can take it to where nobody is looking.
   useEffect(() => {
@@ -287,8 +284,8 @@ function ActiveBuildOverlay({ view, grid, children }: BuildModeOverlayProps) {
       return hit?.closest('[data-ghost-hit]') || (near && isNearHand(near, sample))
         ? { kind: 'ghost' } : { kind: 'floor' };
     }
-    const id = hit?.closest<HTMLElement>('[data-placement-id]')?.dataset.placementId
-      ?? (near && placementNear(near, sample));
+    const over = hit?.closest<HTMLElement>('[data-build-key]')?.dataset.buildKey ?? null;
+    const id = near ? keyNear(near, sample, over) : over;
     return id ? { kind: 'item', id } : { kind: 'floor' };
   }
 
@@ -324,23 +321,21 @@ function ActiveBuildOverlay({ view, grid, children }: BuildModeOverlayProps) {
         onContextMenu={(event) => event.preventDefault()}
       >
         <div ref={worldRef} className="lp-world">
-          <TileGrid grid={grid} level={level} placements={placements} hand={hand} />
-          {placements.map((placement) => {
-            const item = findCatalogItem(placement.catalog_item_id);
-            return item && (
-              <PlacedHitArea
-                key={placement.id}
-                item={item}
-                placement={placement}
-                zIndex={depth.of(placement.id)}
-                selected={placement.id === selectedId}
-                selectable={!holding}
-              />
-            );
-          })}
-          {oldPlace && oldItem && <OldPlace placement={oldPlace} item={oldItem} />}
-          {hand && aim && preview && <GhostPreview hand={hand} aim={aim} preview={preview} dragging={dragging} />}
+          <TileGrid
+            grid={room.grid}
+            level={level}
+            throughDeck={!isDeck(homeLevel)}
+            placements={others}
+            item={hand?.item}
+          />
+          {targets.map((target) => (
+            <HitArea key={target.key} target={target} selected={target.key === selectedKey} selectable={!holding} />
+          ))}
           {children}
+        </div>
+        {held && <HeldCanvas view={view} />}
+        <div ref={aboveRef} className="lp-world">
+          {held && hit && preview && <HeldHandle held={held} hit={hit} reason={preview.reason} />}
         </div>
       </div>
       {tooSmall && !dragging && (
@@ -365,13 +360,13 @@ function PassiveWorldChildren({ view, children }: { view: RefObject<WorldView | 
 
 /**
  * Interactive Build Mode overlay: the tiles of the floor, hit targets, the selection ring and the
- * item in hand. Placed furniture renders natively inside `IsoRenderer`; when Build Mode is closed
- * this component renders zero furniture DOM nodes.
+ * canvas for the item in hand. The engine draws everything that is a picture, and when Build Mode
+ * is closed this component renders nothing at all.
  */
-export function BuildModeOverlay({ view, grid, children }: BuildModeOverlayProps) {
+export function BuildModeOverlay({ view, children }: BuildModeOverlayProps) {
   const active = useBuildStore((state) => state.buildModeActive);
   if (!active) {
     return children ? <PassiveWorldChildren view={view}>{children}</PassiveWorldChildren> : null;
   }
-  return <ActiveBuildOverlay view={view} grid={grid}>{children}</ActiveBuildOverlay>;
+  return <ActiveBuildOverlay view={view}>{children}</ActiveBuildOverlay>;
 }

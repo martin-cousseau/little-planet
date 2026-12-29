@@ -1,14 +1,17 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { ChevronDownIcon } from '@/hud/icons';
 import { useVisualViewportInset } from '@/hud/useVisualViewportInset';
 import { audioEngine } from '@/lib/audio';
 import { PutAwayIcon, SearchIcon } from '../shared/icons';
 import { ICON_BUTTON, QUIET } from '../shared/ui';
-import { useBuildStore } from './buildStore';
+import { storedThings } from './arrange';
+import { isMapItem } from './buildItem';
+import { itemOf, useBuildStore } from './buildStore';
 import { CATALOG, CATALOG_CATEGORIES, type CatalogCategory } from './catalog';
 import { FurnitureSprite } from './FurnitureSprite';
+import { MapObjectIcon } from './MapObjectIcon';
 
 type PaletteTab = 'catalog' | 'stored';
 type Filter = CatalogCategory | 'all';
@@ -25,6 +28,34 @@ const LEGEND = [
   { kind: 'stairs', label: 'Stairs' },
   { kind: 'landing', label: 'Landing' },
 ] as const;
+
+function PaletteItem({ label, chosen, onChoose, children }: {
+  label: string;
+  chosen: boolean;
+  onChoose: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <li className="shrink-0">
+      <button
+        type="button"
+        aria-pressed={chosen}
+        onClick={() => {
+          audioEngine.play('ui.inspectorTap');
+          onChoose();
+        }}
+        className={`flex w-full flex-col items-center gap-1 rounded-2xl px-1.5 pb-2 pt-1.5 text-center text-[11px] font-medium leading-tight transition-colors ${
+          chosen
+            ? 'bg-[var(--lp-glass-ink)]/14 text-[var(--lp-glass-ink)]'
+            : `${QUIET} hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)]`
+        }`}
+      >
+        <span className="block h-[54px] w-full">{children}</span>
+        {label}
+      </button>
+    </li>
+  );
+}
 
 function Catalog() {
   const [filter, setFilter] = useState<Filter>('all');
@@ -82,28 +113,56 @@ function Catalog() {
         {items.map((entry) => {
           const chosen = entry.id === chosenId;
           return (
-            <li key={entry.id} className="shrink-0">
-              <button
-                type="button"
-                aria-pressed={chosen}
-                onClick={() => {
-                  audioEngine.play('ui.inspectorTap');
-                  useBuildStore.getState().selectCatalogItem(chosen ? null : entry.id);
-                }}
-                className={`flex w-full flex-col items-center gap-1 rounded-2xl px-1.5 pb-2 pt-1.5 text-center text-[11px] font-medium leading-tight transition-colors ${
-                  chosen
-                    ? 'bg-[var(--lp-glass-ink)]/14 text-[var(--lp-glass-ink)]'
-                    : `${QUIET} hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)]`
-                }`}
-              >
-                <span className="block h-[54px] w-full"><FurnitureSprite item={entry} icon /></span>
-                {entry.label}
-              </button>
-            </li>
+            <PaletteItem
+              key={entry.id}
+              label={entry.label}
+              chosen={chosen}
+              onChoose={() => useBuildStore.getState().selectCatalogItem(chosen ? null : entry.id)}
+            >
+              <FurnitureSprite item={entry} />
+            </PaletteItem>
           );
         })}
       </ul>
     </>
+  );
+}
+
+/** What has been put away. It stays here until it is put down again. */
+function Stored() {
+  const layout = useBuildStore((state) => state.layout);
+  const heldKey = useBuildStore((state) => (state.moving ? state.selectedKey : null));
+  const things = useMemo(() => storedThings(layout).flatMap((key) => {
+    const thing = itemOf(layout, key);
+    return thing ? [{ key, ...thing }] : [];
+  }), [layout]);
+
+  if (things.length === 0) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-1.5 px-8 py-7 text-center">
+        <span className={QUIET}><PutAwayIcon size={24} /></span>
+        <p className="text-[14px] font-semibold">Nothing stored yet</p>
+        <p className={`text-[12.5px] leading-snug ${QUIET}`}>Things you put away will wait here.</p>
+      </div>
+    );
+  }
+  return (
+    <ul aria-label="Stored things" className="lp-build-items">
+      {things.map(({ key, item, variant }) => (
+        <PaletteItem
+          key={key}
+          label={item.label}
+          chosen={key === heldKey}
+          onChoose={() => {
+            const { takeStored, stepBack } = useBuildStore.getState();
+            if (key === heldKey) stepBack();
+            else takeStored(key);
+          }}
+        >
+          {isMapItem(item) ? <MapObjectIcon objectId={item.objectId} /> : <FurnitureSprite item={item} variant={variant} />}
+        </PaletteItem>
+      ))}
+    </ul>
   );
 }
 
@@ -157,13 +216,7 @@ export function BuildPalette() {
         </button>
       </div>
       <div id="build-palette-panel" role="tabpanel" aria-labelledby={`build-tab-${tab}`} className="lp-build-panel">
-        {tab === 'catalog' ? <Catalog /> : (
-          <div className="flex flex-1 flex-col items-center justify-center gap-1.5 px-8 py-7 text-center">
-            <span className={QUIET}><PutAwayIcon size={24} /></span>
-            <p className="text-[14px] font-semibold">Nothing stored yet</p>
-            <p className={`text-[12.5px] leading-snug ${QUIET}`}>Things you put away will wait here.</p>
-          </div>
-        )}
+        {tab === 'catalog' ? <Catalog /> : <Stored />}
       </div>
       <ul aria-label="Tiles" className={`lp-build-legend ${QUIET}`}>
         {LEGEND.map(({ kind, label }) => (

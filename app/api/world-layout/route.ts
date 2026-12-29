@@ -20,8 +20,8 @@ function onError(error: unknown): NextResponse {
 
 /**
  * Reads and changes the shared layout of a world, as the signed-in player and
- * under the same rules as any other client of the database. For now it only takes
- * furniture from the catalog.
+ * under the same rules as any other client of the database. It takes furniture from
+ * the catalog and the objects of the original map, except for what belongs to the building.
  */
 export async function POST(request: NextRequest): Promise<NextResponse> {
   if (!isJsonRequest(request)) return fail(415, 'Expected application/json.');

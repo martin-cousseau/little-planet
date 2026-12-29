@@ -436,18 +436,10 @@
     opacity: 1;
   }
 
-  .lp-footprint,
-  .lp-footprint-cell {
-    stroke-linejoin: round;
-  }
-
   .lp-footprint {
     fill: none;
     stroke-width: calc(2.5px / var(--lp-zoom, 1));
-  }
-
-  .lp-footprint-cell {
-    stroke-width: calc(1px / var(--lp-zoom, 1));
+    stroke-linejoin: round;
   }
 
   .lp-footprint[data-tone='selected'] {
@@ -459,39 +451,6 @@
     stroke: rgba(255, 246, 232, 0.8);
     stroke-width: calc(1.5px / var(--lp-zoom, 1));
     stroke-dasharray: 6 5;
-  }
-
-  .lp-footprint[data-tone='ok'] { stroke: #37b87f; }
-  .lp-footprint[data-tone='bad'] { stroke: #e2483d; }
-
-  .lp-footprint-cell[data-tone='ok'] {
-    fill: rgba(71, 201, 143, 0.55);
-    stroke: rgba(226, 255, 241, 0.8);
-  }
-
-  .lp-footprint-cell[data-tone='bad'] {
-    fill: rgba(229, 88, 74, 0.38);
-    stroke: rgba(255, 226, 221, 0.7);
-  }
-
-  /* The very tiles that are in the way. */
-  .lp-footprint-cell[data-tone='wrong'] {
-    fill: rgba(214, 45, 34, 0.78);
-    stroke: rgba(255, 226, 221, 0.95);
-  }
-
-  .lp-ghost-shadow {
-    fill: rgba(24, 14, 10, 0.4);
-    filter: blur(5px);
-  }
-
-  .lp-ghost-lift {
-    translate: 0 -10px;
-    transition: translate 160ms var(--lp-ease-spring);
-  }
-
-  [data-build-ghost][data-dragging] .lp-ghost-lift {
-    translate: 0 -18px;
   }
 
   .lp-ghost-badge {
@@ -824,8 +783,7 @@
   .lp-wheel-row,
   .lp-wheel-row-pill,
   .lp-build-card,
-  .lp-tile-grid,
-  .lp-ghost-lift {
+  .lp-tile-grid {
     transition: none !important;
   }
 }

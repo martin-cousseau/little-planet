@@ -154,6 +154,10 @@ export function applyOps<F extends FurnitureItem>(
   return ops.reduce(applyOp, state);
 }
 
+const GEOMETRY = [
+  'tile_x', 'tile_y', 'elevation', 'rotation', 'level_id', 'host_key', 'host_x', 'host_y',
+] as const satisfies readonly (keyof FurnitureGeometry)[];
+
 function invertOp<F extends FurnitureItem>(before: LayoutState<F>, op: LayoutOp<F>): LayoutOp<F> | null {
   switch (op.kind) {
     case 'furniture.insert':
@@ -164,9 +168,15 @@ function invertOp<F extends FurnitureItem>(before: LayoutState<F>, op: LayoutOp<
       const item = before.furniture.find(({ id }) => id === op.id);
       if (!item) return null;
       if (op.kind === 'furniture.delete') return { kind: 'furniture.insert', item };
-      const patch = Object.fromEntries(
-        (Object.keys(op.patch) as (keyof FurniturePatch)[]).map((field) => [field, item[field]]),
-      ) as FurniturePatch;
+      const fields = new Set(Object.keys(op.patch) as (keyof FurniturePatch)[]);
+      if (fields.has('stored')) {
+        // In storage it has no place. To get back onto the map it needs all of the old one.
+        for (const field of GEOMETRY) {
+          if (item.stored) fields.delete(field);
+          else fields.add(field);
+        }
+      }
+      const patch = Object.fromEntries([...fields].map((field) => [field, item[field]])) as FurniturePatch;
       return { kind: 'furniture.update', id: op.id, baseRevision: item.layout_revision, patch };
     }
     default: {
