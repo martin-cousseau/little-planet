@@ -2,9 +2,9 @@
 
 This guide supplements [`README.md`](../README.md) with the migration list, authentication settings, profile management, and troubleshooting.
 
-## 1. Migration Inventory (`001–021`)
+## 1. Migration Inventory (`001–022`)
 
-Apply all 21 files under [`supabase/migrations/`](../supabase/migrations/) **in strict numerical order** on a fresh Supabase database.
+Apply all 22 files under [`supabase/migrations/`](../supabase/migrations/) **in strict numerical order** on a fresh Supabase database.
 
 | # | Migration | What it creates | Privacy / Realtime notes |
 | --- | --- | --- | --- |
@@ -29,6 +29,7 @@ Apply all 21 files under [`supabase/migrations/`](../supabase/migrations/) **in 
 | `019` | `019_pet_neglect_death_pricing.sql` | `pet_adoption_death_surcharge()` (`10`), `space_pet_neglect_deaths`, `pet_neglect_policy`, `pets.neglect_clock_floor`, `settle_neglected_pets`, `get_pet_adoption_quote`, updated `begin_pet_death` & `adopt_pet`, future `last_petted_at` clamp | Extends `space_sync_versions` stream with `'pet_deaths'`; no new client write paths; grandfathers existing pets with a fresh 36h clock. |
 | `020` | `020_world_layouts.sql` | `world_layouts`, `world_object_overrides`, `space_layout_tombstones`, `world_layout_commits`, the registry `layout_definitions` & `layout_objects`, new `world_placements` columns, `get_world_layout` & `apply_world_layout_ops` RPCs | Tier 1 read; changes only through the RPCs. Existing placements keep their IDs and positions, and direct furniture writes from tabs that are already open keep working. Tombstones are permanent, and `delete_layout_object_permanently` is not granted to any role yet. Publishes **only** `public.world_layouts` (`REPLICA IDENTITY FULL`) to `supabase_realtime`. |
 | `021` | `021_wardrobe_shoes_slot.sql` | Replaces `update_member_outfit` so its allowlist also accepts the optional `shoes` slot, validated like the other string slots | No new tables or client write paths; outfits without `shoes` keep the footwear painted on the bottom. |
+| `022` | `022_tile_world_starter_hub.sql` | `starter_hub_world_spec`, `upgrade_legacy_starter_hub_insert` (`BEFORE INSERT` guard), in-place starter-hub backfill, updated `ensure_player_bootstrap` | Describes the starter hub as the `44×36` multi-level `modular_grid` tile world (`sunlit-conservatory-coffee-loft`), keeping stable world IDs, renamed slugs, custom fields/shells, table defaults, placements, pets, and `020` layouts intact. Runs as one atomic `DO` block (safe standalone or inside `--single-transaction` / MCP) with in-transaction verification. |
 
 ### Running Migrations with `psql`
 
@@ -47,19 +48,21 @@ export SUPABASE_DB_URL="postgresql://postgres:<db-password>@db.<your-project-ref
 
 The loop stops if any migration fails. Use it only on a fresh database.
 
-Alternatively, paste and run each file `001` through `020` in order in the Supabase Dashboard **SQL Editor**.
+Alternatively, paste and run each file `001` through `022` in order in the Supabase Dashboard **SQL Editor**.
 
-To verify pet adoption, shared layouts, RLS, and revision triggers against a disposable PostgreSQL database with all migrations applied (both files roll back cleanly):
+To verify pet adoption, shared layouts, starter-hub tile-world seeding, RLS, and revision triggers against a disposable PostgreSQL database with all migrations applied (all files roll back cleanly):
 
 ```bash
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f supabase/tests/pet_adoption.sql
 psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f supabase/tests/world_layouts.sql
+psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f supabase/tests/tile_world_starter_hub.sql
 ```
 
-Conflicting layout edits need several connections that really commit. This script needs `psql`, only accepts a database on your own machine, and removes what it has created:
+Conflicting layout edits and concurrent starter-hub upgrade races need several connections that really commit. These scripts need `psql`, only accept a database on your own machine, and remove what they create:
 
 ```bash
 TEST_DATABASE_URL="postgresql://postgres@localhost/postgres" node supabase/tests/world_layouts_concurrency.mjs
+TEST_DATABASE_URL="postgresql://postgres@localhost/postgres" node supabase/tests/tile_world_starter_hub_concurrency.mjs
 ```
 
 If you change `public.pet_adoption_cost()` in a future migration, regenerate `src/lib/petAdoptionCost.ts` with `node scripts/generate-pet-price.mjs` (and verify parity with `--check`).
@@ -159,6 +162,6 @@ group by s.id, s.name;
 | Passkey login fails with `403` | `WEBAUTHN_ORIGIN` does not match browser origin, or user's `email_confirmed_at` is null | Ensure `WEBAUTHN_ORIGIN` exactly matches the browser origin and confirm the user's email in Supabase Auth. |
 | API requests return `403` locally with `npm start` | Production build enforces HTTPS origins and `Secure` cookies | Use `npm run dev` on `http://localhost:3000`. |
 | Two players each see an empty partner slot | Each player bootstrapped their own solo space | Run the couple pairing SQL in Section 4 so both users share one `space_id` in `space_members` and `wardrobe_state`. |
-| Realtime changes (pets, coins, outfits, furniture, tasks, pins, `/travel`) do not arrive | Missing later migrations (`006`, `007`, `010`, `014`, `015`, `016`, `018`, `020`) or Realtime disabled | Confirm all 20 migrations ran without errors and check **Database -> Publications -> `supabase_realtime`** includes `public.pets`, `public.space_sync_versions`, and `public.world_layouts`. |
+| Realtime changes (pets, coins, outfits, furniture, tasks, pins, `/travel`) do not arrive | Missing later migrations (`006`, `007`, `010`, `014`, `015`, `016`, `018`, `020`) or Realtime disabled | Confirm all 22 migrations ran without errors and check **Database -> Publications -> `supabase_realtime`** includes `public.pets`, `public.space_sync_versions`, and `public.world_layouts`. |
 | Furniture does not load, and Build mode says that it is still loading | Migration `020` is missing | Apply `020_world_layouts.sql`. Until then `/api/world-layout` answers `503 LAYOUT_NOT_MIGRATED`. |
 | `/api/feedback` returns `503 FEEDBACK_NOT_CONFIGURED` | Optional Linear variables not set | Expected on self-hosted instances without Linear; set `LINEAR_API_KEY` + `LINEAR_TEAM_ID` only if you want Linear triage. |
