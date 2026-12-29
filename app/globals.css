@@ -148,11 +148,6 @@ body {
     user-select: text;
   }
 
-  .lp-sheet-card {
-    background: var(--lp-sheet-card);
-    border: 1px solid var(--lp-sheet-border);
-  }
-
   .lp-tabular {
     font-variant-numeric: tabular-nums;
   }

@@ -16,9 +16,6 @@ export const ELEVATION_STEPS_PER_METRE = 2.4494897427831783;
 export const MIN_ZOOM = 0.55;
 export const MAX_ZOOM = 3;
 
-/** Only the retired PhaseZeroShell still zooms in whole steps. */
-export type IntegerZoom = 1 | 2 | 3 | 4;
-
 export interface WorldPoint {
   x: number;
   y: number;
