@@ -166,6 +166,20 @@ k22k..k22kk22k..k22k
 .kkk...kk.kkk...kk
 `,
   },
+  'cap-toe-oxfords': {
+    x: 7,
+    y: 63,
+    rows: `
+..kkkk....kkkk
+.k4114k..k4114k
+.k4EE3k..k4EE3k
+k44E44k.k44E44k
+k44444k55kk4444k55k
+k33333k44kk3333k44k
+k11111111kk11111111k
+.kkkkkkkk..kkkkkkkk
+`,
+  },
 };
 
 /** By `OutfitConfig.hairStyle`. */

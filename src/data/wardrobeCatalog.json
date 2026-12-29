@@ -907,6 +907,19 @@
       "sheets": {
         "female": "/assets/characters/wardrobe/female_shoes_velvet-block-heels_nb3_4x3.png"
       }
+    },
+    {
+      "id": "cap-toe-oxfords",
+      "slot": "shoes",
+      "label": "Cap-Toe Oxfords",
+      "presentations": [
+        "male"
+      ],
+      "group": "formal",
+      "paletteHint": "#5E3629",
+      "sheets": {
+        "male": "/assets/characters/wardrobe/male_shoes_cap-toe-oxfords_nb3_4x3.png"
+      }
     }
   ],
   "sets": [

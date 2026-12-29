@@ -112,6 +112,7 @@ const ITEM_ACCENT_HEX: Readonly<Record<string, string>> = {
   'bottom:pressed-tuxedo-trousers': '#543647',
   'bottom:midi-pleated-skirt': '#EBDED0',
   'shoes:velvet-block-heels': '#DEB762',
+  'shoes:cap-toe-oxfords': '#3B211B',
 };
 
 const VALID_SKIN_TONE_IDS = new Set([
