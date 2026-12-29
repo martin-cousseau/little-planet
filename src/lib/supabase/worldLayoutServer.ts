@@ -11,6 +11,7 @@ import {
   type LayoutDeletionRequest,
   type LayoutErrorCode,
   type LayoutRejection,
+  type LayoutResetRequest,
   type LayoutSnapshot,
 } from '@/features/build/layoutContracts';
 import { ApiError, supabase } from './server';
@@ -32,6 +33,7 @@ const rpcSnapshotSchema = z.object({
   layout_id: z.unknown(),
   base_version: z.unknown(),
   revision: z.unknown(),
+  reset_revision: z.unknown().optional(),
   furniture: z.unknown(),
   objects: z.unknown(),
   deleted_object_ids: z.unknown(),
@@ -41,6 +43,7 @@ const rpcSnapshotSchema = z.object({
   layoutId: row.layout_id,
   baseVersion: row.base_version,
   revision: row.revision,
+  ...(row.reset_revision !== undefined && { resetRevision: row.reset_revision }),
   furniture: row.furniture,
   objects: row.objects,
   deletedObjectIds: row.deleted_object_ids,
@@ -49,7 +52,7 @@ const rpcSnapshotSchema = z.object({
 
 async function callLayout(
   token: string,
-  name: 'get_world_layout' | 'apply_world_layout_ops' | 'delete_layout_object_permanently',
+  name: 'get_world_layout' | 'apply_world_layout_ops' | 'delete_layout_object_permanently' | 'reset_world_layout',
   body: { p_world_id: string } & Record<string, unknown>,
 ): Promise<LayoutSnapshot> {
   const parsed = rpcSnapshotSchema.safeParse(await supabase(`/rest/v1/rpc/${name}`, { token, body }));
@@ -177,6 +180,34 @@ export async function deleteWorldObject(
   throw new ApiError(503, 'The layout keeps changing', 'LAYOUT_BUSY');
 }
 
+/**
+ * Resets one world back to its default map for the space owner only. Placed catalog
+ * furniture moves to Stored; permanently deleted tombstones are never touched.
+ */
+export async function resetWorldLayout(
+  token: string,
+  { worldId, mutationId, baseVersion }: LayoutResetRequest,
+): Promise<LayoutSnapshot> {
+  if (baseVersion !== SUNLIT_LAYOUT.version) throw new ApiError(409, 'Another map', 'LAYOUT_CLIENT_OUTDATED');
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    try {
+      return await callLayout(token, 'reset_world_layout', {
+        p_world_id: worldId,
+        p_mutation_id: mutationId,
+      });
+    } catch (error) {
+      if (error instanceof ApiError && error.code === '42501') {
+        if (error.message === 'LAYOUT_OWNER_REQUIRED') {
+          throw new ApiError(403, 'Only the owner of the planet can reset the room.', 'LAYOUT_OWNER_REQUIRED');
+        }
+        throw new ApiError(503, 'Reset is not enabled', 'LAYOUT_NOT_MIGRATED');
+      }
+      if (!isRaised(error, 'LAYOUT_REVISION_CHANGED')) throw error;
+    }
+  }
+  throw new ApiError(503, 'The layout keeps changing', 'LAYOUT_BUSY');
+}
+
 export interface LayoutFailure {
   status: number;
   code: LayoutErrorCode;
@@ -187,6 +218,7 @@ export interface LayoutFailure {
 const FAILURES = {
   AUTH_REQUIRED: [401, 'Sign in required.'],
   SPACE_FORBIDDEN: [403, 'Space access denied.'],
+  LAYOUT_OWNER_REQUIRED: [403, 'Only the owner of the planet can reset the room.'],
   LAYOUT_NOT_AVAILABLE: [404, 'This world has no shared layout.'],
   LAYOUT_CONFLICT: [409, 'Somebody else changed this first.'],
   LAYOUT_CLIENT_OUTDATED: [409, 'The map has been updated. Reload to go on.'],
@@ -211,11 +243,12 @@ const NOT_MIGRATED = new Set(['PGRST202', 'PGRST205', '42P01', '42883']);
 
 function failureCode(error: unknown): FailureCode {
   if (!(error instanceof ApiError)) return 'LAYOUT_UNAVAILABLE';
-  // What the functions in 020_world_layouts.sql and 023_permanent_object_deletion.sql raise.
+  // What the functions in 020, 023, and 024 raise.
   if (error.code === 'P0001') {
     if (error.message === 'FORBIDDEN') return 'SPACE_FORBIDDEN';
     return isFailureCode(error.message) ? error.message : 'INVALID_LAYOUT_INPUT';
   }
+  if (error.code === '42501' && error.message === 'LAYOUT_OWNER_REQUIRED') return 'LAYOUT_OWNER_REQUIRED';
   if (isFailureCode(error.code)) return error.code;
   if (error.code && NOT_MIGRATED.has(error.code)) return 'LAYOUT_NOT_MIGRATED';
   if (error.status === 401) return 'AUTH_REQUIRED';

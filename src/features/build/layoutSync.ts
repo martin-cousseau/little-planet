@@ -2,7 +2,9 @@ import {
   applyOps, changedKeys, newlyDeleted, opKey, revisionOf, withBaseRevision, type LayoutOp, type LayoutState,
 } from '@/engine/layout/ops';
 import { isNotConfigured, RequestError } from '@/lib/supabase/client';
-import { commitLayoutOps, deleteLayoutObject, fetchLayoutSnapshot, layoutRejection } from '@/lib/supabase/worldLayout';
+import {
+  commitLayoutOps, deleteLayoutObject, fetchLayoutSnapshot, layoutRejection, resetLayout,
+} from '@/lib/supabase/worldLayout';
 import { createSyncQueue, newId, syncMessage } from '../shared/sync';
 import type { Deletion } from './arrange';
 import { REFUSALS } from './layoutCommit';
@@ -23,6 +25,8 @@ export interface LayoutSyncEvents {
   onForeignChange: (keys: ReadonlySet<string>) => void;
   /** These objects of the map are gone for good, whoever has deleted them. Comes before `onForeignChange`. */
   onDeleted: (objectIds: readonly string[]) => void;
+  /** A reset invalidated the entire editing session, even unchanged keys. */
+  onReset: () => void;
   /** These edits have been taken back. */
   onDrop: (mutationIds: ReadonlySet<string>) => void;
   onProblem: (message: string) => void;
@@ -39,8 +43,24 @@ export type DeletionResult =
   | { status: 'offline'; sent: boolean }
   | { status: 'failed'; message: string };
 
+/** What has become of a request to reset the room to its default map. */
+export type ResetResult =
+  | { status: 'reset' }
+  | { status: 'offline'; sent: boolean }
+  | { status: 'failed'; message: string };
 /** Whether the browser knows that there is no connection. */
 export const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
+
+function resetProblem(error: unknown): string {
+  switch (error instanceof RequestError ? error.code : undefined) {
+    case 'LAYOUT_OWNER_REQUIRED': return 'Only the owner of this planet can reset the room.';
+    case 'LAYOUT_NOT_MIGRATED': return 'Resetting the room isn’t set up on this server yet.';
+    case 'LAYOUT_CLIENT_OUTDATED': return 'The map has been updated. Reload before you reset the room.';
+    case 'LAYOUT_BUSY': return 'The room keeps changing right now. Try again in a moment.';
+    default: return error instanceof RequestError && error.status === 401
+      ? syncMessage(error, '') : 'The room couldn’t be reset. Try again in a moment.';
+  }
+}
 
 const EMPTY: FurnitureLayout = { revision: 0, furniture: [], objects: [], deletedObjectIds: [] };
 /** Waits before asking again, for a connection that is gone only for a moment. */
@@ -100,6 +120,7 @@ function dependents(failed: Mutation, later: readonly Mutation[]): Mutation[] {
  * fails leaves no trace, and one by the partner is never overwritten unseen.
  */
 export class LayoutSync {
+  private resetRevision = 0;
   private confirmed: FurnitureLayout | null = null;
   private pending: Mutation[] = [];
   private shown: FurnitureLayout = EMPTY;
@@ -195,6 +216,39 @@ export class LayoutSync {
     });
   }
 
+  /**
+   * Resets the world back to its default layout (owner-only on the server).
+   * Never optimistic and never queued offline; permanently deleted tombstones stay intact.
+   */
+  resetRoom(mutationId: string): Promise<ResetResult> {
+    return this.queue.run(async (): Promise<ResetResult> => {
+      const { worldId } = this;
+      if (this.stopped || worldId === null || isOffline()) return { status: 'offline', sent: false };
+      try {
+        const snapshot = await this.withRetries(() => resetLayout(worldId, mutationId));
+        if (!this.stopped) {
+          this.accept(snapshot);
+          this.show();
+        }
+        return { status: 'reset' };
+      } catch (error) {
+        if (this.stopped) return { status: 'offline', sent: true };
+        if (isTransient(error)) {
+          try {
+            const snapshot = await fetchLayoutSnapshot(worldId, mutationId);
+            if (this.stopped) return { status: 'offline', sent: true };
+            this.accept(snapshot);
+            this.show();
+            if (snapshot.committedRevision !== null) return { status: 'reset' };
+          } catch {
+            return { status: 'offline', sent: true };
+          }
+        }
+        return { status: 'failed', message: resetProblem(error) };
+      }
+    });
+  }
+
   private show(): void {
     this.shown = applyOps(this.confirmed ?? EMPTY, this.pending.flatMap(({ ops }) => ops));
     this.events.onChange(this.shown);
@@ -278,6 +332,13 @@ export class LayoutSync {
     const before = this.confirmed;
     if (before && snapshot.revision < before.revision) return;
     this.confirmed = snapshot;
+    if (snapshot.resetRevision > this.resetRevision) {
+      this.resetRevision = snapshot.resetRevision;
+      if (before) {
+        this.pending = [];
+        this.events.onReset();
+      }
+    }
     if (!before) return;
     const foreign = changedKeys(before, snapshot);
     for (const op of committed?.ops ?? []) {

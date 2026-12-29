@@ -83,3 +83,13 @@ export function tileBlock(boxes: readonly TileBox[]): TileRect {
 export function tilesIn({ x, y, width, depth }: TileRect): { x: number; y: number }[] {
   return Array.from({ length: width * depth }, (_, i) => ({ x: x + (i % width), y: y + Math.floor(i / width) }));
 }
+
+export {
+  BAR_FRAME_BOUNDS,
+  distinctAssemblyRotations,
+  mountKindOf,
+  mountLevelsOf,
+  SUNLIT_MOUNT_TRACKS,
+  type MountKind,
+  type MountTrack,
+} from './mountTracks';

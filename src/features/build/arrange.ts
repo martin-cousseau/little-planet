@@ -1,4 +1,5 @@
 import { findAssembly, SUNLIT_LAYOUT, type Assembly } from '@/engine/layout/definitions';
+import { mountHostsOf, offsetOnMountHost } from '@/engine/layout/mounts';
 import {
   furnitureKey, objectKey, opKey, type FurniturePatch, type LayoutOp, type LayoutRotation, type ObjectOverride,
   type ObjectPosition,
@@ -27,9 +28,9 @@ export const rowOf = (layout: LayoutContents, key: string): LayoutPlacement | un
 const overrideOf = (layout: LayoutContents, objectId: string): ObjectOverride | undefined =>
   layout.objects.find(({ object_id }) => object_id === objectId);
 
-/** Whether players can move an object around the room. What hangs on a wall comes with a later phase. */
+/** Whether players can move an object around the room (floor, tabletop, and mounted fixtures). */
 export const isArrangeable = ({ movable, deletable, placement }: Assembly) =>
-  movable && deletable && (placement === 'floor' || placement === 'surface');
+  movable && deletable && (placement === 'floor' || placement === 'surface' || placement === 'mounted');
 
 /** The objects of the map that can be arranged and are there, wherever they stand. */
 export function objectsOnMap(layout: LayoutContents): Assembly[] {
@@ -73,8 +74,11 @@ interface Frame {
 function frameOf(layout: LayoutContents, key: string): Frame | null {
   const row = rowOf(layout, key);
   if (row) return { x: row.tile_x, y: row.tile_y, turned: row.rotation % 2 === 1 };
-  const top = layoutRoom(layoutEdits(layout)).tops?.find((one) => one.key === key);
-  return top ? { ...top.corner, turned: top.turned } : null;
+  const edits = layoutEdits(layout);
+  const top = layoutRoom(edits).tops?.find((one) => one.key === key);
+  if (top) return { ...top.corner, turned: top.turned };
+  const host = mountHostsOf(edits).find((one) => one.key === key);
+  return host ? { ...host.corner, turned: host.turned } : null;
 }
 
 const update = ({ id, layout_revision }: LayoutPlacement, patch: FurniturePatch): ArrangeOp =>
@@ -127,15 +131,17 @@ export function moveObject(layout: LayoutContents, objectId: string, position: O
 }
 
 /**
- * Puts away whatever stands on something. Objects that came with it on the default map are
- * left alone: they leave with it, and come back with it.
+ * Puts away whatever stands or hangs on something. Mounted children (pendants on the bar frame,
+ * art on the fireplace) always move to Stored atomically so they can be hung elsewhere; tabletop
+ * items that came with a table on the default map leave and return with it.
  */
 function unload(layout: LayoutContents, key: string): ArrangeOp[] {
   const { furniture, objects } = carriedBy(layout, key);
   return [
     ...furniture.map((row) => update(row, { stored: true })),
-    ...objects.filter((id) => overrideOf(layout, id)?.state === 'placed').map((objectId): ArrangeOp =>
-      ({ kind: 'object.store', objectId, baseRevision: revisionIn(layout, objectId) })),
+    ...objects
+      .filter((id) => overrideOf(layout, id)?.state === 'placed' || findAssembly(id)?.placement === 'mounted')
+      .map((objectId): ArrangeOp => ({ kind: 'object.store', objectId, baseRevision: revisionIn(layout, objectId) })),
   ];
 }
 
@@ -170,7 +176,17 @@ export function positionOf(layout: LayoutContents, objectId: string): ObjectPosi
   }
   const host = hostOf(layout, objectId);
   if (host === null) return homePosition(objectId);
-  const { tops = [], things = [] } = layoutRoom(layoutEdits(layout));
+  const edits = layoutEdits(layout);
+  if (findAssembly(objectId)?.placement === 'mounted') {
+    const mountHost = mountHostsOf(edits).find(({ key }) => key === host);
+    const { segments, props } = arrangeLevel(edits);
+    const member = findAssembly(objectId)?.members[0];
+    const part = [...segments, ...props].find(({ id }) => id === member);
+    return mountHost && part
+      ? { level_id: mountHost.levelId, ...offsetOnMountHost(mountHost, { x: part.tileX, y: part.tileY }), rotation: 0, host_key: host }
+      : null;
+  }
+  const { tops = [], things = [] } = layoutRoom(edits);
   const top = tops.find(({ key }) => key === host);
   const box = things.find(({ key }) => key === objectKey(objectId));
   return top && box

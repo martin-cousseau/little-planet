@@ -1,7 +1,7 @@
 -- ============================================================================
 -- supabase/tests/world_layouts.sql
--- Rollback-only PostgreSQL verification suite for LIT-157 and LIT-161 (migrations
--- 020 and 023).
+-- Rollback-only PostgreSQL verification suite for LIT-157, LIT-161 and LIT-162 (migrations
+-- 020, 023 and 024).
 --
 -- Usage:
 --   psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f supabase/tests/world_layouts.sql
@@ -135,7 +135,7 @@ begin
     'clients cannot write world_placements.' || c.name)
   from unnest(array['layout_revision', 'level_id', 'host_key', 'host_x', 'host_y', 'stored']) as c (name);
 
-  -- Only the three entry points are open, and only to players.
+  -- Only the four entry points are open, and only to players.
   for r in
     select p.oid, p.proname, p.prosecdef, p.proconfig
     from pg_proc p
@@ -144,17 +144,17 @@ begin
         'bump_world_layout', 'world_layout_snapshot', 'authorize_world_layout', 'lock_world_layout',
         'assert_world_layout_hosts', 'layout_op_number', 'layout_op_text', 'protect_layout_tombstone',
         'reject_deleted_layout_object', 'reject_reserved_catalog_item', 'track_direct_world_placement',
-        'get_world_layout', 'apply_world_layout_ops', 'delete_layout_object_permanently'])
+        'get_world_layout', 'apply_world_layout_ops', 'delete_layout_object_permanently', 'reset_world_layout'])
   loop
     v_n := coalesce(v_n, 0) + 1;
     perform pg_temp.verify(r.proconfig @> array['search_path=""'], r.proname || ' locks its search_path');
     perform pg_temp.verify(not has_function_privilege('anon', r.oid, 'EXECUTE'), r.proname || ' is closed to anon');
     perform pg_temp.verify(
       has_function_privilege('authenticated', r.oid, 'EXECUTE')
-        = (r.proname in ('get_world_layout', 'apply_world_layout_ops', 'delete_layout_object_permanently')),
+        = (r.proname in ('get_world_layout', 'apply_world_layout_ops', 'delete_layout_object_permanently', 'reset_world_layout')),
       r.proname || ' has the expected grant');
   end loop;
-  perform pg_temp.verify(v_n = 17, 'every function was looked at');
+  perform pg_temp.verify(v_n = 18, 'every function was looked at');
   perform pg_temp.verify(not has_function_privilege('service_role',
     'public.delete_layout_object_permanently(uuid, text, bigint, text[], uuid)', 'EXECUTE'),
     'not even the service role can delete forever');
@@ -647,6 +647,11 @@ declare
   v_other_space uuid := gen_random_uuid();
   v_world uuid := gen_random_uuid();
   v_quiet_world uuid := gen_random_uuid();
+  v_reset uuid := gen_random_uuid();
+  v_pin uuid := gen_random_uuid();
+  v_item uuid := gen_random_uuid();
+  v_sql text;
+  v_before jsonb;
   v_plain_world uuid := gen_random_uuid();
   c_layout constant text := 'sunlit-conservatory-coffee-loft';
   v_tea uuid := gen_random_uuid();
@@ -754,6 +759,62 @@ begin
   perform pg_temp.verify(r.error is null
     and (select (count(*), max(revision)) = (200, 1001::bigint) from public.world_layout_commits where world_id = v_world),
     'the newest 200 receipts are kept');
+
+  -- Reset is owner-only, even for an authenticated anonymous account.
+  perform pg_temp.verify(not has_function_privilege('service_role',
+    'public.reset_world_layout(uuid, uuid)', 'EXECUTE'), 'service role cannot reset');
+  v_sql := format('select public.reset_world_layout(%L, %L)', v_world, v_reset);
+  perform pg_temp.verify((pg_temp.act(v_member, v_sql)).error = 'LAYOUT_OWNER_REQUIRED'
+    and (pg_temp.act(v_outsider, v_sql)).error = 'LAYOUT_OWNER_REQUIRED'
+    and (pg_temp.act(v_owner, v_sql, 'authenticated', true)).error = 'LAYOUT_OWNER_REQUIRED'
+    and (pg_temp.act(null, v_sql, 'anon')).error like 'permission denied%', 'reset access');
+  perform pg_temp.verify((pg_temp.act(v_owner, format('select public.reset_world_layout(%L, null)', v_world))).error
+    = 'INVALID_LAYOUT_INPUT', 'reset requires a mutation id');
+
+  -- A member can see the pin but cannot move it. Its author still can.
+  select * into r from pg_temp.act(v_owner, format(
+    'insert into public.map_pinned_notes(id, space_id, user_id, world_x, world_y, text) values (%L,%L,%L,1,2,%L) returning id',
+    v_pin, v_space, v_owner, 'test'));
+  perform pg_temp.verify(r.error is null, 'create pin: ' || r.error);
+  perform pg_temp.verify((pg_temp.act(v_member, format(
+    'select count(*) from public.map_pinned_notes where id = %L', v_pin))).result = '1', 'partner sees pin');
+  select * into r from pg_temp.act(v_member, format(
+    'update public.map_pinned_notes set world_x=3, world_y=4 where id=%L returning id', v_pin));
+  perform pg_temp.verify(r.error is null and r.result is null and exists (
+    select 1 from public.map_pinned_notes where id=v_pin and world_x=1 and world_y=2), 'partner cannot move pin');
+  perform pg_temp.verify((pg_temp.act(v_owner, format(
+    'update public.map_pinned_notes set world_x=3, world_y=4 where id=%L returning id', v_pin))).result = v_pin::text,
+    'author can move pin');
+
+  v_before := public.world_layout_snapshot(v_quiet_world);
+  select * into r from pg_temp.act(v_member, pg_temp.commit_sql(v_world, 1001,
+    jsonb_build_array(pg_temp.insert_op(v_item, 12, 20))));
+  perform pg_temp.verify(r.error is null, 'place before reset: ' || r.error);
+  select layout_revision into v_rev from public.world_placements where id = v_vase;
+  select * into r from pg_temp.act(v_owner, v_sql);
+  perform pg_temp.verify(r.error is null, 'reset: ' || r.error);
+  v_json := r.result::jsonb;
+  perform pg_temp.verify(v_json @> '{"revision":1003,"reset_revision":1003,"committed_revision":1003}'
+    and public.world_layout_snapshot(v_quiet_world) = v_before, 'only one world advances');
+  perform pg_temp.verify(v_json -> 'deleted_object_ids' @> '["floor_lamp","coffee_table","round_table","test_round_v2"]'
+    and not exists (select 1 from public.world_object_overrides where world_id=v_world
+      and object_id in ('coffee_table','test_round_v2','floor_lamp')), 'tombstones survive reset');
+  perform pg_temp.verify(v_json -> 'objects' @> '[{"object_id":"coffee_table_tea","state":"stored"},
+    {"object_id":"sofa","state":"default","revision":1003},{"object_id":"square_chair_b","revision":1003}]',
+    'restore originals, keep orphans stored and stamp previously untouched objects');
+  perform pg_temp.verify((select stored and layout_revision=1003 and host_key is null
+      from public.world_placements where id=v_item)
+    and (select stored and layout_revision=v_rev from public.world_placements where id=v_vase),
+    'newly stored furniture advances and already stored furniture stays unchanged');
+  perform pg_temp.verify((pg_temp.act(v_member, pg_temp.delete_sql(v_world, 'square_chair_b', 0, '{}'))).error
+    = 'LAYOUT_CONFLICT', 'pre-reset confirmation cannot delete untouched object');
+  perform pg_temp.verify((pg_temp.act(v_owner, pg_temp.commit_sql(v_world, 1003,
+    '[{"op":"object.store","object_id":"sofa"}]', v_reset))).error = 'LAYOUT_MUTATION_REUSED', 'cannot reuse reset receipt');
+  perform pg_temp.verify((pg_temp.act(v_member, pg_temp.commit_sql(v_world, 1003,
+    '[{"op":"object.store","object_id":"sofa"}]'))).error is null, 'partner edits after reset');
+  select * into r from pg_temp.act(v_owner, v_sql);
+  perform pg_temp.verify(r.result::jsonb @> '{"revision":1004,"committed_revision":1003,"reset_revision":1003,
+    "objects":[{"object_id":"sofa","state":"stored"}]}', 'retry preserves subsequent edits');
 
   raise notice 'ALL WORLD_LAYOUTS_SQL_ASSERTIONS_PASSED';
 end;

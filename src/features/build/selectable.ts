@@ -55,17 +55,18 @@ function ofFurniture(row: LayoutPlacement, item: CatalogItem, zIndex: number): S
 }
 
 function ofObject(
-  layout: LayoutContents, { id, label, placement }: Assembly, parts: readonly MapObjectPlacement[], zIndex: number,
+  layout: LayoutContents, { id, label, placement, host }: Assembly, parts: readonly MapObjectPlacement[], zIndex: number,
 ): Selectable {
   const box = parts.map(({ aabb }) => aabb).reduce((a, b) => ({
     xMin: Math.min(a.xMin, b.xMin), xMax: Math.max(a.xMax, b.xMax),
     yMin: Math.min(a.yMin, b.yMin), yMax: Math.max(a.yMax, b.yMax),
     zMin: Math.min(a.zMin, b.zMin), zMax: Math.max(a.zMax, b.zMax),
   }));
-  const small = placement === 'surface';
-  const position = small ? null : positionOf(layout, id);
+  const small = placement === 'surface' || (placement === 'mounted' && host !== undefined);
+  const position = placement === 'floor' ? positionOf(layout, id) : null;
   const outline = position && outlineOf(id, position.rotation);
   // On the floor it takes whole tiles, and is drawn somewhere in the middle of them.
+  // Surface and mounted fixtures place their ring directly around their elevated box.
   const foot = position && outline
     ? { x: position.pos_x, y: position.pos_y, z: levelElevation(position.level_id), width: outline.width, depth: outline.depth }
     : { x: box.xMin, y: box.yMin, z: box.zMin, width: box.xMax - box.xMin, depth: box.yMax - box.yMin };
@@ -77,7 +78,7 @@ function ofObject(
     key: objectKey(id), label, zIndex, small, origin: worldToScreen(foot, WORLD_PIXELS),
     bounds: projectAABBToScreenBounds(fromCorner(box), WORLD_PIXELS),
     hit: parts.map(({ aabb }) => boxPath(fromCorner(aabb))).join(''),
-    ring: footprintPath(foot.width, foot.depth, Math.min(RING_INSET, foot.width / 4)), middle: middleOf(box),
+    ring: footprintPath(foot.width, foot.depth, Math.min(RING_INSET, foot.width / 4, foot.depth / 4)), middle: middleOf(box),
   };
 }
 

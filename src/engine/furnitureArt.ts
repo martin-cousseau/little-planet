@@ -152,13 +152,14 @@ export function resolveFurnitureTint(
   rawSprite: SpriteImage | null | undefined,
   tintCache: Map<string, FurnitureTintEntry>,
   canvasFactory: typeof createCanvas = createCanvas,
+  spriteKeySuffix = '',
 ): { sprite: SpriteImage | null | undefined; cssFilter?: string } {
   if (!rawSprite) return { sprite: rawSprite };
   const adj = variantColorAdjust(catalogItem, variant);
   if (!adj) return { sprite: rawSprite };
 
   const variantId = findVariant(catalogItem, variant).id;
-  const key = `${catalogItem.id}:${variantId}`;
+  const key = `${catalogItem.id}:${variantId}${spriteKeySuffix}`;
   const cached = tintCache.get(key);
   if (cached && cached.source === rawSprite) {
     return { sprite: cached.sprite, cssFilter: cached.cssFilter };
@@ -293,16 +294,18 @@ export function buildFurnitureDrawable(
   const entity: FurniturePlacement = { ...sourceEntity };
   const catalogItem = findCatalogItem(entity.catalogId);
   const spec = catalogItem ? FURNITURE_SPRITE_SPECS[catalogItem.id] : FURNITURE_SPRITE_SPECS[entity.catalogId];
-  const spriteUrl = entity.spriteUrl ?? spec?.src;
+  const rotation = degreesToRotation(entity.rotation);
+  const layout = catalogItem && spec ? furnitureSpriteLayout(catalogItem, rotation) : undefined;
+  const spriteUrl = entity.spriteUrl ?? layout?.src ?? spec?.src;
   const rawSprite = lookupImage(spriteUrl);
 
-  let layout: FurnitureSpriteLayout | undefined;
   let sprite: SpriteImage | null | undefined = rawSprite;
   let cssFilter: string | undefined;
 
-  if (catalogItem && spec) {
-    layout = furnitureSpriteLayout(catalogItem, degreesToRotation(entity.rotation));
-    const resolved = resolveFurnitureTint(catalogItem, entity.variant, rawSprite, tintCache, canvasFactory);
+  if (catalogItem && layout) {
+    const resolved = resolveFurnitureTint(
+      catalogItem, entity.variant, rawSprite, tintCache, canvasFactory, layout.rear ? ':rear' : '',
+    );
     sprite = resolved.sprite;
     cssFilter = resolved.cssFilter;
   }

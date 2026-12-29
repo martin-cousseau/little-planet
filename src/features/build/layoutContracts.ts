@@ -52,7 +52,7 @@ const requestOpSchema = z.discriminatedUnion('kind', [
 export type LayoutRequestOp = z.infer<typeof requestOpSchema>;
 
 export const layoutRequestSchema = z.discriminatedUnion('action', [
-  z.strictObject({ action: z.literal('snapshot'), worldId: uuid }),
+  z.strictObject({ action: z.literal('snapshot'), worldId: uuid, mutationId: uuid.optional() }),
   z.strictObject({
     action: z.literal('commit'),
     worldId: uuid,
@@ -61,8 +61,15 @@ export const layoutRequestSchema = z.discriminatedUnion('action', [
     baseVersion: z.int().positive(),
     ops: z.array(requestOpSchema).min(1).max(MAX_LAYOUT_OPS),
   }),
+  z.strictObject({
+    action: z.literal('reset'),
+    worldId: uuid,
+    mutationId: uuid,
+    baseVersion: z.int().positive(),
+  }),
 ]);
 export type LayoutCommitRequest = Extract<z.infer<typeof layoutRequestSchema>, { action: 'commit' }>;
+export type LayoutResetRequest = Extract<z.infer<typeof layoutRequestSchema>, { action: 'reset' }>;
 
 /** All the furniture that a world holds, and more objects than the map has. */
 const MAX_CHILD_KEYS = 1000;
@@ -121,6 +128,7 @@ export const layoutSnapshotSchema = z.object({
   layoutId: z.string(),
   baseVersion: z.int().positive(),
   revision,
+  resetRevision: revision.default(0),
   furniture: z.array(layoutPlacementSchema),
   objects: z.array(objectSchema),
   deletedObjectIds: z.array(z.string()),
@@ -130,7 +138,7 @@ export const layoutSnapshotSchema = z.object({
 export type LayoutSnapshot = z.infer<typeof layoutSnapshotSchema>;
 
 export const REFUSAL_REASONS = [
-  'outside', 'stairs', 'blocked', 'uneven', 'occupied', 'landing', 'cutoff', 'surface', 'carrying', 'unknown',
+  'outside', 'stairs', 'blocked', 'uneven', 'occupied', 'landing', 'cutoff', 'surface', 'mount', 'carrying', 'unknown',
 ] as const;
 export type RefusalReason = (typeof REFUSAL_REASONS)[number];
 
@@ -147,6 +155,7 @@ export type LayoutRejection = z.infer<typeof layoutRejectionSchema>;
 export type LayoutErrorCode =
   | 'AUTH_REQUIRED'
   | 'SPACE_FORBIDDEN'
+  | 'LAYOUT_OWNER_REQUIRED'
   | 'SUPABASE_NOT_CONFIGURED'
   | 'INVALID_LAYOUT_INPUT'
   | 'LAYOUT_NOT_AVAILABLE'

@@ -1,4 +1,5 @@
-import { findAssembly } from '@/engine/layout/definitions';
+import { findAssembly, SUNLIT_LAYOUT } from '@/engine/layout/definitions';
+import { mountHostsOf } from '@/engine/layout/mounts';
 import {
   applyOps, furnitureKey, objectKey, type FurnitureGeometry, type FurniturePatch, type LayoutOp, type LayoutState,
   type ObjectPosition,
@@ -26,6 +27,7 @@ export const REFUSALS: Record<RefusalReason, string> = {
   landing: 'The way to the stairs has to stay clear.',
   cutoff: 'Nobody could get past it there.',
   surface: 'This needs room on a table.',
+  mount: 'This has to hang on a wall or mount.',
   carrying: 'Something is standing on this. Move that first.',
   unknown: 'This can’t be changed here.',
 };
@@ -120,8 +122,8 @@ function draftOp(layout: LayoutContents, op: LayoutRequestOp): Op | null {
     }
     default: {
       const assembly = findAssembly(op.objectId);
-      // Edges, structure and what hangs on a wall come with a later phase.
-      const known = assembly?.movable && assembly.deletable && ['floor', 'surface'].includes(assembly.placement);
+      // Edges and structure come with later phases.
+      const known = assembly?.movable && assembly.deletable && ['floor', 'surface', 'mounted'].includes(assembly.placement);
       return known && !layout.deletedObjectIds.includes(op.objectId) ? op : null;
     }
   }
@@ -133,11 +135,15 @@ const isColor = (item: CatalogItem | undefined, variant: string | null | undefin
 const keyOf = (op: LayoutRequestOp) =>
   (op.kind === 'furniture.insert' ? furnitureKey(op.item.id) : 'id' in op ? furnitureKey(op.id) : objectKey(op.objectId));
 
-/** Whether something of the map stands where its host would have to be. */
+/** Whether something of the map stands or hangs where its host would have to be. */
 function lostHost(edits: LayoutEdits, placements: readonly Placed[], objectId: string): boolean {
   const edit = edits.objects.find(({ object_id }) => object_id === objectId);
   if (edit?.state !== 'placed' || edit.host_key === null) return false;
-  return ![...(layoutRoom(edits).tops ?? []), ...furnitureTops(placements)].some(({ key }) => key === edit.host_key);
+  return ![
+    ...(layoutRoom(edits).tops ?? []),
+    ...mountHostsOf(edits),
+    ...furnitureTops(placements),
+  ].some(({ key }) => key === edit.host_key);
 }
 
 /**
@@ -182,6 +188,17 @@ export function planLayoutOps(layout: LayoutContents, ops: readonly LayoutReques
     if (op.kind !== 'object.set' && op.kind !== 'object.default') continue;
     const wrong = checkObject(edits, op.objectId, around);
     if (wrong) return { ok: false, key: objectKey(op.objectId), reason: wrong.problem };
+  }
+
+  // The resolver carries children without writing a separate op for them.
+  // Check their final geometry, including a child reattached to a new host.
+  for (const child of SUNLIT_LAYOUT.assemblies) {
+    if (child.placement !== 'mounted' || edits.deletedObjectIds.includes(child.id)) continue;
+    const edit = edits.objects.find((row) => row.object_id === child.id);
+    const host = edit?.state === 'placed' ? edit.host_key : child.host && objectKey(child.host);
+    if (!host || !touched.has(host) || edit?.state === 'stored') continue;
+    const wrong = checkObject(edits, child.id, around);
+    if (wrong) return { ok: false, key: objectKey(child.id), reason: wrong.problem };
   }
 
   // A new color moves nothing.
@@ -238,8 +255,12 @@ function toSqlOps(
     case 'furniture.delete': return [{ op: op.kind, id: op.id }];
     case 'object.set': {
       const { level_id, pos_x, pos_y, rotation, host_key } = op.position;
-      // The floor of a table is that of whatever stands on it.
-      const host = host_key && [...(layoutRoom(edits).tops ?? []), ...furnitureTops(rows)].find(({ key }) => key === host_key);
+      // The floor of a host is that of whatever stands or hangs on it.
+      const host = host_key && [
+        ...(layoutRoom(edits).tops ?? []),
+        ...mountHostsOf(edits),
+        ...furnitureTops(rows),
+      ].find(({ key }) => key === host_key);
       return [{
         op: op.kind, object_id: op.objectId, level_id: host ? host.levelId : level_id, pos_x, pos_y, rotation, host_key,
       }];

@@ -1,6 +1,7 @@
 import type { Direction8 } from '../types';
 import type { SunlitHubLevel } from '../sunlitHubLevel';
 import type { Assembly, LayoutDefinitions } from './definitions';
+import { mountTrackRise } from './mountTracks';
 import { takenBy, tileBlock, type TileBox, type TileRect } from './occupancy';
 import type { LayoutState, ObjectOverride, ObjectPosition } from './ops';
 
@@ -205,15 +206,19 @@ class Placer {
   /** A place that this map does not have says nothing. Then the default is as good as any. */
   private moved(assembly: Assembly, position: ObjectPosition): Placing | null | 'nowhere' {
     const parts = this.map.partsOf(assembly);
-    // Until art of the back exists (LIT-162), a half turn looks like none.
     const turned = assembly.rotations.includes(position.rotation) && position.rotation % 2 === 1;
     if (position.host_key === null) {
       if (!this.map.hasTile(position)) return 'nowhere';
-      // Whatever stood on a table is on the floor now.
-      const rise = assembly.placement === 'surface' ? -(parts[0]?.zOffset ?? 0) : 0;
+      const block = this.map.blockOf(assembly);
+      // Whatever stood on a table is on the floor now; mounted fixtures adapt to their track height.
+      const rise = assembly.placement === 'surface'
+        ? -(parts[0]?.zOffset ?? 0)
+        : assembly.placement === 'mounted'
+          ? mountTrackRise(assembly, block, parts, position)
+          : 0;
       const to = { x: position.pos_x, y: position.pos_y };
       return {
-        moves: [{ from: this.map.blockOf(assembly), to, turned }], levelId: position.level_id, rise, group: assembly.id,
+        moves: [{ from: block, to, turned }], levelId: position.level_id, rise, group: assembly.id,
       };
     }
     const host = this.hostOf(assembly, position.host_key);
@@ -221,9 +226,12 @@ class Placer {
     if (position.pos_x >= host.width * 2 || position.pos_y >= host.depth * 2) return 'nowhere';
     const from = { x: Math.min(...parts.map((part) => part.tileX)), y: Math.min(...parts.map((part) => part.tileY)) };
     const to = { x: host.x + position.pos_x / 2, y: host.y + position.pos_y / 2 };
+    const rise = assembly.placement === 'mounted'
+      ? host.rise
+      : host.surface - (parts[0]?.zOffset ?? 0);
     return {
       moves: [{ from, to, turned }, ...host.moves], levelId: host.levelId,
-      rise: host.surface - (parts[0]?.zOffset ?? 0), group: `${assembly.id}@${position.host_key}`, hostId: host.spriteId,
+      rise, group: `${assembly.id}@${position.host_key}`, hostId: host.spriteId,
     };
   }
 
@@ -234,15 +242,18 @@ class Placer {
       const host = this.furniture.get(id);
       if (!host) return null;
       const corner = { x: host.x, y: host.y };
-      return { ...host, moves: [{ from: corner, to: corner, turned: host.turned }], spriteId: furnitureSpriteId(id) };
+      return { ...host, rise: 0, moves: [{ from: corner, to: corner, turned: host.turned }], spriteId: furnitureSpriteId(id) };
     }
     const host = this.map.assemblies.get(id);
     const placing = host && host !== assembly && host.host === undefined ? this.placingOf(host) : null;
     if (!host || !placing) return null;
-    const [part] = this.map.partsOf(host);
+    const hostParts = this.map.partsOf(host);
+    const [part] = hostParts;
+    const ownParent = this.map.partsOf(assembly)[0]?.parentId;
+    const spriteId = ownParent && host.members.includes(ownParent) ? ownParent : part?.id;
     return {
-      ...this.map.blockOf(host), moves: placing.moves, levelId: placing.levelId,
-      surface: placing.rise + (host.surface ?? part?.footprint.height ?? 0), spriteId: part?.id,
+      ...this.map.blockOf(host), moves: placing.moves, levelId: placing.levelId, rise: placing.rise,
+      surface: placing.rise + (host.surface ?? part?.footprint.height ?? 0), spriteId,
     };
   }
 }

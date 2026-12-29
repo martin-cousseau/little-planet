@@ -14,6 +14,8 @@ import { hostSpriteId, rotatedSize } from './placement';
  */
 export interface FurnitureSpriteSpec {
   readonly src: `/assets/furniture/${string}.png`;
+  /** Optional distinct rear-view sprite rendered on rotations 2 and 3 (3 is horizontally mirrored). */
+  readonly rearSrc?: `/assets/furniture/${string}.${'png' | 'webp'}`;
   /** Exact PNG pixel width on disk, used for synchronous aspect-ratio layout. */
   readonly nativeWidth: number;
   /** Exact PNG pixel height on disk, used for synchronous aspect-ratio layout. */
@@ -224,6 +226,10 @@ export const FURNITURE_SPRITE_SPECS: Readonly<Record<string, FurnitureSpriteSpec
 
 export interface FurnitureSpriteLayout {
   spec: FurnitureSpriteSpec;
+  /** Resolved sprite URL for this rotation (uses `spec.rearSrc` on rotations 2 & 3 when present). */
+  src: string;
+  /** True when rendering `spec.rearSrc` on rotations 2 & 3. */
+  rear: boolean;
   /** Top-left x of the sprite box in world pixels relative to the footprint's back corner. */
   left: number;
   /** Top-left y of the sprite box in world pixels relative to the footprint's back corner. */
@@ -263,6 +269,19 @@ export function getFurnitureSpriteSpec(catalogId: string): FurnitureSpriteSpec {
   return spec;
 }
 
+/** Distinct legal rotations for a catalog item (4 when a distinct rear view exists, otherwise 2). */
+export function catalogDistinctFacings(catalogId: string): readonly Rotation[] {
+  const spec = FURNITURE_SPRITE_SPECS[catalogId];
+  return spec?.rearSrc && spec.rearSrc !== spec.src ? [0, 1, 2, 3] : [0, 1];
+}
+
+/** Sprite URL for a catalog item at a given rotation (uses `rearSrc` on rotations 2 & 3 when available). */
+export function furnitureSpriteUrl(catalogId: string, rotation: Rotation = 0): string | undefined {
+  const spec = FURNITURE_SPRITE_SPECS[catalogId];
+  if (!spec) return undefined;
+  return rotation >= 2 && spec.rearSrc ? spec.rearSrc : spec.src;
+}
+
 /**
  * Computes the world-pixel box of a furniture sprite relative to the footprint's
  * back corner `(0, 0)`.
@@ -282,6 +301,8 @@ export function furnitureSpriteLayout(
   const diamondHeight = (footprintWidth + footprintDepth) * (TILE_HEIGHT / 2);
   const centerX = (footprintWidth - footprintDepth) * (TILE_WIDTH / 4);
   const flipped = isMirroredRotation(rotation);
+  const rear = rotation >= 2 && Boolean(spec.rearSrc);
+  const src = rear ? spec.rearSrc! : spec.src;
 
   const width = diamondWidth * spec.widthScale;
   const height = width * (spec.nativeHeight / spec.nativeWidth);
@@ -295,6 +316,8 @@ export function furnitureSpriteLayout(
 
   return {
     spec,
+    src,
+    rear,
     left: round2(left),
     top: round2(top),
     width: round2(width),
@@ -373,9 +396,9 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-/** All 24 Gemini NB3 furniture sprite URLs to preload on scene load. */
-export const FURNITURE_NB3_PRELOAD_URLS: readonly string[] = Object.values(FURNITURE_SPRITE_SPECS).map(
-  (spec) => spec.src,
+/** All Gemini NB3 furniture sprite URLs (including any rear views) to preload on scene load. */
+export const FURNITURE_NB3_PRELOAD_URLS: readonly string[] = Object.values(FURNITURE_SPRITE_SPECS).flatMap(
+  (spec) => (spec.rearSrc ? [spec.src, spec.rearSrc] : [spec.src]),
 );
 
 const ROTATION_DEGREES: Record<Rotation, 0 | 90 | 180 | 270> = {
@@ -399,7 +422,6 @@ export function toEngineFurniture(
   for (const row of placements) {
     const item = findCatalogItem(row.catalog_item_id);
     if (!item) continue;
-    const spec = FURNITURE_SPRITE_SPECS[item.id];
     result.push({
       id: row.id,
       parentId: hostSpriteId(row.host_key),
@@ -415,7 +437,7 @@ export function toEngineFurniture(
       stackable: item.stackable,
       walkable: item.layer === 'floor',
       stackableSurfaceZ: item.surface !== undefined ? row.elevation + item.surface : undefined,
-      spriteUrl: spec?.src,
+      spriteUrl: furnitureSpriteUrl(item.id, row.rotation),
       layer: item.layer === 'floor' ? 'floor_decal' : 'world',
     });
   }

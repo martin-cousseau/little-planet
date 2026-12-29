@@ -16,8 +16,8 @@ async function call(body: { worldId: string } & Record<string, unknown>, method:
   return parsed.data;
 }
 
-export function fetchLayoutSnapshot(worldId: string): Promise<LayoutSnapshot> {
-  return call({ action: 'snapshot', worldId });
+export function fetchLayoutSnapshot(worldId: string, mutationId?: string): Promise<LayoutSnapshot> {
+  return call({ action: 'snapshot', worldId, mutationId });
 }
 
 /** Safe to repeat with the same mutation id: it is applied at most once. */
@@ -42,6 +42,14 @@ export function deleteLayoutObject(
     worldId, mutationId, baseVersion: SUNLIT_LAYOUT.version, objectId,
     expectedObjectRevision: revision, expectedChildKeys: childKeys,
   }, 'DELETE');
+}
+
+/**
+ * Resets one world back to its default map (space owner only). Catalog furniture moves
+ * to Stored; permanently deleted objects stay deleted forever.
+ */
+export function resetLayout(worldId: string, mutationId: string): Promise<LayoutSnapshot> {
+  return call({ action: 'reset', worldId, mutationId, baseVersion: SUNLIT_LAYOUT.version });
 }
 
 /** Why the server turned an edit down, or null if it failed for another reason. */

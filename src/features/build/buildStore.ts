@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type { ScreenPoint, WorldPoint } from '@/engine/isoMath';
 import { findAssembly } from '@/engine/layout/definitions';
+import { mountHostsOf, mountLevelsOf, pointOnMountHost } from '@/engine/layout/mounts';
 import {
   furnitureKey, invertOps, objectKey, opKey, rebaseOps, revisionOf, withBaseRevision,
 } from '@/engine/layout/ops';
@@ -20,7 +21,7 @@ import {
   centerTile, DEFAULT_LEVEL, levelCenter, levelForTile, nearestFit, nextFacing, previewPlacement, topsIn,
   turnedOrigin, type PlacementPreview,
 } from './buildGrid';
-import { isFine, isMapItem, mapItem, type BuildItem } from './buildItem';
+import { canRotateItem, isFine, isMapItem, mapItem, normalizeFacing, type BuildItem } from './buildItem';
 import { findCatalogItem, findVariant, type Rotation } from './catalog';
 import {
   draftPlacement, planLayoutOps, REFUSALS, visibleFurniture, withGeometry, type LayoutContents,
@@ -57,6 +58,14 @@ export interface DeletionQuestion {
   /** Why the player is asked again, or what has gone wrong. */
   problem: string | null;
   /** Goes up whenever the player is asked anew. */
+  round: number;
+}
+
+/** A confirmation dialog waiting to reset the room back to its default layout (owner only). */
+export interface ResetQuestion {
+  mutationId: string;
+  status: 'ready' | 'resetting' | 'offline' | 'preview';
+  problem: string | null;
   round: number;
 }
 
@@ -103,6 +112,7 @@ interface BuildState {
   /** Why the last tap did nothing, or what could not be saved. */
   notice: string | null;
   deletion: DeletionQuestion | null;
+  resetPrompt: ResetQuestion | null;
 }
 
 interface BuildActions {
@@ -154,6 +164,14 @@ interface BuildActions {
   cancelDeletion: () => void;
   /** Puts it away instead, which can be undone. */
   storeInstead: () => boolean;
+  /** Opens the owner-only room reset confirmation dialog. */
+  askToReset: () => boolean;
+  /** Updates offline/preview availability for the open reset dialog. */
+  recheckReset: () => void;
+  /** Resets the room to default (owner-only on server; tombstones are never revived). */
+  confirmReset: () => Promise<boolean>;
+  /** Closes the reset confirmation dialog unless a reset is in flight. */
+  cancelReset: () => void;
   undo: () => boolean;
   redo: () => boolean;
   setNotice: (notice: string | null) => void;
@@ -296,6 +314,7 @@ function initialState(): BuildState {
     redoStack: [],
     notice: null,
     deletion: null,
+    resetPrompt: null,
   };
 }
 
@@ -334,6 +353,9 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
           ...(lost !== undefined && { ...EMPTY_HAND, selectedKey: null, level: homeLevel }),
           ...(known !== undefined && !own && { notice: `“${labelOf(known)}” was just deleted forever.` }),
         };
+      }),
+      onReset: () => set({
+        ...NOTHING_CHOSEN, undoStack: [], redoStack: [], deletion: null, resetPrompt: null,
       }),
       onForeignChange: (keys) => set((state) => {
         const untouched = ({ ops }: HistoryStep) => !ops.some((op) => keys.has(opKey(op)));
@@ -400,20 +422,28 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
     return false;
   }
 
-  /** The way that something faces, whichever way the table that it stands on was turned. */
+  /** The way that something faces, whichever way its host was turned. */
   function facingOf(key: string): Rotation {
     const { layout } = get();
+    const held = itemOf(layout, key)?.item;
     const row = rowOf(layout, key);
-    if (row) return (row.rotation % 2) as Rotation;
+    if (row) return normalizeFacing(row.rotation, held);
     const position = positionOf(layout, key.slice(2));
     if (!position) return 0;
     const top = topOf(position.host_key);
-    return ((top?.turned ? turnedBack(position.rotation) : position.rotation) % 2) as Rotation;
+    const mountHost = top ? undefined : mountHostOf(position.host_key);
+    const hostTurned = top?.turned ?? mountHost?.turned ?? false;
+    return normalizeFacing(hostTurned ? turnedBack(position.rotation) : position.rotation, held);
   }
 
   function topOf(key: string | null) {
     const { layout, placements } = get();
     return key === null ? undefined : topsIn(layoutRoom(layoutEdits(layout)), placements).find((top) => top.key === key);
+  }
+
+  function mountHostOf(key: string | null) {
+    const { layout } = get();
+    return key === null ? undefined : mountHostsOf(layoutEdits(layout)).find((host) => host.key === key);
   }
 
   /** The back corner of something on the map, on whole or half tiles. */
@@ -424,7 +454,10 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
     const position = positionOf(layout, key.slice(2));
     if (!position) return null;
     const top = topOf(position.host_key);
-    return top ? pointOn(top, position) : { x: position.pos_x, y: position.pos_y };
+    if (top) return pointOn(top, position);
+    const mountHost = mountHostOf(position.host_key);
+    if (mountHost) return pointOnMountHost(mountHost, position);
+    return { x: position.pos_x, y: position.pos_y };
   }
 
   /** The edit that puts the selected item on a spot, or undefined if it is there already. */
@@ -507,9 +540,15 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
     },
 
     enter: (level = DEFAULT_LEVEL) =>
-      set({ ...NOTHING_CHOSEN, buildModeActive: true, level, homeLevel: level, undoStack: [], redoStack: [], notice: null, deletion: null }),
+      set({
+        ...NOTHING_CHOSEN, buildModeActive: true, level, homeLevel: level,
+        undoStack: [], redoStack: [], notice: null, deletion: null, resetPrompt: null,
+      }),
 
-    done: () => set({ ...NOTHING_CHOSEN, buildModeActive: false, undoStack: [], redoStack: [], notice: null, deletion: null }),
+    done: () => set({
+      ...NOTHING_CHOSEN, buildModeActive: false, undoStack: [], redoStack: [],
+      notice: null, deletion: null, resetPrompt: null,
+    }),
 
     cancel() {
       let undone = false;
@@ -558,9 +597,22 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
     },
 
     takeStored: (key) =>
-      set(({ layout }) => {
-        if (!itemOf(layout, key) || levelOf(layout, key) !== null) return {};
-        return { ...NOTHING_CHOSEN, selectedKey: key, moving: true, rotation: facingOf(key), notice: null };
+      set(({ layout, level, homeLevel }) => {
+        const found = itemOf(layout, key);
+        if (!found || levelOf(layout, key) !== null) return {};
+        let targetLevel = level;
+        let targetHome = homeLevel;
+        if (isMapItem(found.item) && found.item.mounted) {
+          const levels = mountLevelsOf(found.item.objectId);
+          if (levels.length > 0 && !levels.includes(level)) {
+            targetLevel = levels[0]!;
+            targetHome = levels[0]!;
+          }
+        }
+        return {
+          ...NOTHING_CHOSEN, selectedKey: key, moving: true, rotation: facingOf(key),
+          level: targetLevel, homeLevel: targetHome, notice: null,
+        };
       }),
 
     setLevel(level) {
@@ -674,7 +726,9 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
       const { aim, layout, selectedKey: key } = get();
       const hand = handOf(get());
       if (hand) {
-        const rotation = nextFacing(hand.rotation);
+        if (!canRotateItem(hand.item)) return false;
+        const rotation = nextFacing(hand.rotation, hand.item);
+        if (rotation === hand.rotation) return false;
         set({ rotation, aim: aim && turnedOrigin(hand.item, aim, hand.rotation, rotation) });
         audioEngine.play('build.rotate');
         return true;
@@ -682,9 +736,10 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
       const held = selected();
       const corner = key && cornerOf(key);
       const level = key && levelOf(layout, key);
-      if (!key || !held || !corner || !level) return false;
+      if (!key || !held || !corner || !level || !canRotateItem(held.item)) return false;
       const facing = facingOf(key);
-      const rotation = nextFacing(facing);
+      const rotation = nextFacing(facing, held.item);
+      if (rotation === facing) return false;
       // Next to a wall a long item may only fit if it turns around its middle.
       for (const spot of [corner, turnedOrigin(held.item, corner, facing, rotation)]) {
         const ops = moveTo(key, spot, rotation, level);
@@ -788,6 +843,63 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
       get().select(key);
       return get().storeSelected();
     },
+
+    askToReset() {
+      if (!get().buildModeActive) return false;
+      const status: ResetQuestion['status'] = sync.local ? 'preview' : isOffline() ? 'offline' : 'ready';
+      set((state) => ({
+        ...(state.moving ? putBack(state) : {}),
+        deletion: null,
+        notice: null,
+        resetPrompt: { mutationId: newId(), status, problem: null, round: 0 },
+      }));
+      return true;
+    },
+
+    recheckReset() {
+      const current = get().resetPrompt;
+      if (!current || current.status === 'resetting') return;
+      const status: ResetQuestion['status'] = sync.local ? 'preview' : isOffline() ? 'offline' : 'ready';
+      if (status !== current.status) {
+        set({ resetPrompt: { ...current, status, problem: null } });
+      }
+    },
+
+    async confirmReset() {
+      const prompt = get().resetPrompt;
+      if (prompt?.status !== 'ready') return false;
+      set({ resetPrompt: { ...prompt, status: 'resetting', problem: null } });
+      const mine = sync;
+      const result = await mine.resetRoom(prompt.mutationId);
+      if (sync !== mine) return result.status === 'reset';
+      if (result.status === 'reset') {
+        set({
+          ...NOTHING_CHOSEN,
+          undoStack: [],
+          redoStack: [],
+          deletion: null,
+          resetPrompt: null,
+          notice: 'Room reset to default.',
+        });
+        audioEngine.play('build.remove', { gain: 0.85 });
+        return true;
+      }
+      set((state) => {
+        const now = state.resetPrompt;
+        if (!now) return {};
+        const round = now.round + 1;
+        if (result.status === 'offline') {
+          return { resetPrompt: {
+            ...now, status: 'offline', round,
+            problem: result.sent ? 'No answer came back. Reconnect to check whether the room was reset.' : null,
+          } };
+        }
+        return { resetPrompt: { ...now, status: 'ready', problem: result.message, round } };
+      });
+      return false;
+    },
+
+    cancelReset: () => set(({ resetPrompt }) => (resetPrompt?.status === 'resetting' ? {} : { resetPrompt: null })),
 
     undo() {
       const undone = step('undoStack', 'redoStack');

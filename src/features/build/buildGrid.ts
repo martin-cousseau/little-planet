@@ -1,4 +1,8 @@
 import { worldToScreen, screenToWorld, type CameraState, type ScreenPoint, type WorldPoint } from '@/engine/isoMath';
+import {
+  authoredMountZOffset, BAR_FRAME_BOUNDS, findMatchingTrack, fitsMountHost, mountedAxisOf, mountHostsOf,
+  mountKindOf, offsetOnMountHost, pointOnMountHost, SUNLIT_MOUNT_TRACKS, trackZOffsetFor,
+} from '@/engine/layout/mounts';
 import { tilesIn, type TileBox } from '@/engine/layout/occupancy';
 import type { ObjectPosition } from '@/engine/layout/ops';
 import { LEVEL_TOLERANCE } from '@/engine/layout/reachability';
@@ -7,7 +11,7 @@ import { carries, offsetOn, type TableTop } from '@/engine/layout/tabletops';
 import { checkObjectSpot, isStairLanding, outlineOf, turnedBack, type SpotProblem } from '@/engine/layout/validate';
 import type { WalkGrid } from '@/engine/pathfinding';
 import type { WalkTile } from '@/engine/types';
-import { isFine, isMapItem, type BuildItem, type MapItem } from './buildItem';
+import { distinctFacingsOf, isFine, isMapItem, type BuildItem, type MapItem } from './buildItem';
 import { findCatalogItem, type Rotation } from './catalog';
 import { WORLD_PIXELS } from './furnitureArt';
 import { surroundingsOf } from './layoutCommit';
@@ -30,8 +34,20 @@ export const BUILD_LEVELS = LAYOUT_LEVELS.map(({ id, elevation }) => ({
 }));
 export const DEFAULT_LEVEL = 'ground';
 
-/** Until rear views exist (LIT-162), a half turn looks the same. Only the two facings that differ are offered. */
-export const nextFacing = (rotation: Rotation): Rotation => (rotation % 2 ? 0 : 1);
+/**
+ * Cycles through the distinct legal facings of an item (never a no-op turn).
+ * Without an item, alternates between the two mirrored facings 0 and 1.
+ */
+export function nextFacing(rotation: Rotation, item?: BuildItem): Rotation {
+  if (!item) return rotation % 2 ? 0 : 1;
+  const facings = distinctFacingsOf(item);
+  if (facings.length <= 1) return facings[0] ?? 0;
+  const index = facings.indexOf(rotation);
+  if (index >= 0) return facings[(index + 1) % facings.length]!;
+  // Current rotation is a visual duplicate of a distinct facing; jump to the next distinct one.
+  const sameParity = facings.findIndex((facing) => facing % 2 === rotation % 2);
+  return facings[((sameParity >= 0 ? sameParity : 0) + 1) % facings.length]!;
+}
 
 /** Steps per tile that something can be moved by. */
 const stepsOf = (item: BuildItem) => (isFine(item) ? 2 : 1);
@@ -77,6 +93,7 @@ export const PREVIEW_REASONS: Record<SpotProblem, string> = {
   landing: 'In front of the stairs',
   cutoff: 'Blocks the way',
   surface: 'Needs room on a table',
+  mount: 'Needs a valid mount',
   unknown: 'Doesn’t fit here',
 };
 
@@ -116,6 +133,7 @@ export function previewPlacement(
   level: string,
 ): PlacementPreview {
   if (isMapItem(item)) {
+    if (item.mounted) return previewMounted(room, placements, item, origin, rotation, level);
     return item.stackable
       ? previewOnTable(room, placements, item, origin, rotation, level)
       : previewObject(room, placements, item, origin, rotation, level);
@@ -162,6 +180,57 @@ function previewOnTable(
   };
 }
 
+function previewMounted(
+  room: BuildRoom, placements: readonly Placed[], item: MapItem, origin: ScreenPoint, rotation: Rotation, level: string,
+): PlacementPreview {
+  const edits = room.edits ?? NO_EDITS;
+  const kind = mountKindOf(item.objectId);
+  const around = surroundingsOf(placements);
+
+  if (kind === 'bar_frame') {
+    const pos = { level_id: level, pos_x: Math.round(origin.x), pos_y: Math.round(origin.y), rotation, host_key: null };
+    const wrong = checkObjectSpot(edits, item.objectId, pos, around);
+    const tiles = outlineOf(item.objectId, rotation)!.tiles.map(({ x, y }) => ({ x: pos.pos_x + x, y: pos.pos_y + y }));
+    return {
+      ok: !wrong, reason: wrong?.problem ?? null, elevation: levelElevation(level),
+      cells: markTiles(tiles, wrong?.tiles ?? []), position: pos,
+    };
+  }
+
+  // Check hosted mount (e.g. mantel_art on fireplace, pendants on bar_frame).
+  for (const host of mountHostsOf(edits)) {
+    if (host.kind !== kind || host.levelId !== level) continue;
+    const offset = offsetOnMountHost(host, origin);
+    const snapped = pointOnMountHost(host, offset);
+    if (Math.hypot(snapped.x - origin.x, snapped.y - origin.y) > 0.35) continue;
+    const relRotation: Rotation = host.turned ? turnedBack(rotation) : rotation;
+    const hostPos: ObjectPosition = {
+      level_id: host.levelId, ...offset, rotation: relRotation, host_key: host.key,
+    };
+    if (!fitsMountHost(host, item.objectId, hostPos)) continue;
+    const wrong = checkObjectSpot(edits, item.objectId, hostPos, around);
+    const size = rotatedSize(item, rotation);
+    return {
+      ok: !wrong, reason: wrong?.problem ?? null, elevation: levelElevation(host.levelId),
+      cells: [{ x: snapped.x, y: snapped.y, width: size.width, depth: size.depth, ok: !wrong }],
+      position: hostPos,
+    };
+  }
+
+  const posX = Math.round(origin.x);
+  const posY = Math.round(origin.y);
+  const position: ObjectPosition = { level_id: level, pos_x: posX, pos_y: posY, rotation, host_key: null };
+  const wrong = checkObjectSpot(edits, item.objectId, position, around);
+  const track = findMatchingTrack(item.objectId, position);
+  const targetZ = track ? trackZOffsetFor(item.objectId, track) : null;
+  const rise = targetZ !== null ? targetZ - authoredMountZOffset(item.objectId) : 0;
+  const tiles = outlineOf(item.objectId, rotation)!.tiles.map(({ x, y }) => ({ x: posX + x, y: posY + y }));
+  return {
+    ok: !wrong, reason: wrong?.problem ?? null, elevation: levelElevation(level) + rise,
+    cells: markTiles(tiles, wrong?.tiles ?? []), position,
+  };
+}
+
 /** Everywhere that a small thing can stand on a table, in half tiles. */
 function tableSpots(top: TableTop, { width, depth }: { width: number; depth: number }): ScreenPoint[] {
   return top.boxes.flatMap(({ tileX, tileY, ...box }) => {
@@ -187,7 +256,36 @@ export function nearestFit(
   const wanted = isFine(item) ? { x: around.x + 0.5 - size.width / 2, y: around.y + 0.5 - size.depth / 2 }
     : originForTile(item, rotation, around);
   const spots: ScreenPoint[] = [];
-  if (isFine(item)) {
+  if (isMapItem(item) && item.mounted) {
+    const edits = room.edits ?? NO_EDITS;
+    const kind = mountKindOf(item.objectId);
+    if (kind === 'bar_frame') {
+      if (level === 'ground') {
+        for (let y = BAR_FRAME_BOUNDS.minY; y <= BAR_FRAME_BOUNDS.maxY; y++) {
+          for (let x = BAR_FRAME_BOUNDS.minX; x <= BAR_FRAME_BOUNDS.maxX; x++) spots.push({ x, y });
+        }
+      }
+    } else if (kind) {
+      for (const host of mountHostsOf(edits)) {
+        if (host.kind !== kind || host.levelId !== level) continue;
+        for (let py = host.minY; py <= host.maxY; py++) {
+          for (let px = host.minX; px <= host.maxX; px++) {
+            spots.push(pointOnMountHost(host, { pos_x: px, pos_y: py }));
+          }
+        }
+      }
+      const axis = mountedAxisOf(item.objectId, rotation);
+      for (const track of SUNLIT_MOUNT_TRACKS) {
+        if (track.levelId !== level || !track.kinds.includes(kind)) continue;
+        if (track.directional && track.axis !== axis) continue;
+        const from = Math.floor(track.min);
+        const to = Math.ceil(track.max);
+        for (let coord = from; coord <= to; coord++) {
+          spots.push(track.axis === 'x' ? { x: coord, y: track.fixed } : { x: track.fixed, y: coord });
+        }
+      }
+    }
+  } else if (isFine(item)) {
     for (const top of topsIn(room, placements)) if (top.levelId === level) spots.push(...tableSpots(top, size));
   } else {
     for (let y = 0; y < grid.height; y++) {
@@ -230,6 +328,10 @@ export function aimAtPoint(
   level: string,
 ): { origin: ScreenPoint; level: string } {
   const { width, depth } = rotatedSize(item, rotation);
+  if (isMapItem(item) && item.mounted) {
+    const snapped = snapMountedPoint(point, camera, room, placements, item, rotation, level);
+    if (snapped) return snapped;
+  }
   const seen = pickTile(point);
   const throughDeck = !isDeck(level) && seen !== null && isDeck(levelIdAt(seen.z));
   if (item.stackable) {
@@ -268,6 +370,82 @@ function snapOnto(top: TableTop, { x, y }: ScreenPoint, size: { width: number; d
   if (spots.length === 0) return { x: Math.round(wanted.x * 2) / 2, y: Math.round(wanted.y * 2) / 2 };
   const far = (spot: ScreenPoint) => Math.hypot(spot.x - wanted.x, spot.y - wanted.y);
   return spots.reduce((best, spot) => (far(spot) < far(best) ? spot : best));
+}
+
+/** Max distance (in tiles) within which a dragged mounted fixture snaps to a legal mount track or host. */
+const MOUNT_SNAP_TILES = 2.5;
+
+function snapMountedPoint(
+  point: ScreenPoint,
+  camera: CameraState,
+  room: BuildRoom,
+  placements: readonly Placed[],
+  item: MapItem,
+  rotation: Rotation,
+  level: string,
+): { origin: ScreenPoint; level: string } | null {
+  const edits = room.edits ?? NO_EDITS;
+  const kind = mountKindOf(item.objectId);
+  if (!kind) return null;
+  const { width, depth } = rotatedSize(item, rotation);
+
+  type SnapCandidate = { origin: ScreenPoint; level: string; dist: number };
+  const candidates: SnapCandidate[] = [];
+  const consider = (origin: ScreenPoint, targetLevel: string, dist: number, hostKey: string | null = null) => {
+    if (dist <= MOUNT_SNAP_TILES) {
+      const preview = previewMounted(room, placements, item, origin, rotation, targetLevel);
+      if (preview.ok && preview.position?.host_key === hostKey) candidates.push({ origin, level: targetLevel, dist });
+    }
+  };
+
+  if (kind === 'bar_frame') {
+    const spot = screenToWorld(point, camera, levelElevation('ground'));
+    const left = spot.x - width / 2;
+    const top = spot.y - depth / 2;
+    const closest = { x: Math.round(left), y: Math.round(top) };
+    if (previewMounted(room, placements, item, closest, rotation, 'ground').ok) {
+      return { origin: closest, level: 'ground' };
+    }
+    for (let x = Math.ceil(left - MOUNT_SNAP_TILES); x <= left + MOUNT_SNAP_TILES; x++) {
+      for (let y = Math.ceil(top - MOUNT_SNAP_TILES); y <= top + MOUNT_SNAP_TILES; y++) {
+        consider({ x, y }, 'ground', Math.hypot(x - left, y - top));
+      }
+    }
+  }
+
+  for (const host of mountHostsOf(edits)) {
+    if (host.kind !== kind || (!isDeck(level) && isDeck(host.levelId))) continue;
+    const relRotation: Rotation = host.turned ? turnedBack(rotation) : rotation;
+    if (kind === 'wall_art' && relRotation % 2 !== 0) continue;
+    const worldPt = screenToWorld(point, camera, host.z);
+    for (let pos_y = host.minY; pos_y <= host.maxY; pos_y++) {
+      for (let pos_x = host.minX; pos_x <= host.maxX; pos_x++) {
+        const snapped = pointOnMountHost(host, { pos_x, pos_y });
+        const dist = Math.hypot(worldPt.x - snapped.x - width / 2, worldPt.y - snapped.y - depth / 2);
+        consider(snapped, host.levelId, dist, host.key);
+      }
+    }
+  }
+
+  const axis = mountedAxisOf(item.objectId, rotation);
+  const baseZOffset = authoredMountZOffset(item.objectId);
+  for (const track of SUNLIT_MOUNT_TRACKS) {
+    if (!track.kinds.includes(kind) || (!isDeck(level) && isDeck(track.levelId))) continue;
+    if (track.directional && track.axis !== axis) continue;
+    const trackZ = levelElevation(track.levelId) + (trackZOffsetFor(item.objectId, track) ?? baseZOffset);
+    const worldPt = screenToWorld(point, camera, trackZ);
+    const wanted = track.axis === 'x' ? worldPt.x - width / 2 : worldPt.y - depth / 2;
+    for (let coord = Math.ceil(wanted - MOUNT_SNAP_TILES); coord <= wanted + MOUNT_SNAP_TILES; coord++) {
+      const origin = track.axis === 'x' ? { x: coord, y: track.fixed } : { x: track.fixed, y: coord };
+      const pos: ObjectPosition = { level_id: track.levelId, pos_x: origin.x, pos_y: origin.y, rotation, host_key: null };
+      if (!findMatchingTrack(item.objectId, pos)) continue;
+      const dist = Math.hypot(worldPt.x - (origin.x + width / 2), worldPt.y - (origin.y + depth / 2));
+      consider(origin, track.levelId, dist);
+    }
+  }
+
+  const found = candidates.sort((a, b) => a.dist - b.dist)[0];
+  return found ? { origin: found.origin, level: found.level } : null;
 }
 
 const round = (value: number) => Math.round(value * 10) / 10;

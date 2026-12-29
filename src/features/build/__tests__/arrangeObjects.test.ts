@@ -145,7 +145,7 @@ describe('something that stands on the floor', () => {
   });
 
   it('cannot be chosen if it belongs to the building', () => {
-    for (const id of ['main_staircase', 'entrance_arch', 'shell_walls', 'mantel_art']) {
+    for (const id of ['main_staircase', 'entrance_arch', 'shell_walls', 'railing_east_0']) {
       store().select(objectKey(id));
       expect(store().selectedKey).toBeNull();
     }

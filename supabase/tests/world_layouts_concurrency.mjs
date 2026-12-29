@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Two and more real connections against migrations 020 and 023 (LIT-157, LIT-161):
+ * Two and more real connections against migrations 020, 023 and 024 (LIT-157, LIT-161, LIT-162):
  * conflicting commits, commits against direct writes, and moving against deleting.
  *
  * Usage:
@@ -92,6 +92,8 @@ const commit = (revision, ops, mutation = randomUUID()) =>
   `select public.apply_world_layout_ops('${world}', ${revision}, '${mutation}', 1, '${JSON.stringify(ops)}') ->> 'committed_revision'`;
 const destroy = (object, revision, children = []) =>
   `select public.delete_layout_object_permanently('${world}', '${object}', ${revision}, '{${children}}', '${randomUUID()}') ->> 'revision'`;
+const reset = (id = randomUUID()) =>
+  `select public.reset_world_layout('${world}', '${id}') ->> 'committed_revision'`;
 const revision = async () =>
   Number(await admin.ok(`select revision from public.world_layouts where world_id = '${world}'`));
 const count = async (query) => Number(await admin.ok(`select count(*) from ${query}`));
@@ -343,6 +345,58 @@ const tests = {
     assert.equal(committed + refused, 320);
     assert.equal(await revision(), at + committed);
     console.log(`     ${committed} writes went through, ${refused} were asked to look again`);
+  },
+
+  async 'reset invalidates a concurrent partner edit and a stale deletion'() {
+    const at = await revision();
+    await b.as(member);
+    try {
+      const [first, edit] = await overlap(reset(), commit(at, [move('square_chair_b', 4)]));
+      assert.equal(first.result, String(at + 1));
+      assert.equal(edit.error, 'LAYOUT_REVISION_CHANGED');
+      const [again, deletion] = await overlap(reset(), destroy('square_chair_b', at + 1));
+      assert.equal(again.result, String(at + 2));
+      assert.equal(deletion.error, 'LAYOUT_CONFLICT');
+    } finally {
+      await b.as(owner);
+    }
+  },
+
+  async 'deletion before reset preserves the tombstone'() {
+    const at = await revision();
+    const [gone, restored] = await overlap(destroy('square_chair_b', at), reset());
+    assert.equal(gone.result, String(at + 1));
+    assert.equal(restored.result, String(at + 2));
+    assert.equal(await count(`public.world_object_overrides where world_id='${world}' and object_id='square_chair_b'`), 0);
+    assert.equal(await count(`public.space_layout_tombstones where space_id='${space}' and object_id='square_chair_b'`), 1);
+  },
+
+  async 'duplicate resets share a single receipt'() {
+    const at = await revision();
+    const sql = reset();
+    const [first, retry] = await overlap(sql, sql);
+    assert.equal(first.result, String(at + 1));
+    assert.deepEqual(retry, first);
+    assert.equal(await revision(), at + 1);
+  },
+
+  async 'reset serializes with apply and legacy writes without waiting on locked furniture'() {
+    const id = randomUUID();
+    const at = await revision();
+    const [inserted, stored] = await overlap(commit(at, [insert(id, 8)]), reset());
+    assert.equal(inserted.result, String(at + 1));
+    assert.equal(stored.result, String(at + 2));
+    await a.ok('begin');
+    await a.ok(`select 1 from public.world_placements where id='${id}' for update`);
+    const sql = reset();
+    assert.equal((await b.run(sql)).error, 'LAYOUT_REVISION_CHANGED');
+    await a.ok('rollback');
+    const [resetDone, legacy] = await overlap(sql,
+      `update public.world_placements set variant='white' where id='${id}'`);
+    assert.equal(resetDone.result, String(at + 3));
+    assert.equal(legacy.error, undefined);
+    assert.equal(await revision(), at + 4);
+    assert.equal(await count(`public.world_placements where id='${id}' and stored and variant='white'`), 1);
   },
 };
 

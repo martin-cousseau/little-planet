@@ -551,7 +551,7 @@ describe('any mix of edits by two players on a bad connection', () => {
       if (luck === 1) throw new TypeError('answer lost');
       return response;
     };
-    const quiet = { onChange() {}, onDeleted() {}, onForeignChange() {}, onDrop() {}, onProblem() {}, onUnavailable() {} };
+    const quiet = { onChange() {}, onDeleted() {}, onForeignChange() {}, onReset() {}, onDrop() {}, onProblem() {}, onUnavailable() {} };
     const players = [new LayoutSync(WORLD, quiet), new LayoutSync(WORLD, quiet)];
     const refreshAll = () => Promise.all(players.map((player) => player.refresh()));
     let loading = refreshAll();
@@ -598,5 +598,55 @@ describe('any mix of edits by two players on a bad connection', () => {
         findCatalogItem(placement.catalog_item_id)!, tile_x, tile_y, rotation,
       )).toMatchObject({ ok: true, geometry: { elevation, host_key } });
     }
+  });
+});
+
+describe('reset reconciliation', () => {
+  it('uses the receipt after all reset responses are lost, preserving later partner edits', async () => {
+    recolor(MINE, 'sage');
+    await settled();
+    vi.useFakeTimers();
+    const attempts: unknown[] = [];
+    backend.intercept = async (route, body) => {
+      const response = await route();
+      if (body.action !== 'reset') return response;
+      attempts.push(body.mutationId);
+      if (attempts.length === 1) database.moveObject('armchair', 24, 28);
+      throw new TypeError('response lost');
+    };
+    expect(store().askToReset()).toBe(true);
+    const result = store().confirmReset();
+    await vi.runAllTimersAsync();
+    expect(await result).toBe(true);
+    expect(attempts).toHaveLength(3);
+    expect(new Set(attempts).size).toBe(1);
+    expect(database.calls.at(-1)).toMatchObject({ name: 'get_world_layout', body: { p_mutation_id: attempts[0] } });
+    expect(database.revision).toBe(3);
+    expect(store().layout.objects).toContainEqual(expect.objectContaining({ object_id: 'armchair', state: 'placed' }));
+    expect(store()).toMatchObject({ resetPrompt: null, undoStack: [], redoStack: [] });
+  });
+
+  it('clears unrelated history, catalog drags and obsolete questions on a remote reset', async () => {
+    const reset = async () => {
+      database.call('reset_world_layout', { p_mutation_id: testId(800 + database.revision) });
+      await settled();
+    };
+    recolor(MINE, 'sage');
+    recolor(THEIRS, 'sage');
+    await settled();
+    expect(store().undo()).toBe(true);
+    await settled();
+    expect(store().undoStack.length).toBe(1);
+    expect(store().redoStack.length).toBe(1);
+    store().selectCatalogItem(SOFA);
+    await reset();
+    expect(store()).toMatchObject({ selectedCatalogItemId: null, moving: false, undoStack: [], redoStack: [] });
+    expect(store().askToDelete('a:armchair')).toBe(true);
+    await settled();
+    await reset();
+    expect(store().deletion).toBeNull();
+    expect(store().askToReset()).toBe(true);
+    await reset();
+    expect(store().resetPrompt).toBeNull();
   });
 });

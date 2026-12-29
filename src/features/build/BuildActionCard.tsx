@@ -6,7 +6,7 @@ import { audioEngine } from '@/lib/audio';
 import { MoreIcon, MoveIcon, PutAwayIcon, RotateIcon, TrashIcon } from '../shared/icons';
 import { levelOf } from './arrange';
 import { PREVIEW_REASONS } from './buildGrid';
-import { isMapItem } from './buildItem';
+import { canRotateItem, isMapItem } from './buildItem';
 import { handOf, isDeletable, itemOf, previewOf, useBuildStore } from './buildStore';
 import { findVariant, type CatalogItem } from './catalog';
 
@@ -94,9 +94,10 @@ export function BuildActionCard() {
   // Away from Store, which can be undone.
   const canDelete = !hand && isDeletable(selectedKey);
   const showsMore = canDelete && more === selectedKey;
+  const canRotate = canRotateItem(item);
 
   const status = !hand ? 'Placed'
-    : !preview ? 'Tap the floor to place it'
+    : !preview ? (isMapItem(item) && item.mounted ? 'Tap a wall or mount to place it' : 'Tap the floor to place it')
       : preview.ok ? 'Fits here'
         : PREVIEW_REASONS[preview.reason!];
   const tone = !preview ? 'text-[var(--lp-glass-muted)]' : preview.ok ? 'text-[var(--lp-live)]' : 'text-[#ffa595]';
@@ -125,7 +126,7 @@ export function BuildActionCard() {
           <Action label="Remove" keys="Delete" onClick={removeSelected}><TrashIcon size={16} /></Action>
         )}
         {canStore && <Action label="Store" onClick={storeSelected}><PutAwayIcon size={16} /></Action>}
-        <Action label="Rotate" keys="R" onClick={rotate}><RotateIcon size={16} /></Action>
+        <Action label="Rotate" keys="R" disabled={!canRotate} onClick={rotate}><RotateIcon size={16} /></Action>
         {hand
           ? <Action label="Confirm" keys="Enter" primary disabled={!preview?.ok} onClick={confirm}><CheckIcon size={15} /></Action>
           : <Action label="Move" keys="Arrow keys" onClick={startMoving}><MoveIcon size={16} /></Action>}

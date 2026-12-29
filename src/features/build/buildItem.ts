@@ -1,19 +1,25 @@
 import { findAssembly } from '@/engine/layout/definitions';
+import { distinctAssemblyRotations } from '@/engine/layout/mountTracks';
+import { NO_EDITS } from '@/engine/layout/resolve';
 import { outlineOf } from '@/engine/layout/validate';
 import { arrangeLevel } from '@/engine/sunlitHubLevel';
-import { NO_EDITS } from '@/engine/layout/resolve';
-import type { CatalogItem } from './catalog';
+import type { CatalogItem, Rotation } from './catalog';
+import { catalogDistinctFacings } from './nb3Furniture';
 
 /** An object of the original map, as something that can be held and put down like furniture. */
 export interface MapItem {
   /** Of the assembly. */
   objectId: string;
   label: string;
-  /** In whole tiles on the floor, and as it is drawn on a table. */
+  /** In whole tiles on the floor/mount, and as it is drawn on a table. */
   footprint: { width: number; depth: number; height: number };
   layer: 'floor' | 'world';
   /** Belongs on a table. */
   stackable: boolean;
+  /** Hangs on a wall, loft edge, ceiling beam, or fixture host. */
+  mounted: boolean;
+  /** Distinct legal rotations for this assembly (excludes visual no-op turns). */
+  rotations: readonly Rotation[];
 }
 
 /** Anything that build mode can hold. */
@@ -23,6 +29,23 @@ export const isMapItem = (item: BuildItem): item is MapItem => 'objectId' in ite
 
 /** Whether something is placed in half tiles, because it is smaller than one and stands on a table. */
 export const isFine = (item: BuildItem) => isMapItem(item) && item.stackable;
+
+/** Distinct legal facings for an item (never includes visual no-op turns). */
+export function distinctFacingsOf(item: BuildItem): readonly Rotation[] {
+  return isMapItem(item) ? item.rotations : catalogDistinctFacings(item.id);
+}
+
+/** True only when Rotate will actually switch to a different legal facing. */
+export const canRotateItem = (item: BuildItem): boolean => distinctFacingsOf(item).length > 1;
+
+/** Maps a stored rotation onto the matching distinct facing of `item`. */
+export function normalizeFacing(rotation: Rotation, item?: BuildItem): Rotation {
+  if (!item) return (rotation % 2) as Rotation;
+  const facings = distinctFacingsOf(item);
+  if (facings.includes(rotation)) return rotation;
+  const sameParity = facings.find((facing) => facing % 2 === rotation % 2);
+  return sameParity ?? facings[0]!;
+}
 
 const known = new Map<string, MapItem | null>();
 
@@ -36,7 +59,10 @@ export function mapItem(objectId: string): MapItem | null {
     const isRug = arrangeLevel(NO_EDITS).props.some(({ id, layer }) => id === assembly?.members[0] && layer === 'floor_decal');
     item = assembly && outline ? {
       objectId, label: assembly.label, footprint: { width, depth, height },
-      layer: isRug ? 'floor' : 'world', stackable: assembly.placement === 'surface',
+      layer: isRug ? 'floor' : 'world',
+      stackable: assembly.placement === 'surface',
+      mounted: assembly.placement === 'mounted',
+      rotations: distinctAssemblyRotations(assembly),
     } : null;
     known.set(objectId, item);
   }

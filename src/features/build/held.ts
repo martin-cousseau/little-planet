@@ -46,8 +46,9 @@ function onTray(objectId: string, rotation: Rotation): LayoutEdits {
 /** The sprites of an item and of everything on it, with its back corner on tile (0, 0) of the ground floor. */
 function drawAtOrigin(
   layout: LayoutContents, item: BuildItem, variant: string | null, rotation: Rotation, key: string | undefined,
+  hostedMount = false,
 ): HeldSprites {
-  if (isMapItem(item) && item.stackable) {
+  if (isMapItem(item) && (item.stackable || hostedMount)) {
     return { objects: drawObjects(onTray(item.objectId, rotation), membersOf([item.objectId])), furniture: [] };
   }
   const own = isMapItem(item) ? [] : [{
@@ -96,7 +97,11 @@ export function heldOf(state: BuildStore): HeldItem | null {
   if (!hand || !preview || !state.aim) return null;
   const { item, variant, rotation, key } = hand;
   const { x, y } = state.aim;
-  return putTogether(heldSprites(state.layout, item, variant, rotation, key), preview, item, rotation, x, y, state.dragging);
+  const hostedMount = isMapItem(item) && item.mounted && Boolean(preview.position?.host_key);
+  return putTogether(
+    heldSprites(state.layout, item, variant, rotation, key, hostedMount),
+    preview, item, rotation, x, y, state.dragging,
+  );
 }
 
 /** What is not in its old place as long as it is in hand. */

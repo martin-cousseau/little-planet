@@ -11,7 +11,7 @@ import { BuildModeDrawer } from '../BuildModeDrawer';
 import { BuildModeOverlay } from '../BuildModeOverlay';
 import { useBuildStore } from '../buildStore';
 import { consequencesOf } from '../DeleteForeverDialog';
-import { planLayoutOps } from '../layoutCommit';
+import { stubDialogServer } from './dialogServer';
 import { FakeDatabase, LIVE_SCOPE, placed, testId, WORLD } from './fakeDatabase';
 
 const DESK = objectKey('study_desk');
@@ -31,40 +31,10 @@ let gate: Promise<void> | null;
 let page: Awaited<ReturnType<typeof mount>>;
 let onClose: ReturnType<typeof vi.fn<() => void>>;
 
-/** The route has its own tests. Here the answers of the database arrive the way that the route passes them on. */
-function stubServer() {
-  const toSnapshot = (row: Record<string, unknown>) => ({
-    worldId: row.world_id, layoutId: row.layout_id, baseVersion: row.base_version, revision: row.revision,
-    furniture: row.furniture, objects: row.objects, deletedObjectIds: row.deleted_object_ids, committedRevision: row.committed_revision,
-  });
-  vi.stubGlobal('fetch', async (_: string, init: RequestInit) => {
-    const body = JSON.parse(init.body as string);
-    if (body.action === 'snapshot') return Response.json(toSnapshot(database.snapshot(null)));
-    if (body.action === 'commit') {
-      const plan = planLayoutOps(database, body.ops);
-      if (!plan.ok) throw new Error(plan.reason);
-      return Response.json(toSnapshot(database.call('apply_world_layout_ops', {
-        p_expected_revision: database.revision, p_mutation_id: body.mutationId, p_ops: plan.ops,
-      })));
-    }
-    if (gate) await gate;
-    try {
-      return Response.json(toSnapshot(database.call('delete_layout_object_permanently', {
-        p_world_id: body.worldId, p_object_id: body.objectId, p_expected_object_revision: body.expectedObjectRevision,
-        p_expected_child_keys: body.expectedChildKeys, p_mutation_id: body.mutationId,
-      })));
-    } catch (error) {
-      const code = (error as Error).message;
-      return Response.json(
-        { error: { code, message: code, details: { snapshot: toSnapshot(database.snapshot(null)), keys: [] } } }, { status: 409 });
-    }
-  });
-}
-
 beforeEach(async () => {
   database = new FakeDatabase();
   gate = null;
-  stubServer();
+  stubDialogServer(database, () => gate);
   store().reset();
   await store().hydrate(LIVE_SCOPE);
   store().enter();
@@ -151,14 +121,15 @@ describe('where it is offered', () => {
     expect(byLabel('Delete Cream sofa forever')).toBeNull();
   });
 
-  it('shows what cannot be hung again yet, instead of losing it', async () => {
+  it('moves mounted children to Stored when their host is deleted, where they can be hung again or deleted', async () => {
     await open(objectKey('fireplace'));
     expect(dialog()!.textContent).toContain('Framed botanical art, Mantel candles and Mantel clock will move to Stored.');
     await click(button('Delete forever'));
     await click(button('Stored'));
-    const art = button('Framed botanical art (can’t be hung yet)')!;
-    expect(art.disabled).toBe(true);
-    expect(art.closest('li')!.querySelectorAll('button')).toHaveLength(1);
+    const art = button('Framed botanical art')!;
+    expect(art.disabled).toBe(false);
+    expect(art.closest('li')!.querySelectorAll('button')).toHaveLength(2);
+    expect(byLabel('Delete Framed botanical art forever')).not.toBeNull();
   });
 });
 

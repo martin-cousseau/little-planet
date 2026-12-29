@@ -5,6 +5,7 @@ import { findAssembly } from '@/engine/layout/definitions';
 import { ChevronDownIcon } from '@/hud/icons';
 import { useVisualViewportInset } from '@/hud/useVisualViewportInset';
 import { audioEngine } from '@/lib/audio';
+import { useWorldStore } from '@/store/worldStore';
 import { PutAwayIcon, SearchIcon, TrashIcon } from '../shared/icons';
 import { ICON_BUTTON, QUIET } from '../shared/ui';
 import { isObjectKey, storedThings } from './arrange';
@@ -149,9 +150,9 @@ function Stored() {
   const things = useMemo(() => storedThings(layout).flatMap((key): StoredEntry[] => {
     const thing = itemOf(layout, key);
     if (thing) return [{ key, label: thing.item.label, ...thing }];
-    // What hangs on a wall can only wait for now (LIT-162), but nobody should think that it is lost.
+    // Non-arrangeable objects (e.g. edges in a later phase) stay visible in Stored so nothing feels lost.
     const label = isObjectKey(key) ? findAssembly(key.slice(2))?.label : undefined;
-    return label ? [{ key, label: `${label} (can’t be hung yet)`, item: null, variant: null }] : [];
+    return label ? [{ key, label: `${label} (not placeable yet)`, item: null, variant: null }] : [];
   }), [layout]);
 
   if (things.length === 0) {
@@ -200,6 +201,7 @@ export function BuildPalette() {
   const [tab, setTab] = useState<PaletteTab>('catalog');
   const [open, setOpen] = useState(true);
   const holding = useBuildStore((state) => state.moving || state.selectedCatalogItemId !== null);
+  const isSpaceOwner = useWorldStore((state) => state.spaceRole === 'owner');
   const keyboardInset = useVisualViewportInset();
 
   return (
@@ -234,6 +236,18 @@ export function BuildPalette() {
             </button>
           ))}
         </div>
+        {isSpaceOwner && (
+          <button
+            type="button"
+            onClick={() => {
+              audioEngine.play('ui.inspectorTap');
+              useBuildStore.getState().askToReset();
+            }}
+            className={`min-h-11 shrink-0 rounded-full px-3 text-[12.5px] font-semibold transition-colors ${QUIET} hover:bg-[var(--lp-glass-wash)] hover:text-[var(--lp-glass-ink)]`}
+          >
+            Reset room
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setOpen(!open)}

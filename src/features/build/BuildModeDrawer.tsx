@@ -9,6 +9,7 @@ import { BuildPalette } from './BuildPalette';
 import { useBuildStore } from './buildStore';
 import { BuildToolbar, type BuildToolbarProps } from './BuildToolbar';
 import { DeleteForeverDialog } from './DeleteForeverDialog';
+import { ResetRoomDialog } from './ResetRoomDialog';
 import { useBuildKeys } from './useBuildKeys';
 
 const NOTICE_MS = 6000;
@@ -50,6 +51,7 @@ export function BuildModeDrawer(props: BuildToolbarProps) {
         <BuildPalette />
       </div>
       <DeleteForeverDialog />
+      <ResetRoomDialog />
     </>,
     document.body,
   );

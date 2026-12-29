@@ -49,7 +49,8 @@ export function mockLayoutBackend(database = new FakeDatabase()) {
     try {
       return Response.json(database.call(rpc, JSON.parse(init.body as string)));
     } catch (error) {
-      return Response.json({ code: 'P0001', message: (error as Error).message }, { status: 400 });
+      const code = (error as { code?: string }).code ?? 'P0001';
+      return Response.json({ code, message: (error as Error).message }, { status: code === '42501' ? 403 : 400 });
     }
   });
   return backend;

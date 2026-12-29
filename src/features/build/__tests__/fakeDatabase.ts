@@ -32,6 +32,9 @@ function withoutKind<Op extends { op: string }>(op: Op): Omit<Op, 'op'> {
  */
 export class FakeDatabase {
   revision = 0;
+  resetRevision = 0;
+  /** Whether the simulated caller is the space owner (required for `reset_world_layout`). */
+  isOwner = true;
   furniture: LayoutPlacement[] = [];
   /** Edits to the default map. */
   objects: ObjectOverride[] = [];
@@ -107,10 +110,33 @@ export class FakeDatabase {
   snapshot(mutationId: unknown): RpcBody {
     return structuredClone({
       world_id: WORLD, space_id: SPACE, layout_id: 'sunlit-conservatory-coffee-loft', base_version: 1,
-      revision: this.revision, furniture: this.furniture,
+      revision: this.revision, reset_revision: this.resetRevision, furniture: this.furniture,
       objects: this.objects, deleted_object_ids: this.deletedObjectIds,
       committed_revision: this.receipts.get(mutationId as string)?.revision ?? null,
     });
+  }
+
+  private resetLayout(body: RpcBody): RpcBody {
+    if (!this.isOwner) throw Object.assign(new Error('LAYOUT_OWNER_REQUIRED'), { code: '42501' });
+    const mutationId = body.p_mutation_id as string;
+    const receipt = this.receipts.get(mutationId);
+    if (receipt) {
+      if (receipt.ops !== 'layout.reset') throw new Error('LAYOUT_MUTATION_REUSED');
+      return this.snapshot(mutationId);
+    }
+    this.change((rows, revision) => {
+      this.resetRevision = revision;
+      this.objects = SUNLIT_LAYOUT.assemblies
+        .filter(({ id, movable }) => movable && !this.deletedObjectIds.includes(id))
+        .map(({ id, host }): ObjectOverride => ({
+          object_id: id, revision, state: host && this.deletedObjectIds.includes(host) ? 'stored' : 'default',
+        }));
+      return rows.map((row) => (row.stored
+        ? row
+        : { ...row, stored: true, host_key: null, host_x: null, host_y: null, layout_revision: revision }));
+    });
+    this.receipts.set(mutationId, { revision: this.revision, ops: 'layout.reset' });
+    return this.snapshot(mutationId);
   }
 
   call(name: string, body: RpcBody): RpcBody {
@@ -118,6 +144,7 @@ export class FakeDatabase {
     this.before(name, body);
     if (name === 'get_world_layout') return this.snapshot(body.p_mutation_id);
     if (name === 'delete_layout_object_permanently') return this.deleteForever(body);
+    if (name === 'reset_world_layout') return this.resetLayout(body);
     const receipt = this.receipts.get(body.p_mutation_id as string);
     if (receipt) {
       if (receipt.ops !== JSON.stringify(body.p_ops)) throw new Error('LAYOUT_MUTATION_REUSED');
@@ -157,6 +184,10 @@ export class FakeDatabase {
 
   get deletions() {
     return this.calls.filter(({ name }) => name === 'delete_layout_object_permanently').map(({ body }) => body);
+  }
+
+  get resets() {
+    return this.calls.filter(({ name }) => name === 'reset_world_layout').map(({ body }) => body);
   }
 
   get commits() {

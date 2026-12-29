@@ -356,6 +356,8 @@ export interface CoupleSession {
   partnerLastSeenAt?: number | null;
   /** 0 for the space owner, 1 for the member. Both clients agree on it. */
   spawnIndex: 0 | 1;
+  /** The local member's role in the space from Supabase `space_members.role`. */
+  localRole?: 'owner' | 'member' | null;
   worlds: World[];
   localOutfit: OutfitConfig;
   partnerOutfit: OutfitConfig;
@@ -373,6 +375,8 @@ export interface WorldStoreState {
   worldId: string | null;
   userId: string | null;
   partnerUserId: string | null;
+  /** The local member's role in the active space, or null in offline preview. */
+  spaceRole: 'owner' | 'member' | null;
   /** What this player calls their partner. Never blank, never sent to them. */
   partnerNickname: string;
   worlds: World[];
@@ -556,6 +560,7 @@ function createInitialState(): WorldStoreState {
     worldId: null,
     userId: null,
     partnerUserId: null,
+    spaceRole: null,
     partnerNickname: DEFAULT_PARTNER_NICKNAME,
     worlds: [],
     wardrobes: {},
@@ -609,6 +614,7 @@ export const useWorldStore = create<WorldStore>()((set) => ({
 
   hydrateSession: ({
     spawnIndex,
+    localRole,
     localOutfit,
     partnerOutfit,
     partnerLastSeenAt,
@@ -634,6 +640,7 @@ export const useWorldStore = create<WorldStore>()((set) => ({
       return {
         ...initial,
         ...session,
+        spaceRole: localRole ?? null,
         spaceMembers: hydratedMembers,
         outfitRevs: { ...(outfitRevs ?? {}) },
         partnerNickname: normalizePartnerNickname(session.partnerNickname),

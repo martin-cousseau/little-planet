@@ -194,6 +194,7 @@ export async function loadCoupleSession(): Promise<LoadedSession> {
       partnerNickname: me?.partner_nickname ?? null,
       partnerLastSeenAt: parseLastSeenTimestamp(partner?.last_seen_at),
       spawnIndex: me?.role === 'member' ? 1 : 0,
+      localRole: me?.role ?? null,
       worlds,
       localOutfit: hydrateMemberOutfit(me, wardrobes, profiles),
       partnerOutfit: hydrateMemberOutfit(partner, wardrobes, profiles),

@@ -2,7 +2,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import type { z } from 'zod';
 import { layoutDeletionSchema, layoutRequestSchema, type LayoutErrorCode } from '@/features/build/layoutContracts';
 import { ApiError, configured, isJsonRequest, isSameOrigin, requireUser, withAuth } from '@/lib/supabase/server';
-import { commitWorldLayout, deleteWorldObject, describeLayoutFailure, fetchWorldLayout } from '@/lib/supabase/worldLayoutServer';
+import {
+  commitWorldLayout, deleteWorldObject, describeLayoutFailure, fetchWorldLayout, resetWorldLayout,
+} from '@/lib/supabase/worldLayoutServer';
 
 export const dynamic = 'force-dynamic';
 
@@ -47,8 +49,11 @@ async function handle<T>(
  * the catalog and the objects of the original map, except for what belongs to the building.
  */
 export async function POST(request: NextRequest): Promise<NextResponse> {
-  return handle(request, layoutRequestSchema, (token, input) =>
-    (input.action === 'snapshot' ? fetchWorldLayout(token, input.worldId) : commitWorldLayout(token, input)));
+  return handle(request, layoutRequestSchema, (token, input) => {
+    if (input.action === 'snapshot') return fetchWorldLayout(token, input.worldId, input.mutationId);
+    if (input.action === 'reset') return resetWorldLayout(token, input);
+    return commitWorldLayout(token, input);
+  });
 }
 
 /**
