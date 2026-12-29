@@ -27,6 +27,8 @@ export const MAX_STEP_HEIGHT = 0.75;
 const BODY_RADIUS = 0.2;
 /** How far from the low end of a flight a route goes through its side. */
 const SIDE_ENTRY_INSET = 0.05;
+/** How far past the open part of a flight's side one may be heading and still be led onto it. */
+const SIDE_ENTRY_REACH = 1;
 
 export interface WalkGrid {
   width: number;
@@ -327,9 +329,41 @@ export function stepPathFollower(
   };
 }
 
+/**
+ * The side of a flight closes where it gets too high to step over. Returns the last place
+ * before that, going from `from` towards `to` along `axis`, where a whole body still fits
+ * through into the column or row `beside`. Nothing if the middle of the body is already past it.
+ */
+function lastSideEntry(
+  grid: WalkGrid, axis: 'x' | 'y', from: WorldPoint, to: number, beside: number, r: number,
+): number | undefined {
+  const maxStep = grid.maxStep ?? MAX_STEP_HEIGHT;
+  const sign = Math.sign(to - from[axis]);
+  const across = axis === 'x' ? 'y' : 'x';
+  const own = Math.floor(from[across]);
+  let near = from[axis];
+  for (let line = Math.floor(near); (to + sign * r - near) * sign > 0; line += sign) {
+    const far = sign > 0 ? line + 1 : line;
+    const tile = axis === 'x' ? tileAt(grid, line, own, from.z) : tileAt(grid, own, line, from.z);
+    const next = axis === 'x' ? stepTo(grid, tile, line, beside, near) : stepTo(grid, tile, beside, line, near);
+    if (!tile || !next) return undefined;
+    const end = rise(tile, next, far);
+    if (Math.abs(end) > maxStep + 1e-9) {
+      if (!next.stairSlope?.flight || next.stairSlope.axis !== axis) return undefined;
+      const start = rise(tile, next, near);
+      const closed = near + (far - near) * (Math.sign(end) * maxStep - start) / (end - start);
+      const entry = closed - sign * (r + 1e-8);
+      return blockedLine(grid, across, own, beside, entry, r, from.z) === undefined ? entry : undefined;
+    }
+    near = far;
+  }
+  return undefined;
+}
+
 /** Slide a square footprint along walls. Sweep the leading edge in short steps
  * so even a long frame cannot skip a solid tile or a stair entrance. Where only a
- * shoulder is in the way at the end of a flight, the body slides around the corner. */
+ * shoulder is in the way at the end of a flight, the body slides around the corner.
+ * Whoever heads up along a flight and towards it steps on where its side is still open. */
 export function slideMove(
   currentPos: WorldPoint, vx: number, vy: number, dtSeconds: number, grid: WalkGrid, radius = BODY_RADIUS,
 ) {
@@ -346,6 +380,24 @@ export function slideMove(
       Math.max(middle, cross - r), Math.min(middle + 1, cross + r));
     if (!next || !(own?.stairSlope?.flight || next.stairSlope?.flight)) return 0;
     return line > middle ? line - r - 1e-8 - cross : line + 1 + r + 1e-8 - cross;
+  }
+  /**
+   * A move along the side of a flight, for a body that also heads towards it. It would take the
+   * body past the open part of the side before it gets there, so it waits at the end of that part,
+   * or goes back to it if only a shoulder is past it. Sliding on would lead away from the flight.
+   */
+  function alongSide(axis: 'x' | 'y', delta: number, inward: number): number {
+    if (!delta || !inward) return delta;
+    const across = axis === 'x' ? 'y' : 'x';
+    const side = Math.sign(inward);
+    const own = Math.floor(position[across]);
+    const entry = lastSideEntry(grid, axis, position, position[axis] + delta, own + side, r);
+    if (entry === undefined || (position[axis] + delta - entry) * delta <= 0) return delta;
+    // Whoever would only touch the side much further on is walking past the flight.
+    const gap = Math.max(0, (side > 0 ? own + 1 - position[across] : position[across] - own) - r);
+    const touch = position[axis] + delta * gap / Math.abs(inward);
+    if ((touch - entry) * Math.sign(delta) > SIDE_ENTRY_REACH) return delta;
+    return Math.max(-Math.abs(delta), Math.min(Math.abs(delta), entry - position[axis]));
   }
   /** Returns undefined after a free move, or else the way around what is there, which is 0 if there is none. */
   function advance(axis: 'x' | 'y', delta: number): number | undefined {
@@ -371,8 +423,8 @@ export function slideMove(
   for (let i = 0; i < steps; i++) {
     const dx = vx * dt / steps;
     const dy = vy * dt / steps;
-    const aroundX = advance('x', dx);
-    const aroundY = advance('y', dy);
+    const aroundX = advance('x', alongSide('x', dx, dy));
+    const aroundY = advance('y', alongSide('y', dy, dx));
     // Never against a sideways move that is still free. That one leads somewhere else.
     if (aroundX && (dy * aroundX >= 0 || aroundY !== undefined)) {
       position.y += Math.sign(aroundX) * Math.min(Math.abs(aroundX), Math.abs(dx));

@@ -146,9 +146,41 @@ describe('flights of stairs', () => {
     expect(push(grid, at(1.5, 1.9), at(2.5, 1.9))).toMatchObject({ y: expect.closeTo(3.8, 5), z: 0 });
   });
 
+  it.each(layouts)('is stepped onto by whoever heads up beside its foot: $axis, down $down, $lanes lanes', (layout) => {
+    const { grid, at } = room(layout);
+    const { lanes } = layout;
+    const sides = [{ edge: 2, inward: 1 }, { edge: 2 + lanes, inward: -1 }];
+    /** Walks up by `up` and towards the flight by `over`, from `gap` tiles beside it. */
+    const climb = (side: typeof sides[number], row: number, gap: number, up: number, over: number) => {
+      const across = side.edge - side.inward * gap;
+      return push(grid, at(row, across), at(row + up, across + side.inward * over));
+    };
+    for (const side of sides) {
+      // The body has to fit through below 0.1, and its middle is past the open part from 0.3 on.
+      for (const row of [-0.4, -0.1, 0.05, 0.25]) for (const gap of [0.15, 0.4, 0.9]) {
+        expect(climb(side, row, gap, 1.5, 1.5).z, `row ${row}, gap ${gap}`).toBeGreaterThan(0.3);
+      }
+      for (const gap of [0.15, 0.4, 0.9]) expect(climb(side, 0.35, gap, 1.5, 1.5).z).toBe(0);
+      // Heading for a place much further up is walking past.
+      expect(climb(side, -0.1, 0.9, 1.6, 0.4).z).toBe(0);
+      // Nobody who climbs is led off again.
+      expect(climb(side, 0.05, -0.4, 1, -1).z).toBeCloseTo(1.05, 5);
+    }
+  });
+
+  it('is not entered past furniture that stands in front of its foot', () => {
+    const from = [-0.1, 1.5] as const;
+    const to = [1.4, 3] as const;
+    const free = room();
+    expect(push(free.grid, free.at(...from), free.at(...to)).z).toBeGreaterThan(0.3);
+    const { grid, at } = room({ furniture: [{ ...prop, x: 2, y: 1, width: 1, depth: 1, rotation: 0 }] });
+    expect(push(grid, at(...from), at(...to))).toMatchObject({ x: expect.closeTo(1.8, 5), z: 0 });
+  });
+
   it('leaves the sides of a lone ramp closed', () => {
     const { grid, at } = room({ lone: true });
     expect(push(grid, at(0.05, 1.5), at(0.05, 2.5)).z).toBe(0);
+    expect(push(grid, at(-0.1, 1.5), at(0.9, 2.5)).z).toBe(0);
     expect(push(grid, at(0.5, 2.5), at(0.5, 3.5)).x).toBeCloseTo(2.8, 5);
     expect(findPath(grid, at(0.5, 2.5), at(0.5, 3.5)).length).toBeGreaterThan(1);
   });

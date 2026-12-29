@@ -106,6 +106,21 @@ function mouthsOf(flight: Flight) {
   return [{ edge: start, out: -1, z: zStart }, { edge: end, out: 1, z: zEnd }];
 }
 
+/** The sides of a flight that have a floor beside the lowest row. `up` leads along it to its head. */
+function lowSidesOf(flight: Flight) {
+  const { cells, start, end, first, last } = shapeOf(flight);
+  const foot = mouthsOf(flight).reduce((a, b) => (a.z < b.z ? a : b));
+  const { zStart, zEnd } = cells.find(c => c.along === (foot.out < 0 ? start : end - 1))!;
+  /** How far up from the foot the flight is still low enough to step over its side. */
+  const open = MAX_STEP / Math.abs(zEnd - zStart);
+  return [{ edge: first, inward: 1 }, { edge: last + 1, inward: -1 }].flatMap(({ edge, inward }) => {
+    const beside = (up: number, gap: number) => pointAt(flight, foot.edge - foot.out * up, edge - inward * gap, foot.z);
+    const { x, y, z } = beside(0.5, 0.5);
+    const floor = tileAt(grid, Math.floor(x), Math.floor(y), z);
+    return floor?.walkable && floor.elevation === z ? [{ foot, open, up: -foot.out, inward, beside }] : [];
+  });
+}
+
 /** Drags the stick so that the actor heads in a direction of the ground, until `done` or a standstill. */
 function drag(
   from: WorldPoint, { x, y }: { x: number; y: number }, done: (position: WorldPoint) => boolean, maxRise?: number,
@@ -254,6 +269,46 @@ describe.each(level.stairs.map(flight => [flight.id, flight] as const))('Free mo
 
 describe('The sides of the flights', () => {
   const mezzanine = level.stairs.find(({ toLevel }) => toLevel === 'mezzanine')!;
+  const lowSides = level.stairs.flatMap(flight =>
+    lowSidesOf(flight).map(side => ({ ...side, flight, id: flight.id, axis: flight.axis })));
+
+  it('are open near the foot of a flight along either axis', () => {
+    expect(new Set(lowSides.map(({ axis }) => axis))).toEqual(new Set(['x', 'y']));
+  });
+
+  it.each(lowSides)('lead onto $id for whoever heads up beside its foot, inward $inward', ({ flight, foot, open, up, inward, beside }) => {
+    for (const [along, across] of [[1, 1], [2, 1], [1, 2]] as const) {
+      for (const start of [-0.4, -0.1, 0.1, open - 0.05]) for (const gap of [0.15, 0.3, 0.5]) {
+        const on = drag(beside(start, gap), heading(flight, along * up, across * inward),
+          p => p.z > foot.z + MAX_STEP * 1.5, MAX_SIDE_RISE);
+        const label = `${along}:${across} from ${start}, ${gap} beside it`;
+        expect(isOn(flight, on), label).toBe(true);
+        expect(on.z, label).toBeGreaterThan(foot.z + MAX_STEP * 1.5);
+      }
+    }
+  });
+
+  it.each(lowSides)('stay closed further up $id for whoever heads up beside it, inward $inward', ({ flight, foot, open, up, inward, beside }) => {
+    const { start, end } = shapeOf(flight);
+    for (let from = open + 0.05; from < end - start; from += 0.25) for (const gap of [0.2, 0.5, 0.9]) {
+      const side = beside(from, gap);
+      if (!isWalkable(grid, Math.floor(side.x), Math.floor(side.y), foot.z)) continue;
+      const past = drag(side, heading(flight, up, inward), p => isOn(flight, p) || distance(p, side) > end - start);
+      expect(isOn(flight, past), `${from} up, ${gap} beside it`).toBe(false);
+      expect(past.z).toBe(foot.z);
+    }
+  });
+
+  it('do not lead from the floor below the mezzanine onto the flight or the deck', () => {
+    const { start, first, last } = shapeOf(mezzanine);
+    for (let across = first - 0.5; across <= last + 1.5; across += 0.5) for (const side of [-1, 0, 1]) {
+      const from = pointAt(mezzanine, start - 0.5, across, 0);
+      if (!isWalkable(grid, Math.floor(from.x), Math.floor(from.y), from.z)) continue;
+      const below = drag(from, heading(mezzanine, 1, side), p => distance(p, from) > 3);
+      expect(isOn(mezzanine, below), `${across}, ${side}`).toBe(false);
+      expect(below.z, `${across}, ${side}`).toBe(0);
+    }
+  });
 
   it('can be stepped over where the floor meets them, and only there', () => {
     const { first, last, end } = shapeOf(mezzanine);
