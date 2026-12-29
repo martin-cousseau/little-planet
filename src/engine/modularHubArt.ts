@@ -12,7 +12,7 @@ import {
   type MapDrawable, type StillDrawable, type StillRoom,
 } from './stillRoom';
 import type {
-  AABB3D, MapObjectPlacement, ModularFloorSlab, ModularLevelDef, ModularWorldLayout, ScreenBounds,
+  AABB3D, MapObjectPlacement, ModularFloorSlab, ModularLevelDef, ModularTileRegion, ModularWorldLayout, ScreenBounds,
 } from './types';
 
 export { overlaps, type MapDrawable, type StillDrawable, type StillRoom };
@@ -82,8 +82,8 @@ interface CutSprite {
   y1: number;
 }
 
-function polygon(ctx: PixelContext, points: readonly (readonly [number, number])[], z: number) {
-  ctx.beginPath();
+function polygon(ctx: PixelContext, points: readonly (readonly [number, number])[], z: number, append = false) {
+  if (!append) ctx.beginPath();
   points.forEach(([x, y], i) => {
     const p = worldToScreen({ x, y, z }, logical);
     if (i) ctx.lineTo(p.x, p.y);
@@ -92,8 +92,8 @@ function polygon(ctx: PixelContext, points: readonly (readonly [number, number])
   ctx.closePath();
 }
 
-function quad(ctx: PixelContext, x: number, y: number, width: number, depth: number, z: number) {
-  polygon(ctx, [[x, y], [x + width, y], [x + width, y + depth], [x, y + depth]], z);
+function quad(ctx: PixelContext, x: number, y: number, width: number, depth: number, z: number, append = false) {
+  polygon(ctx, [[x, y], [x + width, y], [x + width, y + depth], [x, y + depth]], z, append);
 }
 
 /** Half the width of a round shadow, in world pixels. */
@@ -298,11 +298,20 @@ export class ModularHubArt {
     changed.push(...old.values());
     const shadows = changed.filter(({ shadow }) => shadow !== 'none').map(shadowBounds);
 
+    const previousPaint = before.layout.paint ?? {};
+    const paint = layout.paint ?? {};
+    const floorDamage: ScreenBounds[] = [];
+    for (const key of new Set([...Object.keys(previousPaint), ...Object.keys(paint)])) {
+      if (previousPaint[key]?.assetId !== paint[key]?.assetId) {
+        floorDamage.push((paint[key] ?? previousPaint[key])!.bounds);
+      }
+    }
     const moved = !same(before.layout.bounds, layout.bounds);
     for (const [key, tile] of this.floorTiles) {
       // The ground floor is cut into tiles from the corner of the room.
       const shifted = moved && key.startsWith(`${BASE_FLOOR}|`);
-      if (shifted || shadows.some(area => overlaps(area, tile.bounds))) this.floorTiles.delete(key);
+      const touches = (area: ScreenBounds) => overlaps(area, tile.bounds);
+      if (shifted || floorDamage.some(touches) || shadows.some(touches)) this.floorTiles.delete(key);
     }
     if (moved) {
       this.fullLayer.overview = undefined;
@@ -310,7 +319,7 @@ export class ModularHubArt {
       this.fullLayer.overviewExtrasFailed = false;
     }
     const damage = [
-      ...changed.map(({ screenBounds }) => screenBounds), ...shadows,
+      ...floorDamage, ...changed.map(({ screenBounds }) => screenBounds), ...shadows,
       ...swappedAreas(before.stillRoom.decals, this.stillRoom.decals),
       ...swappedAreas(before.stillRoom.world, this.stillRoom.world),
     ];
@@ -605,7 +614,13 @@ export class ModularHubArt {
     const { levels, objects } = this.layout;
     if (levels.some(level => level.tileRegions.some(region => arrived.has(region.spriteUrl)))) this.forgetRoom();
     else {
+      const floorDamage = Object.values(this.layout.paint ?? {})
+        .filter(region => arrived.has(region.spriteUrl)).map(region => region.bounds);
+      for (const [key, tile] of this.floorTiles) {
+        if (floorDamage.some(area => overlaps(area, tile.bounds))) this.floorTiles.delete(key);
+      }
       const damage = objects.filter(({ spriteUrl }) => arrived.has(spriteUrl)).map(({ screenBounds }) => screenBounds);
+      damage.push(...floorDamage);
       this.repaintLayer(this.fullLayer, damage, this.paintFullContent);
       this.syncOverviewExtras(this.fullLayer, this.paintFullContent, damage);
       if (this.splitCache) {
@@ -1177,7 +1192,21 @@ export class ModularHubArt {
       ctx.fillStyle = face.color;
       ctx.fill();
     }
-    for (const region of level.tileRegions) {
+    // Clip adjacent cells of one repeat together. This avoids antialiasing
+    // seams and draws the source image once even for a fully painted patch.
+    const patches = new Map<string, ModularTileRegion & { cells: ModularTileRegion[] }>();
+    for (const cell of Object.values(this.layout.paint ?? {})) {
+      if (cell.levelId !== level.id || (part && !overlaps(part, cell.bounds))) continue;
+      const { span, spriteUrl, assetId } = cell;
+      const x = Math.floor(cell.x / span) * span;
+      const y = Math.floor(cell.y / span) * span;
+      const key = `${assetId}:${x}:${y}`;
+      const patch = patches.get(key);
+      if (patch) patch.cells.push(cell);
+      else patches.set(key, { assetId, spriteUrl, x, y, span, width: span, depth: span, cells: [cell] });
+    }
+    const regions: (ModularTileRegion & { cells?: ModularTileRegion[] })[] = [...level.tileRegions, ...patches.values()];
+    for (const region of regions) {
       const image = this.image(region.spriteUrl);
       if (!image || typeof ctx.clip !== 'function') continue;
       const { x, y, width, depth, span } = region;
@@ -1190,7 +1219,10 @@ export class ModularHubArt {
       }
       ctx.save();
       // A hair wider than the region, or the edge pixels of two regions would both be see-through.
-      quad(ctx, x - 0.01, y - 0.01, width + 0.02, depth + 0.02, z);
+      ctx.beginPath();
+      for (const cell of region.cells ?? [region]) {
+        quad(ctx, cell.x - 0.01, cell.y - 0.01, cell.width + 0.02, cell.depth + 0.02, z, true);
+      }
       ctx.clip();
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';

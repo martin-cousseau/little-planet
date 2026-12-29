@@ -46,7 +46,7 @@ There is no hosted public demo yet. Follow the [self-host guide](#self-hosting-g
 ## Features
 
 - **Sunlit Conservatory (`/`):** Real-time 2-player isometric world with tap-to-walk A\* pathfinding, virtual touch stick / keyboard movement, live Presence, 10 Hz movement interpolation, ephemeral speech bubbles, emotes, kiss interactions, floating daily mood emojis, and 24-hour pinned map notes.
-- **Wardrobe & Build Mode:** Live-synced avatar customization (male/female presentation, skin tones, hairstyles, outfits, accessories, and presets — partners can dress each other) plus 24 placeable isometric furniture items with rotations and color variants. The original furniture of the hub can be moved, turned, and stored as well. Both partners arrange the same room, and see each other's changes live.
+- **Wardrobe & Build Mode:** Live-synced avatar customization (male/female presentation, skin tones, hairstyles, outfits, accessories, and presets — partners can dress each other) plus 24 placeable isometric furniture items with rotations and color variants. The original furniture of the hub can be moved, turned, and stored as well. Partners can paint individual floors with eight finishes and remove or restore railings and half walls. Both partners arrange the same room, and see each other's changes live.
 - **Multi-Species Pets:** Six shared companion species (`cat`, `dog`, `bunny`, `fox`, `shiba`, `owl`) with curated coats, autonomous AI routines, petting/care, and Realtime sync.
 - **Life Hub & Analytics:** Daily check-ins (with shared Sunlit Coin rewards), collaborative Goals & Daily Tasks, shared Trips planner, a private-by-default Journal with optional per-entry space sharing and calendar dashboards, an owner-only Cycle Tracker (with optional period-date-only partner summary), and a fullscreen Multi-Horizon Analytics dashboard.
 - **Dedicated Destinations:** Standalone **Gym Tracker** at `/gym` (programs, workout runner, set logs, milestones) and **Travel Planet** at `/travel` (pure Canvas2D orthographic Earth globe, personal stay history, stats, and Schengen 90/180 estimates).
@@ -145,12 +145,12 @@ For more detail, see [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) and [`docs
 
 The steps below set up a new instance. See [`docs/SELF_HOSTING.md`](./docs/SELF_HOSTING.md) for a list of migrations, email template details, and troubleshooting.
 
-### 1. Create a Supabase Project & Apply Migrations `001–024`
+### 1. Create a Supabase Project & Apply Migrations `001–025`
 
 1. Create a new project on [Supabase](https://supabase.com/dashboard) (Free tier).
 2. From **Project Settings -> API**, note your **Project URL**, **anon / publishable key**, and **service_role key**.
-3. Apply **all 24 SQL migrations** in [`supabase/migrations/`](./supabase/migrations/) **in numerical order (`001` through `024`)**:
-   - **Option A — Supabase SQL Editor:** Open **SQL Editor** and run each file from `001_core_spaces_worlds.sql` through `024_layout_reset.sql` in exact order (`001`, `002`, ..., `024`).
+3. Apply **all 25 SQL migrations** in [`supabase/migrations/`](./supabase/migrations/) **in numerical order (`001` through `025`)**:
+   - **Option A — Supabase SQL Editor:** Open **SQL Editor** and run each file from `001_core_spaces_worlds.sql` through `025_floor_and_edge_overrides.sql` in exact order (`001`, `002`, ..., `025`).
    - **Option B — `psql`:** Set `SUPABASE_DB_URL` to the connection string from your project **Connect** dialog, then run this from the repository root:
      ```bash
      (

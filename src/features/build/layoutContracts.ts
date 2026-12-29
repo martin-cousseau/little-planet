@@ -1,13 +1,18 @@
 import { z } from 'zod';
 import type { LayoutOp } from '@/engine/layout/ops';
+import { MATERIALS } from '@/engine/layout/surfaces';
 
 /** What the browser and /api/world-layout say to each other. */
 
 /** Mirrors the limit in `020_world_layouts.sql`. */
 export const MAX_LAYOUT_OPS = 64;
+/** Per-cell revisions travel together as one bounded SQL operation. */
+const MAX_STROKE_CELLS = 2048;
 
 const uuid = z.uuid().toLowerCase();
 const revision = z.int().nonnegative();
+const surfaceValue = z.enum(Object.keys(MATERIALS) as (keyof typeof MATERIALS)[]).nullable();
+const surfaceKey = z.string().regex(/^f:[a-z_]{1,40}:\d{1,2}:\d{1,2}$/);
 const rotation = z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]);
 const tile = z.int().min(0).max(63);
 const variant = z.string().regex(/^[a-z0-9_-]{1,40}$/).nullable();
@@ -24,6 +29,7 @@ const offset = z.int().min(0).max(127);
  * there can be two of them on one tile. Without it, the highest one is meant.
  */
 const requestOpSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('surface.set'), key: surfaceKey, value: surfaceValue, baseRevision: revision }),
   z.strictObject({
     kind: z.literal('furniture.insert'),
     item: z.strictObject({
@@ -59,7 +65,8 @@ export const layoutRequestSchema = z.discriminatedUnion('action', [
     /** The same for every attempt at one change, so that it is applied once. */
     mutationId: uuid,
     baseVersion: z.int().positive(),
-    ops: z.array(requestOpSchema).min(1).max(MAX_LAYOUT_OPS),
+    ops: z.array(requestOpSchema).min(1).max(MAX_STROKE_CELLS).refine(ops =>
+      ops.every(op => op.kind === 'surface.set') || ops.length <= MAX_LAYOUT_OPS),
   }),
   z.strictObject({
     action: z.literal('reset'),
@@ -128,6 +135,7 @@ export const layoutSnapshotSchema = z.object({
   layoutId: z.string(),
   baseVersion: z.int().positive(),
   revision,
+  surfaces: z.record(surfaceKey, z.object({ value: surfaceValue, revision })).optional(),
   resetRevision: revision.default(0),
   furniture: z.array(layoutPlacementSchema),
   objects: z.array(objectSchema),
@@ -176,6 +184,7 @@ export type LayoutErrorCode =
 export function toRequestOps(ops: readonly LayoutOp[]): LayoutRequestOp[] {
   return ops.map((op): LayoutRequestOp => {
     switch (op.kind) {
+      case 'surface.set': return op;
       case 'furniture.insert': {
         const { id, catalog_item_id, variant, tile_x, tile_y, rotation, level_id, stored } = op.item;
         return {

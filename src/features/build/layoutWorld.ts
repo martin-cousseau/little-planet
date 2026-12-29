@@ -71,7 +71,7 @@ const MAX_RECENT = 8;
  * The same object as before for a layout that gives the same map.
  */
 export function layoutEdits(
-  { objects, deletedObjectIds, furniture }: Pick<LayoutState, 'objects' | 'deletedObjectIds' | 'furniture'>,
+  { objects, deletedObjectIds, surfaces, furniture }: Pick<LayoutState, 'objects' | 'deletedObjectIds' | 'surfaces' | 'furniture'>,
 ): LayoutEdits {
   const wanted = new Set(objects.flatMap((object) =>
     (object.state === 'placed' && object.host_key?.startsWith('u:') ? [object.host_key.slice(2)] : [])));
@@ -84,7 +84,7 @@ export function layoutEdits(
       turned: row.rotation % 2 === 1, surface: item.surface,
     }];
   });
-  const edits = { objects, deletedObjectIds, ...(hosts.length > 0 && { hosts }) };
+  const edits = { objects, deletedObjectIds, surfaces, ...(hosts.length > 0 && { hosts }) };
   const key = editsKey(edits);
   if (key === editsKey(NO_EDITS)) return NO_EDITS;
   const known = recent.get(key) ?? edits;

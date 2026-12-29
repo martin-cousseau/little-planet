@@ -22,6 +22,7 @@ import { isDeck, levelIdAt } from './layoutWorld';
 import { furnitureHitPath } from './nb3Furniture';
 import { rotatedSize } from './placement';
 import { selectables, type Selectable } from './selectable';
+import { EdgeHandles, PaintOverlay } from './SurfaceOverlay';
 import { TileGrid } from './TileGridOverlay';
 
 interface HitAreaProps {
@@ -195,6 +196,7 @@ function ActiveBuildOverlay({ view, children }: BuildModeOverlayProps) {
   const aimSource = useBuildStore((state) => state.aimSource);
   const dragging = useBuildStore((state) => state.dragging);
   const level = useBuildStore((state) => state.level);
+  const brush = useBuildStore(state => state.brush);
   const homeLevel = useBuildStore((state) => state.homeLevel);
   const preview = useBuildStore(previewOf);
   const held = useBuildStore(heldOf);
@@ -205,7 +207,7 @@ function ActiveBuildOverlay({ view, children }: BuildModeOverlayProps) {
   const holding = hand !== null;
   const heldKey = hand?.key;
   const { room, others } = useBuildStore((state) => settingOf(state, heldKey));
-  const targets = selectables(layout, placements, homeLevel);
+  const targets = brush !== 'arrange' ? [] : selectables(layout, placements, homeLevel);
   const hit = useMemo(() => hand && handlePath(hand), [hand]);
 
   useEffect(() => {
@@ -278,6 +280,7 @@ function ActiveBuildOverlay({ view, children }: BuildModeOverlayProps) {
   }
 
   function targetOf(event: PointerEvent<HTMLElement>, sample: GestureSample): GestureTarget {
+    if (brush !== 'arrange') return { kind: 'floor' };
     const hit = event.target instanceof Element ? event.target : null;
     const near = sample.type === 'touch' ? view.current : null;
     if (holding) {
@@ -332,12 +335,16 @@ function ActiveBuildOverlay({ view, children }: BuildModeOverlayProps) {
             <HitArea key={target.key} target={target} selected={target.key === selectedKey} selectable={!holding} />
           ))}
           {children}
+          {brush === 'edges' && <EdgeHandles level={level} />}
         </div>
         {held && <HeldCanvas view={view} />}
         <div ref={aboveRef} className="lp-world">
           {held && hit && preview && <HeldHandle held={held} hit={hit} reason={preview.reason} />}
         </div>
       </div>
+      {brush !== 'arrange' && brush !== 'pan' && brush !== 'edges' && (
+        <PaintOverlay key={`${level}:${brush}:${layout.resetRevision}`} level={level} brush={brush} view={view} />
+      )}
       {tooSmall && !dragging && (
         <button
           type="button"

@@ -2,6 +2,7 @@
 
 import { useMemo, useState, type ReactNode } from 'react';
 import { findAssembly } from '@/engine/layout/definitions';
+import { MATERIALS, edges } from '@/engine/layout/surfaces';
 import { ChevronDownIcon } from '@/hud/icons';
 import { useVisualViewportInset } from '@/hud/useVisualViewportInset';
 import { audioEngine } from '@/lib/audio';
@@ -15,12 +16,13 @@ import { CATALOG, CATALOG_CATEGORIES, type CatalogCategory } from './catalog';
 import { FurnitureSprite } from './FurnitureSprite';
 import { MapObjectIcon } from './MapObjectIcon';
 
-type PaletteTab = 'catalog' | 'stored';
+type PaletteTab = 'catalog' | 'stored' | 'floors';
 type Filter = CatalogCategory | 'all';
 
 const TABS: { id: PaletteTab; label: string }[] = [
   { id: 'catalog', label: 'Catalog' },
   { id: 'stored', label: 'Stored' },
+  { id: 'floors', label: 'Floors' },
 ];
 const FILTERS: { id: Filter; label: string }[] = [{ id: 'all', label: 'All' }, ...CATALOG_CATEGORIES];
 
@@ -61,6 +63,40 @@ function PaletteItem({ label, chosen, onChoose, disabled = false, corner, childr
       </button>
       {corner}
     </li>
+  );
+}
+
+function Floors() {
+  const brush = useBuildStore(state => state.brush);
+  const level = useBuildStore(state => state.level);
+  const { setBrush } = useBuildStore.getState();
+  const hasEdges = edges.some(edge => edge.levelId === level);
+  return (
+    <>
+      <div className="flex items-center gap-1 px-3 text-xs">
+        {(['pan', null, 'edges'] as const).map(tool => (
+          <button key={String(tool)} type="button" aria-pressed={brush === tool} onClick={() => setBrush(tool)}
+            className="h-11 rounded-full px-3 font-semibold aria-pressed:bg-[var(--lp-glass-wash)]">
+            {tool === 'edges' ? 'Edges' : tool === 'pan' ? 'Pan' : 'Erase paint'}
+          </button>
+        ))}
+      </div>
+      <p className={`px-4 py-1 text-xs ${QUIET}`}>
+        {brush === 'edges' ? hasEdges ? 'Tap − to remove or + to restore.' : 'Choose Ground or Loft to edit edges.'
+          : brush === 'pan' ? 'Drag to pan. Choose a finish to paint.' : 'Drag to brush. Lift to save. Choose Pan to move.'}
+      </p>
+      <ul className="lp-build-items">
+        {(Object.keys(MATERIALS) as (keyof typeof MATERIALS)[]).map(id => {
+          const [label, asset] = MATERIALS[id];
+          return (
+            <PaletteItem key={id} label={label} chosen={brush === id} onChoose={() => setBrush(id)}>
+              <span className="block h-full bg-contain bg-center bg-no-repeat"
+                style={{ backgroundImage: `url(/assets/hubs/sunlit/${asset}.webp)` }} />
+            </PaletteItem>
+          );
+        })}
+      </ul>
+    </>
   );
 }
 
@@ -150,7 +186,10 @@ function Stored() {
   const things = useMemo(() => storedThings(layout).flatMap((key): StoredEntry[] => {
     const thing = itemOf(layout, key);
     if (thing) return [{ key, label: thing.item.label, ...thing }];
-    // Non-arrangeable objects (e.g. edges in a later phase) stay visible in Stored so nothing feels lost.
+    const assembly = isObjectKey(key) && findAssembly(key.slice(2));
+    if (assembly && assembly.placement === 'edge') {
+      return [{ key, label: `Restore ${assembly.label}`, item: null, variant: null }];
+    }
     const label = isObjectKey(key) ? findAssembly(key.slice(2))?.label : undefined;
     return label ? [{ key, label: `${label} (not placeable yet)`, item: null, variant: null }] : [];
   }), [layout]);
@@ -171,7 +210,7 @@ function Stored() {
           key={key}
           label={label}
           chosen={key === heldKey}
-          disabled={!item}
+          disabled={!item && findAssembly(key.slice(2))?.placement !== 'edge'}
           corner={isDeletable(key) && (
             <button
               type="button"
@@ -184,6 +223,7 @@ function Stored() {
             </button>
           )}
           onChoose={() => {
+            if (!item) return useBuildStore.getState().toggleEdge(key.slice(2));
             const { takeStored, stepBack } = useBuildStore.getState();
             if (key === heldKey) stepBack();
             else takeStored(key);
@@ -225,10 +265,11 @@ export function BuildPalette() {
               aria-selected={id === tab}
               aria-controls="build-palette-panel"
               onClick={() => {
+                useBuildStore.getState().setBrush(id === 'floors' ? 'pan' : 'arrange');
                 setTab(id);
                 setOpen(true);
               }}
-              className={`h-11 rounded-full px-3.5 text-[15px] font-semibold tracking-[-0.01em] transition-colors ${
+              className={`h-11 rounded-full px-1 text-[13px] font-semibold tracking-[-0.01em] transition-colors ${
                 id === tab ? 'text-[var(--lp-glass-ink)]' : `${QUIET} opacity-70 hover:opacity-100`
               }`}
             >
@@ -259,7 +300,7 @@ export function BuildPalette() {
         </button>
       </div>
       <div id="build-palette-panel" role="tabpanel" aria-labelledby={`build-tab-${tab}`} className="lp-build-panel">
-        {tab === 'catalog' ? <Catalog /> : <Stored />}
+        {tab === 'floors' ? <Floors /> : tab === 'catalog' ? <Catalog /> : <Stored />}
       </div>
       <ul aria-label="Tiles" className={`lp-build-legend ${QUIET}`}>
         {LEGEND.map(({ kind, label }) => (

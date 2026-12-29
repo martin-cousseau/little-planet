@@ -816,6 +816,26 @@ begin
   perform pg_temp.verify(r.result::jsonb @> '{"revision":1004,"committed_revision":1003,"reset_revision":1003,
     "objects":[{"object_id":"sofa","state":"stored"}]}', 'retry preserves subsequent edits');
 
+  -- A large stroke has one receipt, and cannot be partially applied.
+  select jsonb_build_array(jsonb_build_object('op','surfaces.set','changes',
+    jsonb_object_agg(format('f:ground:%s:%s', 1+n%20, 1+n/20), 'oak')))
+    into v_json from generate_series(0,199) n;
+  select * into r from pg_temp.act(v_member, pg_temp.commit_sql(v_world, 1004, v_json));
+  perform pg_temp.verify(r.error is null and r.result::jsonb @> '{"revision":1005,
+    "surfaces":{"f:ground:20:10":{"value":"oak","revision":1005}},"deleted_object_ids":["floor_lamp"]}'
+    and (select count(*)=200 from public.world_surface_overrides where world_id=v_world),
+    'one stroke, one revision: ' || r.error);
+  perform pg_temp.verify((pg_temp.act(v_member, pg_temp.commit_sql(v_world, 1005,
+    '[{"op":"surfaces.set","changes":{"f:ground:1:1":null,"f:ground:2:1":"hidden"}}]'))).error
+    = 'INVALID_LAYOUT_INPUT', 'reject entire invalid stroke');
+  select * into r from pg_temp.act(v_owner, pg_temp.commit_sql(v_world, 1005,
+    '[{"op":"object.store","object_id":"railing_east_0"}]'));
+  perform pg_temp.verify(r.result::jsonb @> '{"objects":[{"object_id":"railing_east_0","state":"stored","revision":1006}],
+    "surfaces":{"f:ground:1:1":{"value":"oak"}}}', 'edge and floor share snapshot');
+  select * into r from pg_temp.act(v_owner, format('select public.reset_world_layout(%L, gen_random_uuid())', v_world));
+  perform pg_temp.verify(r.result::jsonb -> 'surfaces' = '{}'::jsonb and r.result::jsonb @>
+    '{"reset_revision":1007,"deleted_object_ids":["floor_lamp"]}', 'reset clears surfaces only');
+
   raise notice 'ALL WORLD_LAYOUTS_SQL_ASSERTIONS_PASSED';
 end;
 $test$;

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Two and more real connections against migrations 020, 023 and 024 (LIT-157, LIT-161, LIT-162):
+ * Two and more real connections against migrations 020, 023, 024 and 025 (LIT-157, LIT-161, LIT-162):
  * conflicting commits, commits against direct writes, and moving against deleting.
  *
  * Usage:
@@ -345,6 +345,24 @@ const tests = {
     assert.equal(committed + refused, 320);
     assert.equal(await revision(), at + committed);
     console.log(`     ${committed} writes went through, ${refused} were asked to look again`);
+  },
+
+  async 'a stroke and reset serialize with partner edge changes'() {
+    const at = await revision();
+    const edge = [{ op: 'object.store', object_id: 'railing_south_0' }];
+    const floor = [{ op: 'surfaces.set', changes: { 'f:ground:2:2': 'oak' } }];
+    await b.as(member);
+    try {
+      const [painted, stale] = await overlap(commit(at, floor), commit(at, edge));
+      assert.equal(painted.result, String(at + 1));
+      assert.equal(stale.error, 'LAYOUT_REVISION_CHANGED');
+      const [cleared, retry] = await overlap(reset(), commit(at + 1, edge));
+      assert.equal(cleared.result, String(at + 2));
+      assert.equal(retry.error, 'LAYOUT_REVISION_CHANGED');
+      assert.equal(await count(`public.world_surface_overrides where world_id='${world}'`), 0);
+    } finally {
+      await b.as(owner);
+    }
   },
 
   async 'reset invalidates a concurrent partner edit and a stale deletion'() {

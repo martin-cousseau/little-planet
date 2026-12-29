@@ -7,6 +7,8 @@
  * or the shape of the room.
  */
 
+import type { SurfaceOp, Surfaces } from './surfaces';
+
 export type LayoutRotation = 0 | 1 | 2 | 3;
 
 /** Where a piece of catalog furniture stands. Always written as a whole. */
@@ -63,6 +65,8 @@ export type ObjectOverride = {
 );
 
 export interface LayoutState<F extends FurnitureItem = FurnitureItem> {
+  surfaces?: Surfaces;
+  resetRevision?: number;
   revision: number;
   furniture: readonly F[];
   objects: readonly ObjectOverride[];
@@ -78,6 +82,7 @@ export type FurniturePatch = Partial<FurnitureGeometry & Pick<FurnitureItem, 'va
  * not an operation: it can neither be undone nor replayed.
  */
 export type LayoutOp<F extends FurnitureItem = FurnitureItem> =
+  | SurfaceOp
   | { kind: 'furniture.insert'; item: F }
   | { kind: 'furniture.update'; id: string; baseRevision: number; patch: FurniturePatch }
   | { kind: 'furniture.delete'; id: string; baseRevision: number }
@@ -91,6 +96,7 @@ export const objectKey = (id: string) => `a:${id}`;
 /** What an operation changes. Two operations conflict only if their keys are the same. */
 export function opKey(op: LayoutOp): string {
   switch (op.kind) {
+    case 'surface.set': return op.key;
     case 'furniture.insert': return furnitureKey(op.item.id);
     case 'furniture.update':
     case 'furniture.delete': return furnitureKey(op.id);
@@ -100,6 +106,7 @@ export function opKey(op: LayoutOp): string {
 
 /** The revision that last touched a key: 0 for a default object, null for furniture that is not there. */
 export function revisionOf(state: LayoutState, key: string): number | null {
+  if (key.startsWith('f:')) return state.surfaces?.[key]?.revision ?? state.resetRevision ?? 0;
   const id = key.slice(2);
   if (key.startsWith('u:')) return state.furniture.find((item) => item.id === id)?.layout_revision ?? null;
   return state.objects.find((object) => object.object_id === id)?.revision ?? 0;
@@ -111,7 +118,8 @@ export const newlyDeleted = (before: LayoutState, after: LayoutState): string[] 
 
 /** Everything that was added, removed or changed between two confirmed layouts. */
 export function changedKeys(before: LayoutState, after: LayoutState): Set<string> {
-  const revisions = ({ furniture, objects }: LayoutState) => new Map([
+  const revisions = ({ furniture, objects, surfaces = {} }: LayoutState) => new Map([
+    ...Object.entries(surfaces).map(([key, row]) => [key, row.revision] as const),
     ...furniture.map((item) => [furnitureKey(item.id), item.layout_revision] as const),
     ...objects.map((object) => [objectKey(object.object_id), object.revision] as const),
   ]);
@@ -126,6 +134,10 @@ export function changedKeys(before: LayoutState, after: LayoutState): Set<string
 
 function applyOp<F extends FurnitureItem>(state: LayoutState<F>, op: LayoutOp<F>): LayoutState<F> {
   switch (op.kind) {
+    case 'surface.set': {
+      const row = { value: op.value, revision: revisionOf(state, op.key) ?? 0 };
+      return { ...state, surfaces: { ...state.surfaces, [op.key]: row } };
+    }
     case 'furniture.insert':
       // Already there once the server has answered on another path.
       if (state.furniture.some(({ id }) => id === op.item.id)) return state;
@@ -159,7 +171,17 @@ export function applyOps<F extends FurnitureItem>(
   state: LayoutState<F>,
   ops: readonly LayoutOp<F>[],
 ): LayoutState<F> {
-  return ops.reduce(applyOp, state);
+  // A pending queue may include both furniture and several large strokes.
+  // Copy the surface map once across the whole queue.
+  let surfaces: Surfaces | undefined;
+  for (const op of ops) {
+    if (op.kind !== 'surface.set') state = applyOp(state, op);
+    else {
+      surfaces ??= { ...state.surfaces };
+      surfaces[op.key] = { value: op.value, revision: revisionOf(state, op.key) ?? 0 };
+    }
+  }
+  return surfaces ? { ...state, surfaces } : state;
 }
 
 const GEOMETRY = [
@@ -168,6 +190,7 @@ const GEOMETRY = [
 
 function invertOp<F extends FurnitureItem>(before: LayoutState<F>, op: LayoutOp<F>): LayoutOp<F> | null {
   switch (op.kind) {
+    case 'surface.set': return { ...op, value: before.surfaces?.[op.key]?.value ?? null };
     case 'furniture.insert':
       if (before.furniture.some(({ id }) => id === op.item.id)) return null;
       return { kind: 'furniture.delete', id: op.item.id, baseRevision: op.item.layout_revision };
@@ -206,6 +229,10 @@ export function invertOps<F extends FurnitureItem>(
   before: LayoutState<F>,
   ops: readonly LayoutOp<F>[],
 ): LayoutOp<F>[] {
+  // A stroke visits each key once. Read the original cells without copying the map per tile.
+  if (ops.every(op => op.kind === 'surface.set')) {
+    return ops.map(op => ({ ...op, value: before.surfaces?.[op.key]?.value ?? null })).reverse();
+  }
   const inverse: LayoutOp<F>[] = [];
   let state = before;
   for (const op of ops) {
@@ -239,6 +266,7 @@ export interface RebaseResult<Op> {
 
 /** The part of an operation that rebasing looks at, so that requests can be rebased as they come in. */
 export type RebasableOp =
+  | SurfaceOp
   | { kind: 'furniture.insert'; item: { id: string } }
   | { kind: 'furniture.update'; id: string; baseRevision: number }
   | { kind: 'furniture.delete'; id: string; baseRevision: number }
@@ -258,7 +286,9 @@ export function rebaseOps<Op extends RebasableOp>(state: LayoutState, ops: reado
   const kept: Op[] = [];
   for (const op of ops) {
     const rebasable: RebasableOp = op;
-    if (rebasable.kind === 'furniture.insert') {
+    if (rebasable.kind === 'surface.set') {
+      if (revisionOf(state, rebasable.key) !== rebasable.baseRevision) conflicts.add(rebasable.key);
+    } else if (rebasable.kind === 'furniture.insert') {
       const key = furnitureKey(rebasable.item.id);
       if (added.has(key) || revisionOf(state, key) !== null) conflicts.add(key);
       added.add(key);

@@ -1,3 +1,4 @@
+import type { Surfaces } from '@/engine/layout/surfaces';
 import { SUNLIT_LAYOUT } from '@/engine/layout/definitions';
 import type { ObjectOverride } from '@/engine/layout/ops';
 import { draftPlacement, type LayoutSqlOp } from '../layoutCommit';
@@ -32,6 +33,7 @@ function withoutKind<Op extends { op: string }>(op: Op): Omit<Op, 'op'> {
  */
 export class FakeDatabase {
   revision = 0;
+  surfaces: Surfaces = {};
   resetRevision = 0;
   /** Whether the simulated caller is the space owner (required for `reset_world_layout`). */
   isOwner = true;
@@ -111,6 +113,7 @@ export class FakeDatabase {
     return structuredClone({
       world_id: WORLD, space_id: SPACE, layout_id: 'sunlit-conservatory-coffee-loft', base_version: 1,
       revision: this.revision, reset_revision: this.resetRevision, furniture: this.furniture,
+      surfaces: this.surfaces,
       objects: this.objects, deleted_object_ids: this.deletedObjectIds,
       committed_revision: this.receipts.get(mutationId as string)?.revision ?? null,
     });
@@ -126,6 +129,7 @@ export class FakeDatabase {
     }
     this.change((rows, revision) => {
       this.resetRevision = revision;
+      this.surfaces = {};
       this.objects = SUNLIT_LAYOUT.assemblies
         .filter(({ id, movable }) => movable && !this.deletedObjectIds.includes(id))
         .map(({ id, host }): ObjectOverride => ({
@@ -161,6 +165,9 @@ export class FakeDatabase {
 
   private apply(rows: LayoutPlacement[], op: LayoutSqlOp, revision: number): LayoutPlacement[] {
     switch (op.op) {
+      case 'surfaces.set':
+        for (const [key, value] of Object.entries(op.changes)) this.surfaces[key] = { value, revision };
+        return rows;
       case 'furniture.insert': {
         return [...rows, placed({ ...withoutKind(op), layout_revision: revision })];
       }

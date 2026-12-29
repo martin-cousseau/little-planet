@@ -6,6 +6,7 @@ import {
   furnitureKey, invertOps, objectKey, opKey, rebaseOps, revisionOf, withBaseRevision,
 } from '@/engine/layout/ops';
 import { NO_EDITS, type LayoutEdits } from '@/engine/layout/resolve';
+import { surfaceLevel, type SurfaceOp, type SurfaceValue } from '@/engine/layout/surfaces';
 import { pointOn } from '@/engine/layout/tabletops';
 import { turnedBack } from '@/engine/layout/validate';
 import { arrangeLevel } from '@/engine/sunlitHubLevel';
@@ -71,7 +72,10 @@ export interface ResetQuestion {
 
 const NO_SCOPE: FeatureScope = { spaceId: null, userId: null, worldId: null };
 
+export type Brush = SurfaceValue | 'edges' | 'pan' | 'arrange';
+
 interface BuildState {
+  brush: Brush;
   buildModeActive: boolean;
   /**
    * How this space has changed the default map. Null until that is known, and until then
@@ -116,6 +120,9 @@ interface BuildState {
 }
 
 interface BuildActions {
+  setBrush: (brush: Brush) => void;
+  toggleEdge: (id: string) => void;
+  paint: (keys: string[], value: SurfaceValue) => void;
   hydrate: (scope: FeatureScope) => Promise<void>;
   /** Picks up what the partner has changed. */
   refresh: () => Promise<void>;
@@ -185,6 +192,7 @@ const EMPTY_HAND = {
 } satisfies Partial<BuildState>;
 
 const NOTHING_CHOSEN = {
+  brush: 'arrange',
   ...EMPTY_HAND, selectedCatalogItemId: null, selectedVariant: null, selectedKey: null, rotation: 0,
 } satisfies Partial<BuildState>;
 
@@ -276,7 +284,7 @@ function putBack({ layout, selectedKey, homeLevel }: BuildState): Partial<BuildS
 /** Whether players may delete something for good. The database has the last word. */
 export function isDeletable(key: string | null): key is string {
   const assembly = key !== null && isObjectKey(key) ? findAssembly(key.slice(2)) : undefined;
-  return assembly !== undefined && isArrangeable(assembly);
+  return assembly !== undefined && (isArrangeable(assembly) || (assembly.placement === 'edge' && assembly.deletable));
 }
 
 const isSameDeletion = (a: Deletion, b: Deletion) =>
@@ -326,12 +334,12 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
   function startSync(): LayoutSync {
     const live = liveScope(scope);
     return new LayoutSync(live && live.worldId, {
-      onChange({ furniture, objects, deletedObjectIds }) {
+      onChange({ furniture, objects, deletedObjectIds, surfaces, resetRevision }) {
         // Settled heights are only for showing. What is saved comes from `sync.layout`.
-        const edits = layoutEdits({ furniture, objects, deletedObjectIds });
+        const edits = layoutEdits({ furniture, objects, deletedObjectIds, surfaces });
         const placements = settlePlacements(layoutRoom(edits), visibleFurniture(furniture));
         const settled = new Map(placements.map((row) => [row.id, row]));
-        const layout = { furniture: furniture.map((row) => settled.get(row.id) ?? row), objects, deletedObjectIds };
+        const layout = { furniture: furniture.map((row) => settled.get(row.id) ?? row), objects, deletedObjectIds, surfaces, resetRevision };
         set((state) => ({
           layout, placements, deletion: askedAgain(state.deletion, layout),
           ...(sync.ready ? { edits, loadError: null } : {}),
@@ -354,9 +362,10 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
           ...(known !== undefined && !own && { notice: `“${labelOf(known)}” was just deleted forever.` }),
         };
       }),
-      onReset: () => set({
-        ...NOTHING_CHOSEN, undoStack: [], redoStack: [], deletion: null, resetPrompt: null,
-      }),
+      onReset: () => set(state => ({
+        ...NOTHING_CHOSEN, brush: state.brush === 'arrange' ? 'arrange' : 'pan',
+        undoStack: [], redoStack: [], deletion: null, resetPrompt: null,
+      })),
       onForeignChange: (keys) => set((state) => {
         const untouched = ({ ops }: HistoryStep) => !ops.some((op) => keys.has(opKey(op)));
         // Putting it down now would undo what the partner has just done to it.
@@ -555,6 +564,31 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
       while (step('undoStack', 'redoStack')) undone = true;
       if (undone) audioEngine.play('build.remove', { gain: 0.85 });
       get().done();
+    },
+
+    setBrush(brush) {
+      set({ ...NOTHING_CHOSEN, brush, notice: null, level: get().homeLevel });
+    },
+
+    toggleEdge(objectId) {
+      const { layout } = sync;
+      if (findAssembly(objectId)?.placement !== 'edge' || layout.deletedObjectIds.includes(objectId)) return;
+      const row = layout.objects.find(o => o.object_id === objectId);
+      const kind = row?.state === 'stored' ? 'object.default' : 'object.store';
+      const result = change([{ kind, objectId, baseRevision: row?.revision ?? 0 }]);
+      if (!result.ok) refuse(result.notice);
+    },
+
+    paint(keys, value) {
+      const { layout } = sync;
+      const ops: SurfaceOp[] = [];
+      for (const key of new Set(keys)) {
+        if (surfaceLevel(key, value) !== get().level || (layout.surfaces?.[key]?.value ?? null) === value) continue;
+        ops.push({ kind: 'surface.set', key, value, baseRevision: revisionOf(layout, key) ?? 0 });
+      }
+      if (!ops.length) return;
+      const result = change(ops);
+      if (!result.ok) refuse(result.notice);
     },
 
     selectCatalogItem: (id) =>
@@ -779,6 +813,9 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
 
     askToDelete(key) {
       const { layout, buildModeActive } = get();
+      // A boundary is removed reversibly first. Permanent deletion is only
+      // offered on its entry in Stored.
+      if (findAssembly(key.slice(2))?.placement === 'edge' && levelOf(layout, key) !== null) return false;
       const told = isDeletable(key) ? deletionOf(layout, key.slice(2)) : null;
       if (!buildModeActive || !told) return false;
       set((state) => ({
@@ -874,7 +911,7 @@ export const useBuildStore = create<BuildStore>()((set, get) => {
       if (sync !== mine) return result.status === 'reset';
       if (result.status === 'reset') {
         set({
-          ...NOTHING_CHOSEN,
+          ...NOTHING_CHOSEN, brush: get().brush,
           undoStack: [],
           redoStack: [],
           deletion: null,

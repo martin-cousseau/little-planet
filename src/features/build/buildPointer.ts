@@ -196,6 +196,7 @@ export function createGestureHost(
 
     tapFloor(point, type) {
       if (!handOf(store())) {
+        if (store().brush !== 'arrange') return;
         store().select(null);
         return;
       }

@@ -94,6 +94,7 @@ function Prompt({ prompt }: { prompt: ResetQuestion }) {
           <p>
             Original objects return to their default positions. If their default host was deleted forever,
             they stay in Stored. Placed catalog furniture will move to Stored.
+            Floors, railings and half walls return to their original appearance.
           </p>
           <p>
             Objects you deleted forever will never come back.

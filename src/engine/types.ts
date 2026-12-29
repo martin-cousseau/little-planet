@@ -332,6 +332,7 @@ export interface ModularFloorSlab {
 }
 
 export interface ModularWorldLayout {
+  paint?: Record<string, ModularTileRegion & { levelId: string; bounds: ScreenBounds }>;
   levels: ModularLevelDef[];
   stairs: ModularStairLink[];
   slabs: ModularFloorSlab[];

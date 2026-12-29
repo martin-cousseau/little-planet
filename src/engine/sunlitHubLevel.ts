@@ -9,6 +9,7 @@ import { SUNLIT_LAYOUT } from './layout/definitions';
 import { takenBy, tilesIn, type TileRect } from './layout/occupancy';
 import { cutsOff, isReachable, nearestReachable } from './layout/reachability';
 import { NO_EDITS, resolveLevel, type LayoutEdits } from './layout/resolve';
+import { edges, floorCells, MATERIALS, surfaceLevel } from './layout/surfaces';
 import { getElevationAt, type WalkGrid } from './pathfinding';
 import { PET_ANCHOR_TAGS, type PetAnchorPoint } from './petAi';
 import { logical } from './pixelBlock';
@@ -236,16 +237,21 @@ function deriveFloors(level: SunlitHubLevel) {
 const slopesOf = (level: SunlitHubLevel) =>
   level.stairs.flatMap(link => link.tiles.map((tile): StairSlope => ({ ...tile, axis: link.axis, flight: link.id })));
 
-function deriveWalkGrid(level: SunlitHubLevel, stairs = slopesOf(level)) {
+function deriveWalkGrid(level: SunlitHubLevel, shell = level) {
   const { cols, rows } = level.grid;
   const floors = deriveFloors(level);
+  const stairs = slopesOf(level);
   const makeTile = (x: number, y: number, floor: SunlitHubLevel['levels'][number] | undefined): WalkTile =>
     ({ x, y, elevation: floor?.elevationSteps ?? 0, walkable: floor !== undefined });
   const base = floors.map((row, y) => row.map((tile, x) => makeTile(x, y, tile.base)));
   const deck = floors.map((row, y) => row.map((tile, x) => (tile.deck ? makeTile(x, y, tile.deck) : undefined)));
 
   const isDeck = new Map(level.levels.map(l => [l.id, l.floorRenderLayer === 'mezzanine']));
-  for (const object of [...level.segments, ...level.props]) {
+  // The drop belongs to the building. Storing or permanently deleting the
+  // sprite removes its perch but never opens the boundary to actors.
+  const barriers = shell === level ? [] : shell.segments.filter(segment =>
+    edges.some(edge => edge.id === segment.id) && !level.segments.includes(segment));
+  for (const object of [...barriers, ...level.segments, ...level.props]) {
     if (!object.solid) continue;
     const tiles = isDeck.get(object.levelId) ? deck : base;
     const taken = takenBy(object);
@@ -429,7 +435,7 @@ function obstructions(level: SunlitHubLevel, edits: LayoutEdits, moved: readonly
   const passable = new Set(moved);
   if (moved.length === 0) return passable;
   const gridOf = (open: ReadonlySet<string>) =>
-    deriveWalkGrid(resolveLevel(level, SUNLIT_LAYOUT, edits, open).level).grid;
+    deriveWalkGrid(resolveLevel(level, SUNLIT_LAYOUT, edits, open).level, level).grid;
   let open = gridOf(passable);
   // Mostly nothing is in the way.
   if (!cutsOff(open, gridOf(new Set()))) return new Set();
@@ -477,7 +483,7 @@ function safeLevel(edits: LayoutEdits): SunlitHubLevel {
 }
 
 function walkOf(edits: LayoutEdits) {
-  return arrangementOf(edits).walk ??= deriveWalkGrid(safeLevel(edits));
+  return arrangementOf(edits).walk ??= deriveWalkGrid(safeLevel(edits), defaultHub().level);
 }
 
 /** Only where one can walk, for checking a spot many times a second. */
@@ -491,8 +497,26 @@ export function resolveSunlitHub(edits: LayoutEdits = NO_EDITS): ModularHub {
   const { level, assets, hub } = defaultHub();
   const arranged = safeLevel(edits);
   // Without edits it is the default map itself, and not only one that looks the same.
-  if (arranged === level) return hub;
-  return arrangementOf(edits).hub ??= compileHub(arranged, assets, hub.layout.bounds, walkOf(edits));
+  const arrangement = arrangementOf(edits);
+  if (arrangement.hub) return arrangement.hub;
+  const base = arranged === level ? hub : compileHub(arranged, assets, hub.layout.bounds, walkOf(edits));
+  if (!edits.surfaces) return arrangement.hub = base;
+
+  // Paint is a finish, independent of the floor mesh and the deck silhouette.
+  const paint: NonNullable<ModularWorldLayout['paint']> = {};
+  const urls = new Set(base.layout.requiredUrls);
+  for (const [key, { value }] of Object.entries(edits.surfaces)) {
+    if (!value || !surfaceLevel(key, value)) continue;
+    const { levelId, x, y } = floorCells.get(key)!;
+    const [, assetId, span] = MATERIALS[value];
+    const spriteUrl = assets.get(assetId)!.url;
+    urls.add(spriteUrl);
+    const bounds = flatBounds(x, y, 1, 1, elevationIn(level, levelId));
+    paint[key] = { levelId, assetId, spriteUrl, x, y, span, width: 1, depth: 1, bounds };
+  }
+  return arrangement.hub = {
+    ...base, layout: { ...base.layout, paint, requiredUrls: [...urls] },
+  };
 }
 
 /** Only some of the sprites, for showing something in a place where it has not been put yet. */

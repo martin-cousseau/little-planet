@@ -61,13 +61,26 @@ const art = (layout: ModularWorldLayout, image: (url: string) => SpriteImage | u
 
 describe('Swapping the layout of the real room', () => {
   const plants: LayoutEdits = { objects: [moved('blue_planter', 24, 17), moved('lounge_rug', 20, 10)], deletedObjectIds: [] };
+  const painted: LayoutEdits = {
+    ...NO_EDITS,
+    surfaces: Object.fromEntries(Array.from({ length: 36 }, (_, i) =>
+      [`f:ground:${18 + i % 6}:${10 + Math.floor(i / 6)}`, { value: 'stone', revision: 1 }])),
+  };
   const gone: LayoutEdits = { objects: [], deletedObjectIds: ['atrium_planter', 'bar_stool_2'] };
 
   it.each([
+    ['floor stroke', NO_EDITS, painted], ['erase floor', painted, NO_EDITS],
     ['moves', NO_EDITS, plants], ['removals', NO_EDITS, gone], ['moves and a return', gone, plants],
   ])('leaves the same pixels as a room that was painted from scratch (%s)', (_name, before, after) => {
     const [from, to] = [before, after].map(edits => ({ ...resolveSunlitHub(edits).layout, bounds: WINDOW })) as
       [ModularWorldLayout, ModularWorldLayout];
+    if (before === painted || after === painted) {
+      // The synthetic opaque sprites cover the floor in this window.
+      from.objects = [];
+      to.objects = [];
+      from.slabs = [];
+      to.slabs = [];
+    }
     const swapped = art(from);
     const old = show(swapped);
     swapped.updateLayout(to);

@@ -27,7 +27,7 @@ export interface FurnitureHost {
 }
 
 /** The part of a shared layout that changes the map itself. Catalog furniture stands on top of the result. */
-export type LayoutEdits = Pick<LayoutState, 'objects' | 'deletedObjectIds'> & {
+export type LayoutEdits = Pick<LayoutState, 'objects' | 'deletedObjectIds' | 'surfaces'> & {
   /** The furniture that carries something of the default map. */
   hosts?: readonly FurnitureHost[];
 };
@@ -38,7 +38,7 @@ export const NO_EDITS: LayoutEdits = { objects: [], deletedObjectIds: [] };
  * The same for edits that give the same map. Objects that were put back are left out,
  * and so are revisions, so that saving an edit is not mistaken for another one.
  */
-export function editsKey({ objects, deletedObjectIds, hosts = [] }: LayoutEdits): string {
+export function editsKey({ objects, deletedObjectIds, surfaces = {}, hosts = [] }: LayoutEdits): string {
   return JSON.stringify([
     objects.flatMap((object) => {
       if (object.state !== 'placed') return object.state === 'stored' ? [[object.object_id]] : [];
@@ -46,6 +46,7 @@ export function editsKey({ objects, deletedObjectIds, hosts = [] }: LayoutEdits)
       return [[object_id, level_id, pos_x, pos_y, rotation, host_key]];
     }).sort(([a], [b]) => (String(a) < String(b) ? -1 : 1)),
     [...deletedObjectIds].sort(),
+    Object.keys(surfaces).sort().flatMap(key => surfaces[key]!.value ? [[key, surfaces[key]!.value]] : []),
     hosts.map(({ id, levelId, x, y, width, depth, turned, surface }) => [id, levelId, x, y, width, depth, turned, surface])
       .sort(([a], [b]) => (String(a) < String(b) ? -1 : 1)),
   ]);
