@@ -117,7 +117,19 @@ def extract_camera_cell(
     ys,xs=np.where(core)
     x0,x1=int(xs.min()),int(xs.max());y0,y1=int(ys.min()),int(ys.max())
     silver=(s<.16)&((rgb.max(axis=-1)-rgb.min(axis=-1))<=28)&alpha&(rgb.max(axis=-1)>65)
-    near=(xx>=x0-12)&(xx<=x1+12)&(yy>=y0-3)&(yy<=y1+3)
+    # The dark core can cover only part of the casing beside the silver lenses.
+    # Extend it with neighboring silver pixels before setting the camera bounds.
+    lens=roi&silver&(l>.28)&(l<.82)&(dist>55)&(yy>=n+12)
+    extent=core.copy()
+    lens_closed=binary_close(lens,connectivity=8,iterations=1)&roi
+    for _ in range(3):
+        for component in _components(lens_closed):
+            if component.sum()>=6 and np.any(dilate_8(extent,2)&component):
+                extent |= component
+    ey,ex=np.where(extent)
+    top=min(y0,int(ey.min()))
+    bottom=max(y1,int(ey.max()))
+    near=(xx>=min(x0,int(ex.min()))-12)&(xx<=max(x1,int(ex.max()))+12)&(yy>=top-3)&(yy<=bottom+3)
     body=_largest((near&alpha&~blue&((l<.36)|silver)&(dist>35))|core)
     body=_fill_enclosed_holes(binary_close(body,connectivity=8,iterations=1)&near)&alpha&near
     body |= core
@@ -210,7 +222,8 @@ def extract_ukulele_cell(
     alpha=reg[...,3]>96
     rgb=reg[...,:3].astype(float);brgb=base[...,:3].astype(float)
     dist=np.linalg.norm(rgb-brgb,axis=-1)
-    blue=(h>165)&(h<270)&(s>.16)&(l>.25) # Ukulele spans the headstock beside the head and the body over the back.
+    blue=(h>165)&(h<270)&(s>.16)&(l>.25) 
+    # Ukulele spans the headstock beside the head and the body over the back.
     roi=accessory_roi_mask(region,"shoulder")
     if roi_mask is not None:roi &= roi_mask
     d=extract_accessory_cell(reg,base,roi_mask=roi)[...,3]>0
