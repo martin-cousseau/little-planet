@@ -64,7 +64,7 @@ export function BuildModeDrawer({ onClose }: { onClose: () => void }) {
           <button
             type="button"
             onClick={onClose}
-            className="flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--lp-cream)] px-4 text-[13px] font-semibold text-[var(--lp-espresso)] hover:opacity-90"
+            className="flex min-h-11 items-center gap-1.5 rounded-full bg-[var(--lp-cream)] px-4 text-[13px] font-semibold text-[var(--lp-espresso)] hover:opacity-90 sm:min-h-10"
           >
             <CheckIcon size={15} />
             Done
@@ -81,7 +81,7 @@ export function BuildModeDrawer({ onClose }: { onClose: () => void }) {
           {hint}
         </p>
         {item && variant && (
-          <div className="flex shrink-0 items-center" role="group" aria-label="Color">
+          <div className="flex max-w-full flex-wrap items-center" role="group" aria-label="Color">
             {item.variants.map((option) => (
               <button
                 key={option.id}
@@ -93,7 +93,7 @@ export function BuildModeDrawer({ onClose }: { onClose: () => void }) {
                 aria-pressed={option.id === variant.id}
                 aria-label={option.label}
                 title={option.label}
-                className="flex h-10 w-8 items-center justify-center"
+                className="flex h-11 w-11 items-center justify-center sm:h-10 sm:w-8"
               >
                 <span
                   aria-hidden="true"

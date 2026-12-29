@@ -78,7 +78,7 @@ function Checklist({ trip }: { trip: Trip }) {
             <button
               type="button" role="checkbox" aria-checked={item.done}
               onClick={() => void toggleChecklistItem(trip.id, item.id)}
-              className="flex min-h-10 min-w-0 flex-1 items-center gap-2.5 text-left text-[13px]"
+              className="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 text-left text-[13px] sm:min-h-10"
             >
               <span
                 aria-hidden="true"

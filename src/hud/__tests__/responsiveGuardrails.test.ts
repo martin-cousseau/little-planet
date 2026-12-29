@@ -252,58 +252,6 @@ const KNOWN_VIOLATIONS: Record<string, readonly AllowlistEntry[]> = {
       note: '32px feedback dialog close button',
     },
   ],
-  'QA-27': [
-    {
-      rule: 'small-button-without-hit-area',
-      file: 'src/features/life/CheckInPanel.tsx',
-      count: 1,
-      note: '40px energy rating button',
-    },
-    {
-      rule: 'small-button-without-hit-area',
-      file: 'src/features/life/CyclePanel.tsx',
-      count: 1,
-      note: '36px cycle chip button',
-    },
-    {
-      rule: 'small-button-without-hit-area',
-      file: 'src/features/life/JournalCalendar.tsx',
-      count: 1,
-      note: '36px compact calendar day button',
-    },
-    {
-      rule: 'small-button-without-hit-area',
-      file: 'src/features/shared/ui.tsx',
-      count: 3,
-      note: '36px TabRow, SegmentedControl, and ConfirmRow buttons',
-    },
-  ],
-  'QA-28': [
-    {
-      rule: 'small-button-without-hit-area',
-      file: 'src/features/build/BuildModeDrawer.tsx',
-      count: 1,
-      note: '40px build color swatch button',
-    },
-    {
-      rule: 'small-button-without-hit-area',
-      file: 'src/features/pets/PetsDrawer.tsx',
-      count: 1,
-      note: '40px pet coat swatch button',
-    },
-    {
-      rule: 'small-button-without-hit-area',
-      file: 'src/hud/PartnerRename.tsx',
-      count: 2,
-      note: '32px rename Save and Cancel buttons',
-    },
-    {
-      rule: 'small-button-without-hit-area',
-      file: 'src/hud/WardrobeSheet.tsx',
-      count: 4,
-      note: '28-40px wardrobe member chips, tabs, options, and style buttons',
-    },
-  ],
 };
 
 function walkTsxFiles(dir: string): string[] {

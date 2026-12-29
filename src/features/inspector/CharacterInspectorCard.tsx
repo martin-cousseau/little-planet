@@ -166,7 +166,7 @@ function RightNowSection({
           {emoji ?? '·'}
         </span>
         <div className="min-w-0 flex-1">
-          <p className="truncate text-[13px] font-semibold">{statusText}</p>
+          <p className="break-words text-[13px] font-semibold leading-snug">{statusText}</p>
           {target === 'partner' && emoji && (
             <p className={`mt-0.5 text-[11px] ${QUIET}`}>Floating mood today</p>
           )}

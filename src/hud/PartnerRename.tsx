@@ -10,7 +10,7 @@ import { useWorldStore } from '@/store/worldStore';
 import { CheckIcon, CloseIcon } from './icons';
 
 const ACTION =
-  'flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-current/10';
+  'flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-current/10 sm:h-8 sm:w-8';
 
 export interface PartnerRenameFormProps {
   /** Runs after the new name is in the store. */

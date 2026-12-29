@@ -123,7 +123,7 @@ export function CheckInPanel() {
                 aria-pressed={form.energy === level}
                 aria-label={`${level} of 5`}
                 onClick={() => patch({ energy: level })}
-                className="group flex h-10 flex-1 items-center"
+                className="group flex h-11 flex-1 items-center sm:h-10"
               >
                 <span
                   aria-hidden="true"

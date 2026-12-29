@@ -14,7 +14,7 @@ export const PRIMARY_BUTTON =
   'flex min-h-11 items-center justify-center gap-2 rounded-full bg-[var(--lp-cream)] px-5 text-sm font-semibold text-[var(--lp-espresso)] transition-[opacity,scale] hover:opacity-90 active:scale-[0.98] disabled:cursor-default disabled:opacity-45';
 
 export const QUIET_BUTTON =
-  'flex min-h-10 items-center justify-center gap-1.5 rounded-full border border-[var(--lp-glass-border)] px-3.5 text-[13px] font-semibold transition-colors enabled:hover:bg-[var(--lp-glass-wash)] disabled:cursor-default disabled:opacity-40';
+  'flex min-h-10 items-center justify-center gap-1.5 rounded-full border border-[var(--lp-glass-border)] px-3.5 text-[13px] font-semibold transition-colors enabled:hover:bg-[var(--lp-glass-wash)] disabled:cursor-default disabled:opacity-40 max-sm:min-h-11';
 
 export const ICON_BUTTON =
   'relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--lp-glass-muted)] transition-colors after:absolute after:-inset-1 enabled:hover:bg-[var(--lp-glass-wash)] enabled:hover:text-[var(--lp-glass-ink)] disabled:cursor-default disabled:opacity-35';
@@ -139,24 +139,71 @@ export function Tabs<T extends string>({
   /** Gives each tab an id, for the panel to point at. */
   idPrefix?: string;
 }) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const tabRefs = useRef<Map<T, HTMLButtonElement>>(new Map());
+  const hasIcons = items.some((item) => Boolean(item.icon));
+  const itemKey = items.map((item) => item.id).join('\0');
+
+  // Keep the selected tab visible if a narrow viewport overflows the strip,
+  // scrolling only the tablist horizontally without nudging ancestor containers.
+  useEffect(() => {
+    const list = listRef.current;
+    const active = tabRefs.current.get(value);
+    if (!list || !active) return;
+    const maxScroll = list.scrollWidth - list.clientWidth;
+    if (maxScroll <= 0) return;
+
+    const listRect = list.getBoundingClientRect();
+    const activeRect = active.getBoundingClientRect();
+    const hasLayoutRects = activeRect.width > 0 || listRect.width > 0;
+    const activeLeft = hasLayoutRects
+      ? activeRect.left - listRect.left + list.scrollLeft
+      : active.offsetLeft;
+    const activeWidth = hasLayoutRects ? activeRect.width : active.offsetWidth;
+    const activeRight = activeLeft + activeWidth;
+    const viewLeft = list.scrollLeft;
+    const viewRight = viewLeft + list.clientWidth;
+
+    const margin = 8;
+    let nextLeft: number | null = null;
+    if (activeLeft < viewLeft) {
+      nextLeft = Math.max(0, activeLeft - margin);
+    } else if (activeRight > viewRight) {
+      nextLeft = Math.min(maxScroll, activeRight - list.clientWidth + margin);
+    }
+
+    if (nextLeft !== null && Math.abs(nextLeft - list.scrollLeft) > 0.5) {
+      list.scrollLeft = nextLeft;
+    }
+  }, [value, itemKey]);
+
   return (
     <div
+      ref={listRef}
       role="tablist"
       aria-label={label}
-      className="flex shrink-0 gap-1 overflow-x-auto border-b border-[var(--lp-glass-border)] px-4 pb-2.5 pt-1 [scrollbar-width:none]"
+      className={`relative flex shrink-0 overflow-x-auto overscroll-x-contain border-b border-[var(--lp-glass-border)] pb-2.5 pt-1 [scrollbar-width:none] ${
+        hasIcons ? 'gap-0.5 px-2' : 'gap-1 px-4'
+      }`}
     >
       {items.map(({ id, label: name, icon: Icon }) => {
         const selected = id === value;
         return (
           <button
             key={id}
+            ref={(node) => {
+              if (node) tabRefs.current.set(id, node);
+              else tabRefs.current.delete(id);
+            }}
             id={idPrefix && `${idPrefix}-${id}`}
             type="button"
             role="tab"
             aria-selected={selected}
             onClick={() => onChange(id)}
             className={`flex shrink-0 items-center justify-center rounded-2xl font-semibold tracking-[-0.01em] transition-colors ${
-              Icon ? 'min-w-[52px] flex-1 flex-col gap-1 whitespace-nowrap px-1.5 py-2 text-[11px]' : 'h-9 px-3.5 text-[13px]'
+              Icon
+                ? 'min-h-11 min-w-11 grow flex-col gap-1 whitespace-nowrap px-0.5 py-2 text-[11px]'
+                : 'h-11 whitespace-nowrap px-3.5 text-[13px] sm:h-9'
             } ${
               selected
                 ? 'bg-[var(--lp-glass-ink)]/14 text-[var(--lp-glass-ink)]'
@@ -241,7 +288,7 @@ export function Choices<T extends string>({
           type="button"
           aria-pressed={item.id === value}
           onClick={() => onChange(item.id)}
-          className={`h-9 min-w-0 flex-1 truncate rounded-[10px] px-1.5 text-[13px] font-semibold transition-colors ${
+          className={`h-11 min-w-0 flex-1 truncate rounded-[10px] px-1.5 text-[13px] font-semibold transition-colors sm:h-9 ${
             item.id === value
               ? 'bg-[var(--lp-cream)] text-[var(--lp-espresso)]'
               : `${QUIET} hover:text-[var(--lp-glass-ink)]`
@@ -316,7 +363,7 @@ export function DeleteButton({
       onBlur={() => setAsking(false)}
       autoFocus
       aria-label={`Confirm: ${label}`}
-      className="h-9 shrink-0 rounded-full bg-[#d9705f] px-3 text-xs font-semibold text-[#2a1310]"
+      className="h-11 shrink-0 rounded-full bg-[#d9705f] px-3 text-xs font-semibold text-[#2a1310] sm:h-9"
     >
       Delete?
     </button>

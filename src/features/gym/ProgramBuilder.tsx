@@ -96,7 +96,7 @@ function ExerciseForm({
           maxLength={400}
           autoComplete="off"
           defaultValue={exercise?.notes}
-          placeholder="Bench on hole 4, slow on the way down"
+          placeholder="Bench on hole 4"
           className={`${FIELD} h-11`}
         />
       </Label>
@@ -422,7 +422,7 @@ function ProgramDetail({
           maxLength={80}
           autoComplete="off"
           aria-label="New session name"
-          placeholder={sessions.length ? 'New session' : 'First session, such as Upper 1'}
+          placeholder={sessions.length ? 'New session' : 'First session'}
           className={`${FIELD} h-11`}
         />
         <Button type="submit" className="shrink-0">

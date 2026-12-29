@@ -244,7 +244,7 @@ function JournalMonthGridTable({
                     aria-hidden="true"
                     className={compact ? 'p-0.5' : 'p-0.5'}
                   >
-                    <div className={compact ? 'h-9' : 'h-11'} />
+                    <div className={compact ? 'h-11 sm:h-9' : 'h-11'} />
                   </td>
                 );
               }
@@ -273,7 +273,7 @@ function JournalMonthGridTable({
                     onClick={() => onSelectDay(cell.key)}
                     onKeyDown={(event) => handleDayKeyDown(event, cell.day, colIndex)}
                     className={`lp-tabular mx-auto flex w-full flex-col items-center justify-center rounded-xl transition-colors ${
-                      compact ? 'h-9 gap-0.5 text-xs' : 'min-h-11 gap-1 text-[13px]'
+                      compact ? 'h-11 gap-0.5 text-xs sm:h-9' : 'min-h-11 gap-1 text-[13px]'
                     } ${
                       isSelected
                         ? 'bg-[var(--lp-accent-honey)]/22 font-semibold text-[var(--lp-sheet-ink)] ring-1 ring-[var(--lp-accent-honey)]'

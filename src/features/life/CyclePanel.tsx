@@ -108,7 +108,7 @@ function CycleForm() {
                     ? draft.symptoms.filter((item) => item !== symptom)
                     : [...draft.symptoms, symptom],
                 })}
-                className={`h-9 rounded-full px-3.5 text-[13px] font-medium transition-colors ${
+                className={`h-11 rounded-full px-3.5 text-[13px] font-medium transition-colors sm:h-9 ${
                   chosen
                     ? 'bg-[var(--lp-cream)] text-[var(--lp-espresso)]'
                     : `bg-[var(--lp-glass-ink)]/10 ${QUIET} hover:text-[var(--lp-glass-ink)]`

@@ -31,7 +31,7 @@ function Coats({
           aria-pressed={coat.id === activeId}
           aria-label={coat.label}
           title={coat.label}
-          className="flex h-10 w-10 items-center justify-center"
+          className="flex h-11 w-11 items-center justify-center sm:h-10 sm:w-10"
         >
           <span
             aria-hidden="true"
@@ -51,10 +51,10 @@ function Coats({
 }
 
 const KILL_BUTTON =
-  'flex min-h-10 shrink-0 items-center justify-center rounded-full border border-red-500/55 bg-red-950/55 px-4 text-[13px] font-semibold text-red-200 transition-colors hover:border-red-400/80 hover:bg-red-900/75 active:scale-[0.98]';
+  'flex min-h-11 shrink-0 items-center justify-center rounded-full border border-red-500/55 bg-red-950/55 px-4 text-[13px] font-semibold text-red-200 transition-colors hover:border-red-400/80 hover:bg-red-900/75 active:scale-[0.98] sm:min-h-10';
 
 const CONFIRM_KILL_BUTTON =
-  'flex min-h-10 flex-1 items-center justify-center rounded-full border border-red-400/65 bg-red-700 px-4 text-[13px] font-semibold text-red-50 shadow-[0_0_16px_rgba(220,38,38,0.35)] transition-colors hover:bg-red-600 active:scale-[0.98]';
+  'flex min-h-11 flex-1 items-center justify-center rounded-full border border-red-400/65 bg-red-700 px-4 text-[13px] font-semibold text-red-50 shadow-[0_0_16px_rgba(220,38,38,0.35)] transition-colors hover:bg-red-600 active:scale-[0.98] sm:min-h-10';
 
 function PetCard({
   pet,

@@ -329,7 +329,7 @@ export function WorkoutRunner({ workout, update, onFinish, onDiscard, exit }: Wo
         <div className="mx-auto flex max-w-2xl items-center gap-1 px-2 py-2">
           {exit}
           <div className="min-w-0 flex-1 px-1">
-            <h1 className="truncate text-[17px] font-semibold leading-tight">
+            <h1 className="line-clamp-2 break-words text-[17px] font-semibold leading-tight">
               {workout.sessionName}
             </h1>
             <p className={`flex items-center gap-2 text-[15px] ${MUTED}`}>

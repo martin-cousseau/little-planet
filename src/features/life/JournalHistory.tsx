@@ -162,7 +162,7 @@ export function JournalHistory({
           <button
             type="button"
             onClick={onClearDateFilter}
-            className="lp-journal-pill inline-flex min-h-10 items-center px-3.5 text-xs font-semibold transition-opacity hover:opacity-85"
+            className="lp-journal-pill inline-flex min-h-11 items-center px-3.5 text-xs font-semibold transition-opacity hover:opacity-85 sm:min-h-10"
           >
             Show all entries
           </button>
@@ -193,7 +193,7 @@ export function JournalHistory({
                   type="button"
                   aria-pressed={tag === effectiveTag}
                   onClick={() => onTagChange(tag === effectiveTag ? null : tag)}
-                  className={`min-h-9 rounded-full px-3 text-xs font-semibold transition-colors ${
+                  className={`min-h-11 rounded-full px-3 text-xs font-semibold transition-colors sm:min-h-9 ${
                     tag === effectiveTag
                       ? 'bg-[var(--lp-cream)] text-[var(--lp-espresso)] ring-1 ring-[var(--lp-sheet-border)]'
                       : 'bg-[var(--lp-sheet-card)] text-[var(--lp-sheet-muted)] hover:text-[var(--lp-sheet-ink)]'

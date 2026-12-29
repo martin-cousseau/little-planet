@@ -280,9 +280,10 @@ export function WardrobeSheet({ onClose, onOutfitChange, onRenamePartner }: Ward
 
         {/* Whose outfit: Me | <partnerNickname> */}
         <div className="shrink-0 px-5">
-          <div className="relative flex h-10 rounded-[13px] border border-transparent bg-[var(--lp-sheet-card)] focus-within:border-[var(--lp-sheet-border)]">
+          {/* Include the 1px top and bottom borders so inner phone controls are 44px tall. */}
+          <div className="relative flex h-[46px] rounded-[13px] border border-transparent bg-[var(--lp-sheet-card)] focus-within:border-[var(--lp-sheet-border)] sm:h-10">
             {renaming ? (
-              <div className="flex min-w-0 flex-1 items-center pr-1">
+              <div className="flex min-w-0 flex-1 items-center sm:pr-1">
                 <PartnerRenameForm onRenamed={onRenamePartner} onClose={() => setRenaming(false)} />
               </div>
             ) : (
@@ -303,7 +304,7 @@ export function WardrobeSheet({ onClose, onOutfitChange, onRenamePartner }: Ward
                         aria-pressed={isSelected}
                         aria-label={`Dress ${label}`}
                         onClick={() => setTarget(option)}
-                        className={`min-w-0 flex-1 truncate rounded-[11px] px-9 text-[13px] font-semibold transition-colors ${
+                        className={`min-w-0 flex-1 truncate rounded-[11px] text-[13px] font-semibold transition-colors sm:px-9 ${option === 'partner' ? 'pl-3 pr-11' : 'px-3'} ${
                           isSelected
                             ? 'text-[var(--lp-sheet-ink)]'
                             : 'text-[var(--lp-sheet-muted)] hover:text-[var(--lp-sheet-ink)]'
@@ -317,7 +318,7 @@ export function WardrobeSheet({ onClose, onOutfitChange, onRenamePartner }: Ward
                           onClick={() => setRenaming(true)}
                           aria-label={`Rename ${partnerNickname}`}
                           title="Rename"
-                          className="absolute inset-y-0 right-0 flex w-10 items-center justify-center rounded-[11px] text-[var(--lp-sheet-muted)] transition-colors hover:text-[var(--lp-sheet-ink)]"
+                          className="absolute inset-y-0 right-0 flex w-11 items-center justify-center rounded-[11px] text-[var(--lp-sheet-muted)] transition-colors hover:text-[var(--lp-sheet-ink)] sm:w-10"
                         >
                           <PencilIcon size={14} />
                         </button>
@@ -342,7 +343,7 @@ export function WardrobeSheet({ onClose, onOutfitChange, onRenamePartner }: Ward
                     type="button"
                     aria-pressed={selected}
                     onClick={() => selectPartner(member.userId)}
-                    className={`flex h-7 max-w-[160px] items-center gap-1.5 rounded-full px-2.5 text-xs font-medium transition-colors ${
+                    className={`flex h-11 min-w-11 max-w-[160px] items-center justify-center gap-1.5 sm:min-w-0 rounded-full px-2.5 text-xs font-medium transition-colors sm:h-7 ${
                       selected
                         ? 'bg-[var(--lp-sheet-ink)] text-[var(--lp-sheet-bg)]'
                         : 'bg-[var(--lp-sheet-card)] text-[var(--lp-sheet-muted)] hover:text-[var(--lp-sheet-ink)]'
@@ -368,7 +369,7 @@ export function WardrobeSheet({ onClose, onOutfitChange, onRenamePartner }: Ward
         </div>
 
         {/* On a short screen the avatar in the world is the mirror. The pickers need the room. */}
-        <div className="flex shrink-0 flex-col items-center px-5 pb-4 pt-3 [@media(max-height:600px)]:hidden">
+        <div className="flex shrink-0 flex-col items-center px-5 pb-4 pt-3 [@media(max-height:700px)]:hidden">
           <div className="px-10 dark:bg-[radial-gradient(closest-side,rgba(245,237,228,0.17),transparent)]">
             <Nb3CharacterPreview
               presentation={presentation}
@@ -392,11 +393,11 @@ export function WardrobeSheet({ onClose, onOutfitChange, onRenamePartner }: Ward
           </div>
         </div>
 
-        <div className="shrink-0 border-b border-[var(--lp-sheet-border)] px-5 [@media(max-height:600px)]:mt-2">
+        <div className="shrink-0 border-b border-[var(--lp-sheet-border)] px-5 [@media(max-height:700px)]:mt-2">
           <div
             role="tablist"
             aria-label="Wardrobe categories"
-            className="flex justify-between gap-3 overflow-x-auto text-[13px] [scrollbar-width:none] max-[359px]:gap-2 max-[359px]:text-xs"
+            className="flex justify-between gap-2 overflow-x-auto text-[13px] [scrollbar-width:none] max-[359px]:text-xs sm:gap-3"
           >
             {WARDROBE_TABS.map((tab) => {
               const isSelected = activeTab === tab.id;
@@ -407,7 +408,7 @@ export function WardrobeSheet({ onClose, onOutfitChange, onRenamePartner }: Ward
                   role="tab"
                   aria-selected={isSelected}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`h-10 shrink-0 border-b-[1.5px] font-semibold tracking-[-0.01em] transition-colors ${
+                  className={`h-11 min-w-11 shrink-0 border-b-[1.5px] text-center font-semibold tracking-[-0.01em] transition-colors sm:h-10 sm:min-w-0 ${
                     isSelected
                       ? 'border-[var(--lp-sheet-ink)] text-[var(--lp-sheet-ink)]'
                       : 'border-transparent text-[var(--lp-sheet-muted)] hover:text-[var(--lp-sheet-ink)]'
@@ -444,7 +445,7 @@ export function WardrobeSheet({ onClose, onOutfitChange, onRenamePartner }: Ward
                         type="button"
                         aria-pressed={active}
                         onClick={() => handleSelectPart('presentation', option.id)}
-                        className={`h-9 rounded-[9px] text-[13px] font-semibold transition-colors ${
+                        className={`h-11 rounded-[9px] text-[13px] font-semibold transition-colors sm:h-9 ${
                           active
                             ? 'bg-[var(--lp-sheet-raised)] text-[var(--lp-sheet-ink)] shadow-[0_1px_3px_rgba(35,26,23,0.12)]'
                             : 'text-[var(--lp-sheet-muted)] hover:text-[var(--lp-sheet-ink)]'
@@ -481,7 +482,7 @@ export function WardrobeSheet({ onClose, onOutfitChange, onRenamePartner }: Ward
                         type="button"
                         onClick={() => handleSelectPart('hairStyle', style.id)}
                         aria-pressed={active}
-                        className={`h-10 truncate rounded-xl px-1.5 text-[13px] font-medium transition-colors ${
+                        className={`h-11 truncate rounded-xl px-1.5 text-[13px] font-medium transition-colors sm:h-10 ${
                           active
                             ? 'bg-[var(--lp-sheet-card)] text-[var(--lp-sheet-ink)]'
                             : 'text-[var(--lp-sheet-muted)] hover:text-[var(--lp-sheet-ink)]'

@@ -235,7 +235,7 @@ export function JournalDashboard({
 
             <h1
               id={titleId}
-              className="min-w-0 flex-1 truncate text-[22px] font-semibold leading-tight tracking-[-0.02em] text-[var(--lp-glass-ink)] sm:text-[24px]"
+              className="min-w-0 flex-1 line-clamp-2 break-words text-[22px] font-semibold leading-tight tracking-[-0.02em] text-[var(--lp-glass-ink)] sm:text-[24px]"
             >
               {headerTitle}
             </h1>

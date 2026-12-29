@@ -64,7 +64,7 @@ export function TrainView({
                       <h3 className="text-lg font-semibold [overflow-wrap:anywhere]">
                         {session.name}
                       </h3>
-                      <p className={`truncate text-sm ${MUTED}`}>
+                      <p className={`line-clamp-2 break-words text-sm ${MUTED}`}>
                         {exercises.map((exercise) => exercise.name).join(', ') ||
                           'No exercises yet'}
                       </p>
