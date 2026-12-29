@@ -837,6 +837,50 @@ def clean_held_accessory_cell(
     return out
 
 
+def drop_small_islands_cell(cell: np.ndarray, min_pixels: int) -> np.ndarray:
+    """Drop 8-connected opaque islands smaller than `min_pixels` from one cell.
+
+    Opt-in post-cleanup for items whose diff and donor separation leave small
+    detached fragments (for example trouser specks or a neck crumb above a
+    collar band). When `min_pixels <= 1`, the cell is returned unchanged.
+    """
+    if min_pixels < 0:
+        raise ValueError(f"min_pixels must be >= 0, got {min_pixels}")
+    arr = to_rgba_array(cell)
+    if min_pixels <= 1:
+        return arr.copy()
+    keep = remove_small_components(arr[..., 3] > 0, min_size=min_pixels, connectivity=8)
+    out = np.zeros_like(arr)
+    out[keep] = arr[keep]
+    return out
+
+
+def drop_small_islands_sheet(
+    sheet: Image.Image | np.ndarray,
+    min_pixels: int,
+) -> Image.Image:
+    """Drop 8-connected opaque islands smaller than `min_pixels` per cell across a 4x3 sheet."""
+    if min_pixels < 0:
+        raise ValueError(f"min_pixels must be >= 0, got {min_pixels}")
+    arr = to_rgba_array(sheet)
+    if arr.shape[:2] != (SHEET_H, SHEET_W):
+        raise ValueError(
+            f"Expected {SHEET_W}x{SHEET_H} sheet, got {arr.shape[1]}x{arr.shape[0]}"
+        )
+    if min_pixels <= 1:
+        return Image.fromarray(arr.copy(), mode="RGBA")
+    out = np.zeros_like(arr)
+    for row in range(ROWS):
+        for col in range(COLS):
+            set_cell(
+                out,
+                row,
+                col,
+                drop_small_islands_cell(get_cell(arr, row, col), min_pixels),
+            )
+    return Image.fromarray(out, mode="RGBA")
+
+
 def extract_accessory_cell(
     reg_cell: np.ndarray,
     base_cell: np.ndarray,

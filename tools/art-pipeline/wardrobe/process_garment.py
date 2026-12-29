@@ -44,7 +44,7 @@ try:
     )
     from .key_and_slice import SliceResult, key_and_slice_sheet
     from .register import RegistrationResult, register_sheet
-    from .regions import ACCESSORY_EXTRACTIONS, ACCESSORY_ROIS, female_skirt_flare_mask, replace_legacy_top_remnants, build_cell_region_mask, extract_region_sheet, get_cell_region, load_regions
+    from .regions import ACCESSORY_EXTRACTIONS, ACCESSORY_ROIS, drop_small_islands_sheet, female_skirt_flare_mask, replace_legacy_top_remnants, build_cell_region_mask, extract_region_sheet, get_cell_region, load_regions
     from .separate import (
         ITEM_RULES,
         SEPARABLE_SLOTS,
@@ -79,7 +79,7 @@ except ImportError:  # pragma: no cover - direct CLI invocation
     )
     from key_and_slice import SliceResult, key_and_slice_sheet  # type: ignore
     from register import RegistrationResult, register_sheet  # type: ignore
-    from regions import ACCESSORY_EXTRACTIONS, ACCESSORY_ROIS, female_skirt_flare_mask, replace_legacy_top_remnants, build_cell_region_mask, extract_region_sheet, get_cell_region, load_regions  # type: ignore
+    from regions import ACCESSORY_EXTRACTIONS, ACCESSORY_ROIS, drop_small_islands_sheet, female_skirt_flare_mask, replace_legacy_top_remnants, build_cell_region_mask, extract_region_sheet, get_cell_region, load_regions  # type: ignore
     from separate import (  # type: ignore
         ITEM_RULES,
         SEPARABLE_SLOTS,
@@ -392,6 +392,7 @@ def run_pipeline(
     hair_front_output: Optional[Path] = None,
     accessory_roi: str = "full",
     accessory_extraction: str = "diff",
+    min_island_pixels: int = 0,
     counterpart_dir: Optional[Path] = None,
     separate_donor: bool = True,
     repo_root: Path = REPO_ROOT,
@@ -408,6 +409,8 @@ def run_pipeline(
         raise ValueError(f"Unsupported accessory extraction: {accessory_extraction!r}")
     if accessory_extraction != "diff" and slot != "accessory":
         raise ValueError("--extraction hat|headset|scarf|camera|ukulele|held|headwear|eyewear is only valid for --slot accessory")
+    if min_island_pixels < 0:
+        raise ValueError(f"min_island_pixels must be >= 0, got {min_island_pixels}")
 
     resolved_base = base_sheet_path or default_base_sheet_path(presentation, repo_root)
     resolved_output = output_path or default_output_path(presentation, slot, item_id, repo_root)
@@ -454,6 +457,16 @@ def run_pipeline(
             regions_path=regions_path,
         )
         extracted = Image.fromarray(separated.patch, mode="RGBA")
+
+    # Opt-in per-item small-island cleanup (disabled when min_island_pixels == 0)
+    if min_island_pixels > 0:
+        extracted = drop_small_islands_sheet(extracted, min_island_pixels)
+        if separated is not None:
+            cleaned_arr = to_rgba_array(extracted)
+            separated = SeparatedPatch(
+                cleaned_arr,
+                separated.skin & (cleaned_arr[..., 3] > 0),
+            )
 
     # 4. Build re-composited preview on base sheet
     recomposited = _build_recomposited_preview(
@@ -686,6 +699,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--min-island-pixels",
+        type=int,
+        default=0,
+        help=(
+            "Opt-in per-cell cleanup after extraction and donor separation: drop detached "
+            "8-connected opaque islands smaller than N pixels (default: 0, disabled)"
+        ),
+    )
+    parser.add_argument(
         "--counterpart-dir",
         type=Path,
         default=None,
@@ -736,6 +758,7 @@ def main(argv: List[str] | None = None) -> int:
         hair_front_output=args.hair_front_output,
         accessory_roi=args.roi,
         accessory_extraction=args.extraction,
+        min_island_pixels=args.min_island_pixels,
         counterpart_dir=args.counterpart_dir,
         separate_donor=not args.no_separate,
     )
