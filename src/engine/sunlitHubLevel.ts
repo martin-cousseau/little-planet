@@ -316,7 +316,7 @@ export function buildModularHub(levelInput: unknown, assetsInput: unknown): Modu
     return found;
   };
 
-  const stairs = level.stairs.flatMap(link => link.tiles.map((tile): StairSlope => ({ ...tile, axis: link.axis })));
+  const stairs = level.stairs.flatMap(link => link.tiles.map((tile): StairSlope => ({ ...tile, axis: link.axis, flight: link.id })));
   const { grid, floorHeightmap, underHeightmap, floors } = deriveWalkGrid(level, stairs);
 
   const levels = level.levels.map((l): ModularLevelDef => ({

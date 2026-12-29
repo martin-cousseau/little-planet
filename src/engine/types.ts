@@ -219,6 +219,8 @@ export interface StairSlope {
   zEnd: number;
   tileX: number;
   tileY: number;
+  /** The staircase that this is a part of. Without one it is a lone ramp with closed sides. */
+  flight?: string;
 }
 
 export interface WalkTile {

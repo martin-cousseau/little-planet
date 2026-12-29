@@ -23,6 +23,10 @@ export const BLINK_INTERVAL_SEC = 4.3;
 export const BLINK_DURATION_SEC = 0.13;
 // Above the 0.28 m lounge platform and its 0.14 m entrance steps (0.686 elevation steps).
 export const MAX_STEP_HEIGHT = 0.75;
+/** Half the width of the square that an actor takes up on the floor. */
+const BODY_RADIUS = 0.2;
+/** How far from the low end of a flight a route goes through its side. */
+const SIDE_ENTRY_INSET = 0.05;
 
 export interface WalkGrid {
   width: number;
@@ -74,8 +78,12 @@ export function buildWalkGrid(
 /** Pass the actor's current z in a room where one floor lies above another. */
 export function getElevationAt(grid: WalkGrid, x: number, y: number, z?: number): number {
   const tile = tileAt(grid, Math.floor(x), Math.floor(y), z);
-  const slope = tile?.stairSlope;
-  if (!slope) return tile?.elevation ?? 0;
+  return tile ? heightOn(tile, x, y) : 0;
+}
+
+/** The height of a tile's own floor at a point on it or on its border. */
+function heightOn({ stairSlope: slope, elevation }: WalkTile, x: number, y: number): number {
+  if (!slope) return elevation;
   const t = slope.axis === 'x' ? x - slope.tileX : y - slope.tileY;
   return slope.zStart + (slope.zEnd - slope.zStart) * t;
 }
@@ -84,37 +92,73 @@ export function isWalkable(grid: WalkGrid, tx: number, ty: number, z?: number): 
   return tileAt(grid, tx, ty, z)?.walkable ?? false;
 }
 
-/** Compare the heights at the shared edge. Stairs have closed sides. */
-function connected(a: WalkTile | undefined, b: WalkTile | undefined, maxStep = MAX_STEP_HEIGHT): boolean {
+/** How far b lies above a, at a point of the edge that they share. */
+function rise(a: WalkTile, b: WalkTile, along: number): number {
+  const [x, y] = a.x === b.x ? [along, Math.max(a.y, b.y)] : [Math.max(a.x, b.x), along];
+  return heightOn(b, x, y) - heightOn(a, x, y);
+}
+
+/**
+ * Whether the shared edge can be crossed all the way from `lo` to `hi`. Only the heights
+ * on both sides decide. They are linear, so the ends of the stretch speak for the rest:
+ * the lanes of a flight always meet, and its side is open as far up as one can step.
+ * A lone ramp, which is not part of a flight, has closed sides.
+ */
+function connected(
+  a: WalkTile | undefined, b: WalkTile | undefined, lo: number, hi: number, maxStep = MAX_STEP_HEIGHT,
+): boolean {
   if (!a?.walkable || !b?.walkable) return false;
   const axis = a.x === b.x ? 'y' : 'x';
-  const up = a[axis] < b[axis];
-  const start = a.stairSlope;
-  const end = b.stairSlope;
-  if ((start && start.axis !== axis) || (end && end.axis !== axis)) return false;
-  const from = start ? (up ? start.zEnd : start.zStart) : a.elevation;
-  const to = end ? (up ? end.zStart : end.zEnd) : b.elevation;
-  return Math.abs(from - to) <= maxStep;
+  if ([a.stairSlope, b.stairSlope].some(slope => slope && !slope.flight && slope.axis !== axis)) return false;
+  return Math.max(Math.abs(rise(a, b, lo)), Math.abs(rise(a, b, hi))) <= maxStep + 1e-9;
 }
 
-/** The floor of the neighboring column that one step leads to. */
-function stepTo(grid: WalkGrid, from: WalkTile | undefined, tx: number, ty: number): WalkTile | undefined {
+/** The floor of the neighboring column that one step leads to, over a stretch of the shared edge. */
+function stepTo(
+  grid: WalkGrid, from: WalkTile | undefined, tx: number, ty: number, lo: number, hi = lo,
+): WalkTile | undefined {
   const top = grid.tiles[ty]?.[tx];
-  if (connected(from, top, grid.maxStep)) return top;
+  if (connected(from, top, lo, hi, grid.maxStep)) return top;
   const under = grid.under?.[ty]?.[tx];
-  return connected(from, under, grid.maxStep) ? under : undefined;
+  return connected(from, under, lo, hi, grid.maxStep) ? under : undefined;
 }
 
-/** Where a step from a tile to one of its eight neighbors ends, if it can be made. */
+/**
+ * Whether a body can go from one column or row of tiles into the next, with its middle at
+ * `cross` on the other axis. Returns the first line of tiles that is in the way.
+ */
+function blockedLine(
+  grid: WalkGrid, axis: 'x' | 'y', from: number, to: number, cross: number, r: number, z: number,
+): number | undefined {
+  for (let i = Math.floor(cross - r); i <= Math.floor(cross + r); i++) {
+    const lo = Math.max(i, cross - r);
+    const hi = Math.min(i + 1, cross + r);
+    const next = axis === 'x'
+      ? stepTo(grid, tileAt(grid, from, i, z), to, i, lo, hi)
+      : stepTo(grid, tileAt(grid, i, from, z), i, to, lo, hi);
+    if (!next) return i;
+  }
+  return undefined;
+}
+
+/** Where a straight step between the middles of two neighboring tiles ends, if it can be made. */
 function neighborOf(grid: WalkGrid, a: WalkTile | undefined, tx: number, ty: number): WalkTile | undefined {
   if (!a || Math.max(Math.abs(a.x - tx), Math.abs(a.y - ty)) !== 1) return undefined;
-  if (a.x === tx || a.y === ty) return stepTo(grid, a, tx, ty);
-  const b = stepTo(grid, stepTo(grid, a, tx, a.y), tx, ty);
+  if (a.x === tx || a.y === ty) {
+    const middle = (a.x === tx ? tx : ty) + 0.5;
+    return stepTo(grid, a, tx, ty, middle - BODY_RADIUS, middle + BODY_RADIUS);
+  }
+  // Right over the corner, where the body touches the end of all four edges.
+  const x = Math.max(a.x, tx);
+  const y = Math.max(a.y, ty);
+  const beside = (tile: number, corner: number) => corner + (tile < corner ? -BODY_RADIUS : BODY_RADIUS);
+  const b = stepTo(grid, stepTo(grid, a, tx, a.y, y, beside(a.y, y)), tx, ty, x, beside(tx, x));
   // Both ways around the corner have to lead to the same floor.
-  return b && b === stepTo(grid, stepTo(grid, a, a.x, ty), tx, ty)
-    && Math.abs(a.elevation - b.elevation) <= MAX_STEP_HEIGHT ? b : undefined;
+  return b && b === stepTo(grid, stepTo(grid, a, a.x, ty, x, beside(a.x, x)), tx, ty, y, beside(ty, y))
+    && Math.abs(heightOn(a, x, y) - heightOn(b, x, y)) <= MAX_STEP_HEIGHT ? b : undefined;
 }
 
+/** Whether one can walk straight from the middle of a tile to that of one of its eight neighbors. */
 export function canMoveBetween(
   grid: WalkGrid, x: number, y: number, tx: number, ty: number, z?: number,
 ): boolean {
@@ -124,8 +168,46 @@ export function canMoveBetween(
 type TilePoint = Pick<WorldPoint, 'x' | 'y'>;
 type FloorPoint = TilePoint & { z?: number };
 
+const distanceToCenter = (point: TilePoint, tile: TilePoint) =>
+  Math.hypot(point.x - tile.x - 0.5, point.y - tile.y - 0.5);
+
 function octile(x: number, y: number) {
   return Math.max(x, y) + (Math.SQRT2 - 1) * Math.min(x, y);
+}
+
+/**
+ * The way onto or off the side of a flight that is too high in the middle of the tile:
+ * next to its low end, where the step is the smallest, if the whole body fits through.
+ */
+function sideEntry(grid: WalkGrid, a: WalkTile, tx: number, ty: number): { tile: WalkTile; via: TilePoint } | undefined {
+  const axis = a.x === tx ? 'y' : 'x';
+  const start = axis === 'x' ? ty : tx;
+  for (const b of [grid.tiles[ty]?.[tx], grid.under?.[ty]?.[tx]]) {
+    if (!b || !(a.stairSlope ?? b.stairSlope)) continue;
+    const lowEnd = Math.abs(rise(a, b, start)) < Math.abs(rise(a, b, start + 1));
+    const cross = start + (lowEnd ? SIDE_ENTRY_INSET : 1 - SIDE_ENTRY_INSET);
+    if (stepTo(grid, a, tx, ty, cross) !== b) continue;
+    if (blockedLine(grid, axis, a[axis], b[axis], cross, BODY_RADIUS, a.elevation) !== undefined) continue;
+    const edge = Math.max(a[axis], b[axis]);
+    return { tile: b, via: axis === 'x' ? { x: edge, y: cross } : { x: cross, y: edge } };
+  }
+  return undefined;
+}
+
+/** Whether a straight line from a point on a tile to one on a neighbor only crosses open edges. */
+function isStraightWay(grid: WalkGrid, tile: WalkTile, from: TilePoint, to: TilePoint, goal: WalkTile): boolean {
+  const crossings = (['x', 'y'] as const).filter(axis => tile[axis] !== goal[axis]).map((axis) => {
+    const edge = Math.max(tile[axis], goal[axis]);
+    return { axis, t: (edge - from[axis]) / (to[axis] - from[axis]) };
+  }).sort((a, b) => a.t - b.t);
+  let at: WalkTile | undefined = tile;
+  for (const { axis, t } of crossings) {
+    if (!at) return false;
+    at = axis === 'x'
+      ? stepTo(grid, at, goal.x, at.y, from.y + (to.y - from.y) * t)
+      : stepTo(grid, at, at.x, goal.y, from.x + (to.x - from.x) * t);
+  }
+  return at === goal;
 }
 
 interface SearchNode extends TilePoint {
@@ -134,10 +216,13 @@ interface SearchNode extends TilePoint {
   estimate: number;
   distance: number;
   parent?: SearchNode;
+  /** Where the way from the parent leads through the side of a flight. */
+  via?: TilePoint;
 }
 
 /**
  * Returns tile-center waypoints excluding the start. Empty means no movement.
+ * Between two of them there is another one where the side of a flight can only be crossed there.
  * Where one floor lies above another, the `z` of start and goal says which one is meant.
  */
 export function findPath(
@@ -157,13 +242,13 @@ export function findPath(
     tile.y * grid.width + tile.x + (grid.tiles[tile.y]![tile.x] === tile ? 0 : floorSize);
   // Right above or below the goal is still a flight of stairs away.
   const wrongFloor = (tile: WalkTile) => (target && tile.x === to.x && tile.y === to.y && tile !== target ? 1 : 0);
-  function enqueue(tile: WalkTile, cost: number, parent?: SearchNode) {
+  function enqueue(tile: WalkTile, cost: number, parent?: SearchNode, via?: TilePoint) {
     const { x, y } = tile;
     const index = indexOf(tile);
     if (cost >= best[index]!) return;
     best[index] = cost;
     const distance = octile(Math.abs(x - to.x), Math.abs(y - to.y)) + wrongFloor(tile);
-    frontier.push({ x, y, tile, cost, distance, estimate: cost + distance, parent });
+    frontier.push({ x, y, tile, cost, distance, estimate: cost + distance, parent, via });
   }
   enqueue(origin, 0);
   let nearest: SearchNode | undefined;
@@ -179,16 +264,27 @@ export function findPath(
     for (let dy = -1; dy <= 1; dy++) {
       for (let dx = -1; dx <= 1; dx++) {
         const next = neighborOf(grid, node.tile, node.x + dx, node.y + dy);
-        if (next) enqueue(next, node.cost + (dx && dy ? Math.SQRT2 : 1), node);
+        if (next) {
+          enqueue(next, node.cost + (dx && dy ? Math.SQRT2 : 1), node);
+        } else if (!dx !== !dy) {
+          const entry = sideEntry(grid, node.tile, node.x + dx, node.y + dy);
+          // The middles of both tiles are equally far from the crossing.
+          if (entry) enqueue(entry.tile, node.cost + 2 * distanceToCenter(entry.via, node), node, entry.via);
+        }
       }
     }
   }
   if (!nearest || (nearest.distance && !allowNearestReachable)) return [];
   const path: WorldPoint[] = [];
+  const pointOn = (tile: WalkTile, { x, y }: TilePoint): WorldPoint => ({ x, y, z: heightOn(tile, x, y) });
   for (let node: SearchNode = nearest; node.parent; node = node.parent) {
-    const center = tileToWorldCenter(node.x, node.y);
-    center.z = getElevationAt(grid, center.x, center.y, node.tile.elevation);
+    const center = pointOn(node.tile, tileToWorldCenter(node.x, node.y));
     path.push(center);
+    if (node.via) path.push(pointOn(node.tile, node.via));
+    // The first step starts anywhere on its tile. The middle is where all others start.
+    else if (node.parent.tile === origin && !isStraightWay(grid, origin, start, center, node.tile)) {
+      path.push(pointOn(origin, tileToWorldCenter(origin.x, origin.y)));
+    }
   }
   return path.reverse();
 }
@@ -232,41 +328,62 @@ export function stepPathFollower(
 }
 
 /** Slide a square footprint along walls. Sweep the leading edge in short steps
- * so even a long frame cannot skip a solid tile or a stair entrance. */
+ * so even a long frame cannot skip a solid tile or a stair entrance. Where only a
+ * shoulder is in the way at the end of a flight, the body slides around the corner. */
 export function slideMove(
-  currentPos: WorldPoint, vx: number, vy: number, dtSeconds: number, grid: WalkGrid, radius = 0.2,
+  currentPos: WorldPoint, vx: number, vy: number, dtSeconds: number, grid: WalkGrid, radius = BODY_RADIUS,
 ) {
   const position = { ...currentPos };
   const dt = Math.max(0, dtSeconds);
   const steps = Math.max(1, Math.ceil(Math.max(Math.abs(vx), Math.abs(vy)) * dt * 4));
   const r = Math.max(0, Math.min(0.499, radius));
-  function advance(axis: 'x' | 'y', delta: number) {
-    if (!delta) return false;
+  /** How far a body that is stuck with one shoulder has to go sideways to fit past. */
+  function wayAround(axis: 'x' | 'y', from: number, to: number, cross: number, line: number): number {
+    const middle = Math.floor(cross);
+    if (line === middle) return 0;
+    const own = axis === 'x' ? tileAt(grid, from, middle, position.z) : tileAt(grid, middle, from, position.z);
+    const next = stepTo(grid, own, axis === 'x' ? to : middle, axis === 'x' ? middle : to,
+      Math.max(middle, cross - r), Math.min(middle + 1, cross + r));
+    if (!next || !(own?.stairSlope?.flight || next.stairSlope?.flight)) return 0;
+    return line > middle ? line - r - 1e-8 - cross : line + 1 + r + 1e-8 - cross;
+  }
+  /** Returns undefined after a free move, or else the way around what is there, which is 0 if there is none. */
+  function advance(axis: 'x' | 'y', delta: number): number | undefined {
+    if (!delta) return undefined;
     const cross = axis === 'x' ? position.y : position.x;
     const sign = Math.sign(delta);
     const target = position[axis] + delta;
     const edge = Math.floor(target + sign * r);
     const center = Math.floor(position[axis]);
     if (edge !== center) {
-      for (let i = Math.floor(cross - r); i <= Math.floor(cross + r); i++) {
-        const valid = axis === 'x'
-          ? canMoveBetween(grid, center, i, edge, i, position.z)
-          : canMoveBetween(grid, i, center, i, edge, position.z);
-        if (!valid) {
-          const limit = sign > 0 ? center + 1 - r - 1e-8 : center + r + 1e-8;
-          if ((limit - position[axis]) * sign > 0) position[axis] = limit;
-          return true;
-        }
+      const line = blockedLine(grid, axis, center, edge, cross, r, position.z);
+      if (line !== undefined) {
+        const limit = sign > 0 ? center + 1 - r - 1e-8 : center + r + 1e-8;
+        if ((limit - position[axis]) * sign > 0) position[axis] = limit;
+        return wayAround(axis, center, edge, cross, line);
       }
     }
     position[axis] = target;
-    return false;
+    return undefined;
   }
   let blockedX = false;
   let blockedY = false;
   for (let i = 0; i < steps; i++) {
-    blockedX = advance('x', vx * dt / steps) || blockedX;
-    blockedY = advance('y', vy * dt / steps) || blockedY;
+    const dx = vx * dt / steps;
+    const dy = vy * dt / steps;
+    const aroundX = advance('x', dx);
+    const aroundY = advance('y', dy);
+    // Never against a sideways move that is still free. That one leads somewhere else.
+    if (aroundX && (dy * aroundX >= 0 || aroundY !== undefined)) {
+      position.y += Math.sign(aroundX) * Math.min(Math.abs(aroundX), Math.abs(dx));
+    } else {
+      blockedX ||= aroundX !== undefined;
+    }
+    if (aroundY && (dx * aroundY >= 0 || aroundX !== undefined)) {
+      position.x += Math.sign(aroundY) * Math.min(Math.abs(aroundY), Math.abs(dy));
+    } else {
+      blockedY ||= aroundY !== undefined;
+    }
     position.z = getElevationAt(grid, position.x, position.y, position.z);
   }
   return { position, blockedX, blockedY };

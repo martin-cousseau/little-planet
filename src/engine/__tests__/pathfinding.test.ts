@@ -59,6 +59,101 @@ describe('walk grid and A*', () => {
   });
 });
 
+describe('flights of stairs', () => {
+  /** Two or more lanes that rise by 2 over two tiles, in the middle of a room. */
+  function room({ axis = 'y' as 'x' | 'y', down = false, lanes = 2, lone = false, furniture = [] as FurniturePlacement[] } = {}) {
+    const heights = [0, 1, 2];
+    if (down) heights.reverse();
+    const slopes = Array.from({ length: lanes * 2 }, (_, i) => {
+      const [across, along] = [2 + Math.floor(i / 2), 2 + i % 2];
+      return {
+        axis, flight: lone ? undefined : 'main', tileX: axis === 'x' ? along : across, tileY: axis === 'x' ? across : along,
+        zStart: heights[along - 2]!, zEnd: heights[along - 1]!,
+      };
+    });
+    const size = 8;
+    const floor = Array.from({ length: size }, (_, y) => Array.from({ length: size }, (_, x) => {
+      const [along, across] = axis === 'x' ? [x, y] : [y, x];
+      const isHead = down ? along < 2 : along > 3;
+      return isHead && across >= 2 && across < 2 + lanes ? 2 : 0;
+    }));
+    const grid = { ...buildWalkGrid(size, size, floor, furniture, slopes), maxStep: 0.3 };
+    /** Takes the row as seen from the low end: 0 is the lowest tile of the flight. */
+    const at = (row: number, across: number) => {
+      const along = down ? 4 - row : 2 + row;
+      const [x, y] = axis === 'x' ? [along, across] : [across, along];
+      return { x, y, z: getElevationAt(grid, x, y) };
+    };
+    return { grid, at };
+  }
+  const push = (grid: ReturnType<typeof room>['grid'], from: ReturnType<typeof center>, to: ReturnType<typeof center>, radius?: number) => {
+    const length = Math.hypot(to.x - from.x, to.y - from.y);
+    return slideMove(from, (to.x - from.x) / length, (to.y - from.y) / length, length, grid, radius).position;
+  };
+  const layouts = (['x', 'y'] as const).flatMap(axis => [false, true].flatMap(down => [2, 3].map(lanes => ({ axis, down, lanes }))));
+
+  it.each(layouts)('joins the lanes and opens the low sides: $axis, down $down, $lanes lanes', (layout) => {
+    const { grid, at } = room(layout);
+    const { lanes } = layout;
+    for (const row of [0.1, 0.5, 1, 1.5, 1.9]) {
+      const end = push(grid, at(row, 2.5), at(row, 1.5 + lanes));
+      expect(end.x).toBeCloseTo(at(row, 1.5 + lanes).x, 5);
+      expect(end.y).toBeCloseTo(at(row, 1.5 + lanes).y, 5);
+      expect(end.z).toBeCloseTo(row, 5);
+    }
+    for (const [outside, inside] of [[1.5, 2.5], [2.5 + lanes, 1.5 + lanes]] as const) {
+      // The body reaches 0.2 further up, where the flight may be 0.3 above the floor.
+      expect(push(grid, at(0.09, outside), at(0.09, inside)).z).toBeCloseTo(0.09, 5);
+      expect(push(grid, at(0.09, inside), at(0.09, outside)).z).toBe(0);
+      expect(push(grid, at(0.11, outside), at(0.11, inside)).z).toBe(0);
+      expect(push(grid, at(1.5, outside), at(1.5, inside)).z).toBe(0);
+      expect(push(grid, at(1.5, inside), at(1.5, outside)).z).toBeCloseTo(1.5, 5);
+      // A tapped route goes through the side at the bottom.
+      const path = findPath(grid, at(0.5, outside), at(0.5, inside));
+      expect(path).toHaveLength(2);
+      expect(path[0]!.x).toBeCloseTo(at(0.05, Math.max(Math.floor(outside), Math.floor(inside))).x, 5);
+      expect(path[0]!.y).toBeCloseTo(at(0.05, Math.max(Math.floor(outside), Math.floor(inside))).y, 5);
+    }
+  });
+
+  it('starts from the middle of the tile where the straight way would cut through a high side', () => {
+    const { grid, at } = room();
+    // Diagonally around the foot. From up there, the line would cross the side 0.6 above the floor.
+    const from = at(0.95, 1.9);
+    const path = findPath(grid, from, at(-0.5, 2.5));
+    const middle = at(0.5, 1.5);
+    expect(path).toEqual([center(1, 2), center(2, 1)]);
+    expect(path[0]).toMatchObject({ x: middle.x, y: middle.y });
+    expect(findPath(grid, at(0.5, 1.5), at(-0.5, 2.5))).toEqual([center(2, 1)]);
+  });
+
+  it('keeps routes out of a low side when furniture leaves no room for the body', () => {
+    const chair = { ...prop, x: 2, y: 1, width: 1, depth: 1, rotation: 0 as const };
+    const { grid, at } = room({ furniture: [chair] });
+    const path = findPath(grid, at(0.5, 1.5), at(0.5, 2.5));
+    expect(path.length).toBeGreaterThan(2);
+    expect(path.every(({ x, y }) => x % 1 === 0.5 && y % 1 === 0.5)).toBe(true);
+  });
+
+  it('slides around the corner at either end when only a shoulder is in the way', () => {
+    const { grid, at } = room({ furniture: [{ ...prop, x: 1, y: 4, width: 1, depth: 1, rotation: 0 }] });
+    const up = push(grid, at(1.5, 2.1), at(2.5, 2.1));
+    expect(up.z).toBe(2);
+    expect(up.x).toBeCloseTo(2.2, 5);
+    const down = push(grid, up, at(1.5, up.x));
+    expect(down.z).toBeLessThan(2);
+    // Further out, the middle of the body is behind the obstacle as well.
+    expect(push(grid, at(1.5, 1.9), at(2.5, 1.9))).toMatchObject({ y: expect.closeTo(3.8, 5), z: 0 });
+  });
+
+  it('leaves the sides of a lone ramp closed', () => {
+    const { grid, at } = room({ lone: true });
+    expect(push(grid, at(0.05, 1.5), at(0.05, 2.5)).z).toBe(0);
+    expect(push(grid, at(0.5, 2.5), at(0.5, 3.5)).x).toBeCloseTo(2.8, 5);
+    expect(findPath(grid, at(0.5, 2.5), at(0.5, 3.5)).length).toBeGreaterThan(1);
+  });
+});
+
 describe('kinematics', () => {
   it('spends brisk walk speed across multiple waypoints and stops precisely', () => {
     const grid = buildWalkGrid(10, 1, []);
